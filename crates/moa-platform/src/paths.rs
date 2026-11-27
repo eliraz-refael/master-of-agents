@@ -61,6 +61,9 @@ pub enum PathsError {
     NotSwitchedOver,
     /// The tripwire: under the test runner, a home outside `/tmp`.
     UnderTest,
+    /// The tripwire's other half: under the test runner, a terminal server by name (the
+    /// user's own, whatever the home), which only an unsandboxed `Paths` asks for.
+    ServerUnderTest,
     UnsafeDir(PathBuf, &'static str),
     Io(io::Error),
 }
@@ -80,6 +83,11 @@ impl fmt::Display for PathsError {
                 f,
                 "moa won't use a home outside /tmp under the test runner; give the test a /tmp \
                  root"
+            ),
+            Self::ServerUnderTest => write!(
+                f,
+                "moa won't reach a terminal server by name under the test runner; give the \
+                 test a MOA_ROOT"
             ),
             Self::UnsafeDir(dir, reason) => {
                 let d = dir.display();
@@ -263,14 +271,14 @@ impl Paths {
 
     /// Sandboxed brains use a socket path (`run/tmux-<b>`, with `socket`'s length rule and
     /// fallback), so they never reach a real server. Real brains use the names `moa` and
-    /// `moa-<b>`.
+    /// `moa-<b>` ([`server_name`]), which under the test runner are refused: they are the
+    /// user's live servers whatever the test's home (L8's tripwire).
     pub fn tmux_socket(&self, b: &str) -> Result<TmuxSocket, PathsError> {
         if !self.sandboxed {
-            return Ok(TmuxSocket::Name(if b == "default" {
-                "moa".to_string()
-            } else {
-                format!("moa-{b}")
-            }));
+            if under_test() {
+                return Err(PathsError::ServerUnderTest);
+            }
+            return Ok(TmuxSocket::Name(server_name(b)));
         }
         self.short_socket(&format!("tmux-{b}"))
             .map(TmuxSocket::Path)
@@ -326,10 +334,25 @@ pub fn try_hold(lock: std::fs::File) -> io::Result<Option<std::fs::File>> {
 /// reaches the user's real home, which only a flag file guards now. By name alone, and no
 /// `..` anywhere: `/tmp/../Users/u` isn't under `/tmp`.
 pub fn refuse_outside_tmp_under_test(home: &Path) -> Result<(), PathsError> {
-    if std::env::var_os("NEXTEST").is_none() || under_tmp(home) {
+    if !under_test() || under_tmp(home) {
         Ok(())
     } else {
         Err(PathsError::UnderTest)
+    }
+}
+
+/// Run by the test runner: nextest sets `NEXTEST`, which a daemon a test starts keeps.
+fn under_test() -> bool {
+    std::env::var_os("NEXTEST").is_some()
+}
+
+/// A brain's terminal server by name, as the spike named them: `moa` for the default
+/// brain, `moa-<b>` for the others.
+pub fn server_name(b: &str) -> String {
+    if b == "default" {
+        "moa".to_string()
+    } else {
+        format!("moa-{b}")
     }
 }
 

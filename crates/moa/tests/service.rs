@@ -143,6 +143,9 @@ fn service_install_without_moa_root_reaches_no_manager() {
     };
     let line = err(&o);
     assert!(line.starts_with(want), "{line}");
+    // Not found (ENOENT): the manager was never run. One that ran and failed would say
+    // `… failed (exit status: …)` instead.
+    assert!(line.ends_with("(os error 2)"), "{line}");
     assert_eq!(line.lines().count(), 1, "{line}");
     let file = if cfg!(target_os = "macos") {
         tb.root()

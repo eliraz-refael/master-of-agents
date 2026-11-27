@@ -473,6 +473,7 @@ impl Core {
                         self.tell_self(TmuxIn::Down(Down::GaveUp));
                     }
                 }
+                // No link: only a test's core task (every daemon links, L8).
                 None => self.tell_self(TmuxIn::Down(Down::Disabled)),
             },
             Effect::Tmux {
@@ -500,8 +501,8 @@ impl Core {
     }
 
     /// moa's tmux config written again from the config the core now has, and sourced on the
-    /// link's server, as a connect does: the link does both. Without a link (a real brain
-    /// before the switch-over) there is no file to write.
+    /// link's server, as a connect does: the link does both. Without a link (only a test's
+    /// core task) there is no file to write.
     fn tmux_conf(&self) {
         let Some(link) = &self.link else {
             tracing::debug!("no terminal link: moa's tmux config isn't written");

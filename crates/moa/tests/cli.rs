@@ -127,10 +127,10 @@ fn moa_panel_names_the_views_it_knows() {
     assert!(!tb.root().join(".local").exists(), "nothing started");
 }
 
-/// V15: outside the sandbox `moa panel` refuses as every verb does until the switch-over,
+/// V15, L8: without the switch flag `moa panel` refuses the real home as every verb does,
 /// before it needs anything on `PATH` or touches the terminal.
 #[test]
-fn moa_panel_refuses_outside_the_sandbox() {
+fn moa_panel_refuses_without_the_flag() {
     let tb = TempBrain::new(None);
     let empty = tb.root().join("empty");
     std::fs::create_dir_all(&empty).unwrap();

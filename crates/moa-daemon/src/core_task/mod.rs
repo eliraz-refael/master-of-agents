@@ -79,8 +79,8 @@ pub struct CoreOptions {
     pub backups: PathBuf,
     /// How many events a slow subscriber may fall behind by (256).
     pub events_capacity: usize,
-    /// The terminal link. Without one, every connect is answered `Down(Disabled)` and
-    /// commands for the server are dropped.
+    /// The terminal link: every daemon has one (L8). Without one (tests only), every connect
+    /// is answered `Down(Disabled)` and commands for the server are dropped.
     pub tmux: Option<TmuxLink>,
     /// The brain's hook spool, drained at start and again when hooks may have been spooled
     /// while the daemon was up. `None` only in tests that opt out.

@@ -55,7 +55,7 @@ impl Here {
         }
     }
 
-    /// The config, for commands that only read: not gated by `MOA_ROOT`.
+    /// The config, for commands that only read: not gated by the switch flag (L8).
     pub(crate) fn read_config(&self) -> Result<Config, String> {
         load_config(&self.paths).map_err(|e| e.to_string())
     }

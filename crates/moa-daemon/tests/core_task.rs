@@ -269,17 +269,17 @@ async fn a_slow_startup_backup_does_not_delay_start() {
     assert!(backups.join("daily-2026-11-15.db").exists());
 }
 
-/// With no terminal link (a real brain before the switch-over, T21), the core task answers
-/// every connect itself: an ensure is told v1 isn't switched over instead of waiting forever.
+/// With no terminal link (only a test's core task: every daemon links, L8), the core task
+/// answers every connect itself: an ensure is told so instead of waiting forever.
 #[tokio::test]
-async fn tmux_ensure_says_v1_isnt_switched_over() {
+async fn tmux_ensure_without_a_link_says_so() {
     let rig = rig().await;
     let (c, mut rx) = rig.core.open_conn();
     send(&rig.core, c, 1, Op::TmuxEnsure { tmux: None });
     assert_eq!(
         reply(&mut rx).await,
         Err(OpError(
-            "moa v1 isn't switched over yet; try moa --sandbox".into()
+            "this moa runs without a terminal; stop it and run moa".into()
         ))
     );
     let status = within(rig.core.status(CallerInfo::default()))

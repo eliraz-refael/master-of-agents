@@ -121,7 +121,11 @@ fn a_sandboxed_install_writes_but_never_registers() {
 #[test]
 fn an_unsandboxed_paths_without_the_switch_is_refused_by_the_gate() {
     // Only the gate is asked; install and uninstall are never called on unsandboxed Paths.
-    assert!(unsandboxed().check_live().is_err());
+    // A /tmp home, so the flag looked for is never one on this machine's real disk.
+    let home = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let paths = Paths::from_vars(None, Some(home.path().into()), 1000).unwrap();
+    assert!(!paths.is_sandboxed());
+    assert!(paths.check_live().is_err());
 }
 
 #[test]

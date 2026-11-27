@@ -168,6 +168,8 @@ fn tmux_link(
     ui: &UiConfig,
     launch: &PanelLaunch,
 ) -> Result<(TmuxLink, bool), DaemonError> {
+    // First: a refusal (a named server under the test runner) leaves nothing written.
+    let socket = paths.tmux_socket(b)?;
     ensure_private_dir(&paths.brain_dir(b))?;
     let moa_tmux = paths.moa_tmux(b);
     let text = conf::moa_tmux(b, ui, launch, paths.home());
@@ -179,7 +181,7 @@ fn tmux_link(
     write_if_changed(&moa_tmux, &text)?;
     write_if_changed(&paths.tmux_conf(b), &conf::tmux_conf(&moa_tmux))?;
     let link = TmuxLink {
-        socket: paths.tmux_socket(b)?,
+        socket,
         moa_tmux,
         env: tmux_env(std::env::vars_os()),
     };

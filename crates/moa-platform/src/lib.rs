@@ -27,7 +27,7 @@ pub use exe::{exe_chain, invoked_exe};
 pub use inherit::{Inherited, keep_open, reexec, take_inherited};
 pub use paths::{
     Paths, PathsError, TmuxSocket, ensure_private_dir, refuse_outside_tmp_under_test, sandbox_root,
-    try_hold, which,
+    server_name, try_hold, which,
 };
 pub use spawn::Spawner;
 pub use sys::{

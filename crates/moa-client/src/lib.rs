@@ -162,7 +162,8 @@ pub fn read_ready(first_line: Option<&str>) -> ReadyLine {
 /// needs survives: `PATH`, `USER`, `LANG`, `LC_*`, `MOA_LOG`, `TMPDIR` (as it is, for moa's
 /// agent's temp files; the socket fallback ignores it, L11), `TMUX_TMPDIR` (so both sides
 /// find the same tmux socket), `TZDIR` (where the zone database is, when it isn't in the usual place, as
-/// on NixOS); `TZ` only when sandboxed (a real home has the system zone); `MOA_AGENT_HOME`
+/// on NixOS); `NEXTEST` (set only by the test runner, so a daemon a test starts keeps L8's
+/// tripwire); `TZ` only when sandboxed (a real home has the system zone); `MOA_AGENT_HOME`
 /// (the parent's real `HOME`, when it is a full path other than the sandbox) only when
 /// sandboxed, for moa's agent's login. A real home needs nothing more: the switch flag
 /// opens it (L8).
@@ -177,7 +178,9 @@ pub fn daemon_env(
     }
     let mut real_home = None;
     env.extend(parent.filter(|(k, v)| match k.to_str() {
-        Some("PATH" | "USER" | "LANG" | "MOA_LOG" | "TMUX_TMPDIR" | "TZDIR" | "TMPDIR") => true,
+        Some(
+            "PATH" | "USER" | "LANG" | "MOA_LOG" | "TMUX_TMPDIR" | "TZDIR" | "TMPDIR" | "NEXTEST",
+        ) => true,
         Some("TZ") => sandboxed,
         Some("HOME") => {
             let home = Path::new(v);
@@ -942,6 +945,23 @@ mod tests {
         assert!(!has(&sorted(daemon_env(with_home("rel"), &sandboxed))));
         let real = Paths::from_vars(None, Some("/home/u".into()), 501).unwrap();
         assert!(!has(&sorted(daemon_env(with_home("/real"), &real))));
+    }
+
+    /// L8: a daemon a test starts keeps the tripwire, which keys off the runner's `NEXTEST`;
+    /// outside the runner there is none to pass.
+    #[test]
+    fn daemon_env_passes_nextest() {
+        for paths in [
+            Paths::with_root(Path::new("/r")),
+            Paths::from_vars(None, Some("/home/u".into()), 501).unwrap(),
+        ] {
+            let mut p = parent();
+            p.push(("NEXTEST".into(), "1".into()));
+            let env = sorted(daemon_env(p.into_iter(), &paths));
+            assert!(env.contains(&"NEXTEST=1".to_string()), "{env:?}");
+            let env = sorted(daemon_env(parent().into_iter(), &paths));
+            assert!(!env.iter().any(|e| e.starts_with("NEXTEST=")), "{env:?}");
+        }
     }
 
     /// T20: with `-L` names, the daemon and the front door must find the same tmux socket.

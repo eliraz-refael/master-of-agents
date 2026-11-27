@@ -1,7 +1,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use moa_platform::{Paths, PathsError, TmuxSocket, ensure_private_dir, sandbox_root};
+use moa_platform::{Paths, PathsError, TmuxSocket, ensure_private_dir, sandbox_root, server_name};
 
 fn p(root: &str) -> Paths {
     Paths::with_root(Path::new(root))
@@ -290,19 +290,46 @@ fn tmux_socket_is_inside_the_root_when_sandboxed() {
     );
 }
 
+/// The names a real brain's server keeps (the spike's), checked without asking an
+/// unsandboxed `Paths` for one: under the test runner that is refused (below).
 #[test]
 fn real_brains_keep_the_spike_names() {
-    let x = vars(None, Some("/home/u")).unwrap();
+    assert_eq!(server_name("default"), "moa");
+    assert_eq!(server_name("work"), "moa-work");
     assert_eq!(
-        x.tmux_socket("default").unwrap(),
-        TmuxSocket::Name("moa".into())
-    );
-    let w = x.tmux_socket("work").unwrap();
-    assert_eq!(w, TmuxSocket::Name("moa-work".into()));
-    assert_eq!(
-        w.args(),
+        TmuxSocket::Name(server_name("work")).args(),
         [std::ffi::OsString::from("-L"), "moa-work".into()]
     );
+}
+
+/// L8's tripwire, its other half: a /tmp home passes the home check, but its servers are
+/// still the user's live `moa` and `moa-<b>`. Under the test runner an unsandboxed `Paths`,
+/// even one the flag opens, names none; a sandboxed one still has its own.
+#[test]
+fn a_test_never_names_a_real_server() {
+    assert!(
+        std::env::var_os("NEXTEST").is_some(),
+        "the tripwire keys off nextest's NEXTEST; run the tests with cargo nextest"
+    );
+    let t = tmp();
+    let real = vars(None, Some(t.path().to_str().unwrap())).unwrap();
+    std::fs::create_dir_all(real.state_dir()).unwrap();
+    std::fs::write(real.live_flag(), "/opt/moa/bin/moa\n").unwrap();
+    assert!(real.check_live().is_ok());
+    for b in ["default", "work"] {
+        let e = real.tmux_socket(b).unwrap_err();
+        assert!(matches!(e, PathsError::ServerUnderTest), "{e}");
+        assert_eq!(
+            e.to_string(),
+            "moa won't reach a terminal server by name under the test runner; give the test a \
+             MOA_ROOT"
+        );
+    }
+    let sandboxed = vars(Some(t.path().to_str().unwrap()), None).unwrap();
+    assert!(matches!(
+        sandboxed.tmux_socket("default"),
+        Ok(TmuxSocket::Path(_))
+    ));
 }
 
 #[test]
