@@ -1,10 +1,9 @@
 //! The daemon process: the lock, the socket, the core, and the loop that keeps them up.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use moa_core::model::AgentKind;
 use moa_core::state::{Deps, PanelLaunch};
 use moa_core::upgrade::UpgradeFacts;
 use moa_platform::fs::write_if_changed;
-use moa_platform::{Inherited, Paths, WallTimer, ZoneWatch, ensure_private_dir, which};
+use moa_platform::{Inherited, Paths, WallTimer, ZoneWatch, ensure_private_dir, try_hold, which};
 use moa_tmux::conf;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -271,19 +270,9 @@ fn take_lock(
 ) -> Result<File, DaemonError> {
     let lock = match inherited {
         Some(lock) => lock,
-        None => OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(paths.lock(brain.as_str()))?,
+        None => paths.open_lock(brain.as_str(), true)?,
     };
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(DaemonError::AlreadyRunning(brain.clone())),
-        Err(TryLockError::Error(e)) => Err(e.into()),
-    }
+    try_hold(lock)?.ok_or_else(|| DaemonError::AlreadyRunning(brain.clone()))
 }
 
 /// The listening socket: the one the previous image handed over, still bound and with the

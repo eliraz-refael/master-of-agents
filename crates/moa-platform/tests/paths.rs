@@ -361,8 +361,10 @@ fn agent_dir_is_in_the_brain_dir() {
 /// Set only in the child that `the_fallback_socket_ignores_tmpdir` runs.
 const SOCKET_CHILD: &str = "MOA_TEST_SOCKET_CHILD";
 
-/// In the child only: prints the default brain's socket as `from_env` finds it.
+/// In the child only (it is run with `--ignored`): prints the default brain's socket as
+/// `from_env` finds it.
 #[test]
+#[ignore = "the child of the_fallback_socket_ignores_tmpdir"]
 fn print_the_socket_from_env() {
     if std::env::var_os(SOCKET_CHILD).is_some() {
         let s = Paths::from_env().unwrap().socket("default").unwrap();
@@ -385,7 +387,7 @@ fn the_fallback_socket_ignores_tmpdir() {
     let from_env = |tmpdir: Option<&str>| {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "print_the_socket_from_env", "--nocapture"])
-            .args(["--test-threads=1"])
+            .args(["--ignored", "--test-threads=1"])
             .env(SOCKET_CHILD, "1")
             .env("MOA_ROOT", &long)
             .env_remove("TMPDIR");

@@ -29,6 +29,11 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tracing.workspace = true
 
+[features]
+# Tests only: the offline tools' pause (`MOA_TEST_OFFLINE_PAUSE`) in a release-profile build,
+# as the flake's nextest check builds. The package never has it.
+test-pause = []
+
 [dev-dependencies]
 assert_cmd.workspace = true
 predicates.workspace = true

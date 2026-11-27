@@ -213,6 +213,19 @@ impl Paths {
         self.run_dir().join(format!("{b}.start"))
     }
 
+    /// The brain's lock file (`lock(b)`), open to read and write: made (mode 0600) when
+    /// missing if `create`, else a missing one is `NotFound`. Take it with [`try_hold`].
+    pub fn open_lock(&self, b: &str, create: bool) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.lock(b))
+    }
+
     /// `run/<b>.sock`, or, when that is too long for a unix socket,
     /// `/tmp/moa-<uid>/<hash of the intended path>-<b>.sock`.
     pub fn socket(&self, b: &str) -> Result<PathBuf, PathsError> {
@@ -286,6 +299,16 @@ impl Paths {
     }
     pub fn systemd_user_dir(&self) -> PathBuf {
         self.home.join(".config/systemd/user")
+    }
+}
+
+/// Takes a lock file without waiting: `Some(lock)`, held until dropped, or `None` when
+/// someone else holds it (the brain's moa, or an offline tool working on its database).
+pub fn try_hold(lock: std::fs::File) -> io::Result<Option<std::fs::File>> {
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
 }
 

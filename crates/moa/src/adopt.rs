@@ -2,8 +2,7 @@
 //! spike's schema and v1's. Every message names files by file name only and never quotes a
 //! record.
 
-use std::fs::{File, TryLockError};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -11,7 +10,7 @@ use jiff::tz::TimeZone;
 use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::config::BrainName;
-use moa_platform::{Paths, canonical, ensure_private_dir};
+use moa_platform::{Paths, canonical, ensure_private_dir, try_hold};
 use moa_store::accounts::AccountMap;
 use moa_store::export::{ExportEnv, ExportError, export_spike};
 use moa_store::import::{
@@ -145,37 +144,31 @@ pub fn hold_brain(db: &Path) -> Result<Option<File>, String> {
     let Some((paths, brain)) = brain_db_of(db) else {
         return Ok(None);
     };
-    let lock = paths.lock(brain.as_str());
+    let unusable =
+        |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
     let allowed = paths.check_v1_allowed().is_ok();
     if allowed {
-        ensure_private_dir(&paths.run_dir())
-            .map_err(|_| format!("the {brain} brain's lock couldn't be used"))?;
+        ensure_private_dir(&paths.run_dir()).map_err(|e| unusable(&e))?;
     }
-    let file = match File::options()
-        .read(true)
-        .write(true)
-        .create(allowed)
-        .truncate(false)
-        .mode(0o600)
-        .open(&lock)
-    {
+    let file = match paths.open_lock(brain.as_str(), allowed) {
         Ok(f) => f,
         Err(e) if !allowed && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(format!("the {brain} brain's lock couldn't be used")),
+        Err(e) => return Err(unusable(&e)),
     };
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Err(format!(
+    match try_hold(file) {
+        Ok(Some(held)) => Ok(Some(held)),
+        Ok(None) => Err(format!(
             "the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}"
         )),
-        Err(TryLockError::Error(_)) => Err(format!("the {brain} brain's lock couldn't be used")),
+        Err(e) => Err(unusable(&e)),
     }
 }
 
-/// Tests only (debug builds): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
+/// Tests only (debug builds, or the `test-pause` feature for the flake's release-profile
+/// tests; never the package): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
 /// once the brain's lock is held, so a test can act while a run is under way.
 fn pause_for_tests() {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "test-pause"))]
     if let Some(fifo) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
         let _ = std::fs::read(fifo);
     }

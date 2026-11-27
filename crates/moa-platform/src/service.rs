@@ -224,8 +224,8 @@ fn install_steps(mac: bool, uid: u32, brain: &str, file: &Path) -> Vec<Step> {
 }
 
 /// What to run to register: nothing when the file was already as wanted. An `existed` file
-/// that changed is restarted under systemd too: `enable --now` leaves a running unit as it
-/// is. (launchd's `bootout` and `bootstrap` already restart it.)
+/// that changed is enabled and restarted under systemd, one start: `enable --now` would
+/// leave a running unit as it is. (launchd's `bootout` and `bootstrap` already restart it.)
 fn install_plan(
     same: bool,
     existed: bool,
@@ -237,12 +237,15 @@ fn install_plan(
     if same {
         return Vec::new();
     }
-    let mut steps = install_steps(mac, uid, brain, file);
     if existed && !mac {
         let unit = unit_name(brain);
-        steps.push(step(&["systemctl", "--user", "restart", &unit], false));
+        return vec![
+            step(&["systemctl", "--user", "daemon-reload"], false),
+            step(&["systemctl", "--user", "enable", &unit], false),
+            step(&["systemctl", "--user", "restart", &unit], false),
+        ];
     }
-    steps
+    install_steps(mac, uid, brain, file)
 }
 
 /// What to run to unregister: before the file is removed, and after. systemd reloads once
@@ -463,18 +466,26 @@ mod tests {
         }
         assert_eq!(BOOTSTRAP_TRIES, 5);
         assert_eq!(RETRY_DELAY, Duration::from_millis(200));
-        // systemd: a new file is enabled and started; a changed one is restarted too, since
-        // `enable --now` leaves a running unit as it is.
+        // systemd: a new file is enabled and started; a changed one is enabled and restarted,
+        // one start, since `enable --now` leaves a running unit as it is.
         assert_eq!(
             install_plan(false, false, false, 501, "work", f),
             install_steps(false, 501, "work", f)
         );
-        let mut changed = install_steps(false, 501, "work", f);
-        changed.push(step(
-            &["systemctl", "--user", "restart", "moa-work.service"],
-            false,
-        ));
-        assert_eq!(install_plan(false, true, false, 501, "work", f), changed);
+        assert_eq!(
+            install_plan(false, true, false, 501, "work", f),
+            vec![
+                step(&["systemctl", "--user", "daemon-reload"], false),
+                step(
+                    &["systemctl", "--user", "enable", "moa-work.service"],
+                    false
+                ),
+                step(
+                    &["systemctl", "--user", "restart", "moa-work.service"],
+                    false
+                ),
+            ]
+        );
         // Before the file is removed, and after.
         assert_eq!(
             uninstall_steps(true, 501, "work"),

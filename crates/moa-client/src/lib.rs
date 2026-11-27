@@ -158,10 +158,10 @@ pub fn read_ready(first_line: Option<&str>) -> ReadyLine {
 }
 
 /// The environment a started daemon gets (D17). `HOME` (and `MOA_ROOT` when sandboxed) come
-/// from `paths`; neither is copied from the parent. No `TMPDIR` (L11): the fallback socket
-/// is under `/tmp` whatever it says. Of the parent's, only what the daemon needs survives:
-/// `PATH`, `USER`, `LANG`, `LC_*`, `MOA_LOG`, `TMUX_TMPDIR` (so both sides find the same
-/// tmux socket), `TZDIR` (where the zone database is, when it isn't in the usual place, as
+/// from `paths`; neither is copied from the parent. Of the parent's, only what the daemon
+/// needs survives: `PATH`, `USER`, `LANG`, `LC_*`, `MOA_LOG`, `TMPDIR` (as it is, for moa's
+/// agent's temp files; the socket fallback ignores it, L11), `TMUX_TMPDIR` (so both sides
+/// find the same tmux socket), `TZDIR` (where the zone database is, when it isn't in the usual place, as
 /// on NixOS); `TZ` only when sandboxed (a real home has the system zone);
 /// `MOA_REAL_HOME` only when not sandboxed; `MOA_AGENT_HOME` (the parent's real `HOME`,
 /// when it is a full path other than the sandbox) only when sandboxed, for moa's agent's login.
@@ -176,7 +176,7 @@ pub fn daemon_env(
     }
     let mut real_home = None;
     env.extend(parent.filter(|(k, v)| match k.to_str() {
-        Some("PATH" | "USER" | "LANG" | "MOA_LOG" | "TMUX_TMPDIR" | "TZDIR") => true,
+        Some("PATH" | "USER" | "LANG" | "MOA_LOG" | "TMUX_TMPDIR" | "TZDIR" | "TMPDIR") => true,
         Some("TZ") => sandboxed,
         Some("MOA_REAL_HOME") => !sandboxed,
         Some("HOME") => {
@@ -883,27 +883,43 @@ mod tests {
                 "MOA_AGENT_HOME=/real",
                 "MOA_ROOT=/r",
                 "PATH=/bin",
+                "TMPDIR=/parent/tmp",
                 "TZ=UTC"
             ]
         );
         let real = Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap();
         assert_eq!(
             sorted(daemon_env(parent().into_iter(), &real)),
-            ["HOME=/home/u", "LC_ALL=C", "MOA_REAL_HOME=1", "PATH=/bin"]
+            [
+                "HOME=/home/u",
+                "LC_ALL=C",
+                "MOA_REAL_HOME=1",
+                "PATH=/bin",
+                "TMPDIR=/parent/tmp"
+            ]
         );
     }
 
-    /// L11: the fallback socket is under `/tmp` whatever `TMPDIR` says, so the daemon
-    /// needn't be given one, and isn't: neither the parent's nor one of its own.
+    /// The parent's `TMPDIR` passes through as it is, for moa's agent's own temp files,
+    /// and the daemon's socket doesn't depend on it (L11): none is set when the parent has
+    /// none.
     #[test]
-    fn daemon_env_has_no_tmpdir() {
+    fn daemon_env_passes_tmpdir_through() {
         for paths in [
             Paths::with_root(Path::new("/r")),
             Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap(),
         ] {
             let env = sorted(daemon_env(parent().into_iter(), &paths));
+            assert!(env.contains(&"TMPDIR=/parent/tmp".to_string()), "{env:?}");
+            let mut without = parent();
+            without.retain(|(k, _)| k != "TMPDIR");
+            let env = sorted(daemon_env(without.into_iter(), &paths));
             assert!(!env.iter().any(|e| e.starts_with("TMPDIR=")), "{env:?}");
         }
+        let long = format!("/tmp/{}", "a".repeat(100));
+        let x = Paths::from_vars(Some(long.into()), None, 501, false).unwrap();
+        let s = x.socket("default").unwrap();
+        assert!(s.starts_with("/tmp/moa-501/"), "{}", s.display());
     }
 
     /// A sandbox's agent gets the real home (when it is a full path other than the root);

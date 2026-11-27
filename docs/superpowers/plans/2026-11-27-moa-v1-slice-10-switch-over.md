@@ -174,7 +174,8 @@ The most important come first. Each is a decision the spec and roadmap left open
 24. **The service file carries the installing shell's `PATH` (L10).** Under launchd's
     default PATH the daemon finds no tmux and no claude. `MOA_REAL_HOME` leaves the file.
 25. **The socket fallback is `/tmp/moa-<uid>/` (L11).** `Paths` drops `tmpdir`, and
-    `daemon_env` stops setting `TMPDIR`.
+    `daemon_env` stops setting `TMPDIR` (*amended, Task 2's review:* it passes the parent's
+    through as it is, for moa's agent's temp files).
 26. **Front door (L13):**
     - **New wording:** the nested line becomes `this terminal is inside another terminal
       server; open a new terminal tab and run: <cmd>`.
@@ -237,7 +238,7 @@ p5.
 | L7 | **`moa switch back`** follows call 21. **No agent is killed:** before anything else in the servers, each pane in `moa:moa` that is bound to a session, or tagged `@moa_view agent`, is broken out with `break-pane -d -n <title>`. Only panes tagged with a v1 panel view are killed, then `_moa`. **It ends** with `the spike is back: run moa (and moa <b>) in a new terminal tab`. | §9 "Fallback"; roadmap 10.6; Review Focus 6. |
 | L8 | **The real home opens with the flag.** `check_v1_allowed` becomes `Paths::check_live()`: `Ok` when sandboxed or `live_flag()` exists, else `NotSwitchedOver` (`moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox`). `MOA_REAL_HOME`, `real_home_ok`, the plist/unit environment entry, `daemon_env`'s pass-through, `panel_launch`'s `MOA_REAL_HOME` and the T21 link gate all go, and `front.rs`'s `NOT_SWITCHED_OVER` uses the one text. **The tripwire:** `from_env` returns `PathsError::UnderTest` (`moa won't use a home outside /tmp under the test runner; give the test a /tmp root`) when `NEXTEST` is set and the chosen home (`MOA_ROOT`, else `HOME`) isn't under `/tmp/` or `/private/tmp/`. | Roadmap 10.7; brief: tests still can't reach the real home. |
 | L9 | **Sandbox servers by their real names.** In a sandbox, `tmux_socket(b) = Path(<run>/tmux-<uid>/<moa\|moa-b>)`; when that is over 103 bytes, today's hashed fallback. `Paths::tmux_tmpdir() -> Option<PathBuf>` is `Some(run_dir())` in a sandbox, so a test can start a `-L moa` server with `TMUX_TMPDIR` set there. Real brains are unchanged. | §6.6 "keep the spike's socket names"; §11.8. |
-| L10 | **Service.** `install` creates `log_dir()` with `ensure_private_dir` before writing the file. The plist (`EnvironmentVariables`) and unit (`Environment=`) carry `PATH` (the installer's, escaped). `systemd_quote` doubles `$`. `uninstall_steps` (systemd) adds `daemon-reload` after `disable --now`. `install_plan(same, existed, …)` adds `systemctl --user restart <unit>` when an existing file changed. The commands stay bare names, found on `PATH`. | Roadmap 10.9. |
+| L10 | **Service.** `install` creates `log_dir()` with `ensure_private_dir` before writing the file. The plist (`EnvironmentVariables`) and unit (`Environment=`) carry `PATH` (the installer's, escaped). `systemd_quote` doubles `$`. `uninstall_steps` (systemd) adds `daemon-reload` after `disable --now`, run once the file is removed. `install_plan(same, existed, …)`, when an existing file changed, runs `daemon-reload`, `enable <unit>` (no `--now`) and `restart <unit>`: one start. The commands stay bare names, found on `PATH`. | Roadmap 10.9. |
 | L11 | **Socket fallback.** `short_socket` falls back to `/tmp/moa-<uid>/<hash8>-<file>`, whatever `TMPDIR` says. `Paths.tmpdir`/`tmpdir()` go: `from_vars(moa_root, home, uid, real_home_ok)` after Task 2, and `from_vars(moa_root, home, uid)` after Task 3. | Roadmap 10.9: launchd, client and hook agree. |
 | L12 | **The offline tools hold the brain's lock.** `adopt::hold_brain(db: &Path) -> Result<Option<File>, String>` locks `paths.lock(b)` (`try_lock`; busy → today's "is running" line). The `File` lives for the whole `adopt`/`export`/`import_into`. `None` when `db` isn't a brain's. | Roadmap 10.9 (adopt.rs ~289). |
 | L13 | **Front door.** `How::{Real, Flag, Root(PathBuf)}` says how the paths were chosen. `elsewhere(&BrainName, &How)` gives call 26's line, with `<cmd>` = `moa [b]`, `moa --sandbox [b]` or `MOA_ROOT=<root> moa [b]`. `pick_brain(paths, name, &How)` says `moa opens a brain; …` or `moa --sandbox opens a brain; …`, as typed. `switch_env(parent, paths)` is `front_env` plus `TMUX` and `TMUX_PANE`, for the `switch-client` exec only. `conf::tmux_conf(moa_tmux, brew: Option<&Path>)` sources `brew` (`-q`) after `/etc/tmux.conf`. `conf::homebrew_conf(tmux: &Path) -> Option<PathBuf>` is `<prefix>/etc/tmux.conf` when the canonical tmux has `/Cellar/` in it. `tmux_link` passes `which("tmux", PATH)`. `unused(list_clients_out: &str) -> bool` (no line `0 …` from `#{client_control_mode} #{client_name}`) guards `kill_server`. | Roadmap slice 8 item 10. |
@@ -388,7 +389,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
 - **Modify:**
   - `crates/moa/src/adopt.rs` (L12);
   - `crates/moa-platform/src/{paths.rs, service.rs}` (L10, L11);
-  - `crates/moa-client/src/lib.rs` (`daemon_env` drops `TMPDIR`).
+  - `crates/moa-client/src/lib.rs` (`daemon_env` passes the parent's `TMPDIR` as it is).
 - **Tests:**
   - `crates/moa/tests/adopt.rs`;
   - `crates/moa-platform/tests/{paths.rs, service.rs}` and the service snapshots;
@@ -410,7 +411,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
   - **The socket fallback:**
     - `the_fallback_socket_ignores_tmpdir`: `/tmp/moa-501/<8 hex>-default.sock`, the same
       for any `TMPDIR`;
-    - `daemon_env` has no `TMPDIR`.
+    - `daemon_env` passes the parent's `TMPDIR` through, and the socket doesn't depend on it.
   - **`service_install_makes_the_log_folder`:** a sandbox install leaves `log_dir()`, mode
     0700.
   - **systemd:**
