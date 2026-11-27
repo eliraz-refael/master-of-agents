@@ -203,7 +203,6 @@ async fn autostart_refuses_an_unswitched_real_home() {
     let paths = moa_platform::Paths::from_vars(
         None,
         Some(home.path().into()),
-        None,
         moa_platform::current_uid(),
         false,
     )

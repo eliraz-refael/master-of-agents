@@ -229,7 +229,7 @@ async fn an_actor_failure_is_published_as_an_error_event() {
 /// absolute even under a relative home.
 #[test]
 fn the_plugin_dir_handed_to_sessions_is_absolute() {
-    let relative = Paths::from_vars(None, Some("rel/home".into()), None, 501, true).unwrap();
+    let relative = Paths::from_vars(None, Some("rel/home".into()), 501, true).unwrap();
     let dir = session_plugin_dir(&relative).unwrap();
     assert!(relative.session_plugin().is_relative());
     assert_eq!(
@@ -257,7 +257,7 @@ fn panels_get_moa_root_only_in_a_sandbox() {
             env: vec![("MOA_ROOT".into(), "/tmp/moa-root".into())],
         }
     );
-    let real = Paths::from_vars(None, Some("/h".into()), None, 501, false).unwrap();
+    let real = Paths::from_vars(None, Some("/h".into()), 501, false).unwrap();
     assert_eq!(
         panel_launch(&real, exe),
         PanelLaunch {
@@ -272,12 +272,12 @@ fn panels_get_moa_root_only_in_a_sandbox() {
 #[test]
 fn panels_get_moa_real_home_whenever_the_daemon_has_it() {
     let exe = Path::new("/opt/moa/bin/moa");
-    let real = Paths::from_vars(None, Some("/h".into()), None, 501, true).unwrap();
+    let real = Paths::from_vars(None, Some("/h".into()), 501, true).unwrap();
     assert_eq!(
         panel_launch(&real, exe).env,
         [("MOA_REAL_HOME".to_string(), "1".to_string())]
     );
-    let rooted = Paths::from_vars(Some("/r".into()), Some("/h".into()), None, 501, true).unwrap();
+    let rooted = Paths::from_vars(Some("/r".into()), Some("/h".into()), 501, true).unwrap();
     assert_eq!(
         panel_launch(&rooted, exe).env,
         [("MOA_ROOT".to_string(), "/r".to_string())]

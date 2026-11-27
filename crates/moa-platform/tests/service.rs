@@ -9,14 +9,7 @@ use moa_platform::{Paths, spawn};
 
 fn unsandboxed(real_home_ok: bool) -> Paths {
     // Pure text generation (or a refusal): nothing is written or run with this.
-    Paths::from_vars(
-        None,
-        Some(OsString::from("/home/u")),
-        None,
-        1000,
-        real_home_ok,
-    )
-    .unwrap()
+    Paths::from_vars(None, Some(OsString::from("/home/u")), 1000, real_home_ok).unwrap()
 }
 
 #[test]
@@ -132,4 +125,26 @@ fn an_exe_must_be_a_full_path_and_is_cleaned_before_the_store_check() {
         service::stable_exe(Some(Path::new("/opt/./x/../moa")), home).unwrap(),
         Path::new("/opt/moa")
     );
+}
+
+#[test]
+fn service_install_makes_the_log_folder() {
+    let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let paths = Paths::with_root(tmp.path());
+    assert!(!paths.log_dir().exists());
+    let before = spawn::launches();
+    service::install(&paths, "work", Path::new("/opt/moa/bin/moa")).unwrap();
+    let mode = std::fs::metadata(paths.log_dir())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert_eq!(spawn::launches(), before);
+}
+
+#[test]
+fn a_dollar_is_doubled_for_systemd() {
+    let sandbox = Paths::with_root(Path::new("/r"));
+    let unit = service::systemd_unit(Path::new("/h/$x/moa"), "b", &sandbox);
+    insta::assert_snapshot!("unit_dollar", unit);
 }

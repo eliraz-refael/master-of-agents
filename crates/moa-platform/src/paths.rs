@@ -13,6 +13,8 @@ use crate::sys;
 
 /// The longest socket path `sockaddr_un` holds on macOS (104 with the NUL).
 const SOCKET_LIMIT: usize = 103;
+/// Where a socket too long for its intended place goes instead.
+const FALLBACK_DIR: &str = "/tmp";
 
 /// Which tmux server: a name under tmux's own socket folder, or a socket path.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -47,7 +49,6 @@ pub struct Paths {
     home: PathBuf,
     sandboxed: bool,
     real_home_ok: bool,
-    tmpdir: PathBuf,
     uid: u32,
 }
 
@@ -66,10 +67,7 @@ impl fmt::Display for PathsError {
         match self {
             Self::NoHome => write!(f, "can't tell your home folder: HOME isn't set"),
             Self::RootNotAbsolute => write!(f, "MOA_ROOT must be a full path"),
-            Self::SocketTooLong => write!(
-                f,
-                "the socket path is too long even under TMPDIR; set a shorter TMPDIR"
-            ),
+            Self::SocketTooLong => write!(f, "that brain's name is too long; use a shorter one"),
             Self::NotSwitchedOver => write!(
                 f,
                 "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)"
@@ -99,13 +97,13 @@ impl From<io::Error> for PathsError {
 }
 
 impl Paths {
-    /// Reads `MOA_ROOT`, `HOME`, `TMPDIR`, `MOA_REAL_HOME` and the uid.
+    /// Reads `MOA_ROOT`, `HOME`, `MOA_REAL_HOME` and the uid. Never `TMPDIR` (L11): a
+    /// service manager sets its own, and every side must find the same socket.
     pub fn from_env() -> Result<Paths, PathsError> {
         let real = std::env::var_os("MOA_REAL_HOME").is_some_and(|v| v == "1");
         Self::from_vars(
             std::env::var_os("MOA_ROOT"),
             std::env::var_os("HOME"),
-            std::env::var_os("TMPDIR"),
             sys::current_uid(),
             real,
         )
@@ -114,7 +112,6 @@ impl Paths {
     pub fn from_vars(
         moa_root: Option<OsString>,
         home: Option<OsString>,
-        tmpdir: Option<OsString>,
         uid: u32,
         real_home_ok: bool,
     ) -> Result<Paths, PathsError> {
@@ -132,16 +129,10 @@ impl Paths {
                 false,
             ),
         };
-        // An empty or relative TMPDIR would put the socket under the current folder.
-        let tmpdir = tmpdir
-            .map(PathBuf::from)
-            .filter(|t| t.is_absolute())
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
         Ok(Paths {
             home,
             sandboxed,
             real_home_ok,
-            tmpdir,
             uid,
         })
     }
@@ -152,19 +143,12 @@ impl Paths {
             home: root.to_path_buf(),
             sandboxed: true,
             real_home_ok: false,
-            tmpdir: PathBuf::from("/tmp"),
             uid: sys::current_uid(),
         }
     }
 
     pub fn home(&self) -> &Path {
         &self.home
-    }
-
-    /// Where the fallback socket lives. A client gives its daemon this as `TMPDIR`, so both
-    /// sides compute the same socket path.
-    pub fn tmpdir(&self) -> &Path {
-        &self.tmpdir
     }
 
     pub fn is_sandboxed(&self) -> bool {
@@ -230,21 +214,22 @@ impl Paths {
     }
 
     /// `run/<b>.sock`, or, when that is too long for a unix socket,
-    /// `<tmpdir>/moa-<uid>/<hash of the intended path>-<b>.sock`.
+    /// `/tmp/moa-<uid>/<hash of the intended path>-<b>.sock`.
     pub fn socket(&self, b: &str) -> Result<PathBuf, PathsError> {
         self.short_socket(&format!("{b}.sock"))
     }
 
     /// `run/<file>` when it fits a unix socket, else
-    /// `<tmpdir>/moa-<uid>/<hash of the intended path>-<file>`.
+    /// `/tmp/moa-<uid>/<hash of the intended path>-<file>`, whatever `TMPDIR` says (L11).
+    /// `/tmp`, not `TMPDIR`: launchd gives its jobs a `TMPDIR` of their own, so a daemon it
+    /// starts and a client in a terminal would look in two places.
     fn short_socket(&self, file: &str) -> Result<PathBuf, PathsError> {
         let intended = self.run_dir().join(file);
         if intended.as_os_str().len() <= SOCKET_LIMIT {
             return Ok(intended);
         }
         let hash = fnv1a64(intended.as_os_str().as_bytes());
-        let fallback = self
-            .tmpdir
+        let fallback = Path::new(FALLBACK_DIR)
             .join(format!("moa-{}", self.uid))
             .join(format!("{:08x}-{file}", hash & 0xffff_ffff));
         if fallback.as_os_str().len() <= SOCKET_LIMIT {
@@ -313,7 +298,7 @@ pub fn sandbox_root(home: &Path) -> PathBuf {
 /// Creates `dir` (and missing parents) with mode 0700, then refuses it unless it is a real
 /// directory of ours. One that others can reach (an older moa's, or one the user made) is
 /// closed to them: set to 0700, with an info log. Never follows a link: the socket fallback
-/// lives in a shared `$TMPDIR`.
+/// lives in the shared `/tmp`.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PathsError> {
     // A trailing slash makes lstat follow a link, so drop it first.
     let dir: PathBuf = dir.components().collect();

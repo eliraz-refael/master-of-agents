@@ -7,7 +7,7 @@ fn p(root: &str) -> Paths {
     Paths::with_root(Path::new(root))
 }
 fn vars(root: Option<&str>, home: Option<&str>, real: bool) -> Result<Paths, PathsError> {
-    Paths::from_vars(root.map(Into::into), home.map(Into::into), None, 501, real)
+    Paths::from_vars(root.map(Into::into), home.map(Into::into), 501, real)
 }
 fn tmp() -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -152,27 +152,13 @@ fn private_dirs_are_made_0700_and_open_ones_tightened() {
 }
 
 #[test]
-fn a_long_socket_path_falls_back_to_tmpdir() {
+fn a_long_socket_path_falls_back_to_tmp() {
     let long = format!("/{}", "a".repeat(100));
-    let x = Paths::from_vars(
-        Some(long.clone().into()),
-        None,
-        Some("/t".into()),
-        501,
-        false,
-    )
-    .unwrap();
+    let x = Paths::from_vars(Some(long.clone().into()), None, 501, false).unwrap();
     let s = x.socket("default").unwrap();
-    assert!(s.starts_with("/t/moa-501/") && s.to_str().unwrap().ends_with("-default.sock"));
+    assert!(s.starts_with("/tmp/moa-501/") && s.to_str().unwrap().ends_with("-default.sock"));
     assert!(s.as_os_str().len() <= 103);
-    let other = Paths::from_vars(
-        Some(format!("{long}b").into()),
-        None,
-        Some("/t".into()),
-        501,
-        false,
-    )
-    .unwrap();
+    let other = Paths::from_vars(Some(format!("{long}b").into()), None, 501, false).unwrap();
     assert_ne!(other.socket("default").unwrap(), s);
 }
 
@@ -182,65 +168,30 @@ fn the_limit_is_103_bytes() {
     let tail = "/.local/state/moa/run/x.sock".len();
     let at = |len: usize| {
         let root = format!("/{}", "r".repeat(len - tail - 1));
-        let x = Paths::from_vars(
-            Some(root.clone().into()),
-            None,
-            Some("/t".into()),
-            501,
-            false,
-        )
-        .unwrap();
+        let x = Paths::from_vars(Some(root.clone().into()), None, 501, false).unwrap();
         (root, x.socket("x").unwrap())
     };
     let (root, s) = at(103);
     assert_eq!(s.as_os_str().len(), 103);
     assert!(s.starts_with(&root));
     let (_, s) = at(104);
-    assert!(s.starts_with("/t/moa-501/"));
+    assert!(s.starts_with("/tmp/moa-501/"));
 }
 
 #[test]
 fn a_fallback_that_is_still_too_long_is_refused() {
-    let tmpdir = format!("/{}", "t".repeat(100));
+    // Under `/tmp`, only a long name can make the fallback too long.
     let x = Paths::from_vars(
         Some(format!("/{}", "a".repeat(100)).into()),
         None,
-        Some(tmpdir.into()),
         501,
         false,
     )
     .unwrap();
     assert_eq!(
-        x.socket("default").unwrap_err().to_string(),
-        "the socket path is too long even under TMPDIR; set a shorter TMPDIR"
+        x.socket(&"b".repeat(80)).unwrap_err().to_string(),
+        "that brain's name is too long; use a shorter one"
     );
-}
-
-#[test]
-fn tmpdir_defaults_to_slash_tmp() {
-    let x = Paths::from_vars(
-        Some(format!("/{}", "a".repeat(100)).into()),
-        None,
-        None,
-        7,
-        false,
-    )
-    .unwrap();
-    assert!(x.socket("d").unwrap().starts_with("/tmp/moa-7/"));
-}
-
-#[test]
-fn tmpdir_is_the_given_absolute_one_else_slash_tmp() {
-    let with = |t: Option<&str>| {
-        Paths::from_vars(Some("/r".into()), None, t.map(Into::into), 7, false)
-            .unwrap()
-            .tmpdir()
-            .to_path_buf()
-    };
-    assert_eq!(with(Some("/var/t")), Path::new("/var/t"));
-    assert_eq!(with(Some("relative")), Path::new("/tmp"));
-    assert_eq!(with(None), Path::new("/tmp"));
-    assert_eq!(p("/r").tmpdir(), Path::new("/tmp"));
 }
 
 #[test]
@@ -310,19 +261,6 @@ fn an_empty_home_is_no_home() {
 }
 
 #[test]
-fn an_empty_or_relative_tmpdir_falls_back_to_tmp() {
-    let root = format!("/{}", "a".repeat(100));
-    for bad in ["", "rel/tmp"] {
-        let x =
-            Paths::from_vars(Some(root.clone().into()), None, Some(bad.into()), 7, false).unwrap();
-        assert!(
-            x.socket("d").unwrap().starts_with("/tmp/moa-7/"),
-            "TMPDIR={bad:?}"
-        );
-    }
-}
-
-#[test]
 fn tmux_socket_is_inside_the_root_when_sandboxed() {
     let x = p("/r");
     let s = x.tmux_socket("work").unwrap();
@@ -366,22 +304,14 @@ fn real_brains_keep_the_spike_names() {
 #[test]
 fn a_long_sandbox_socket_falls_back() {
     let long = format!("/{}", "a".repeat(100));
-    let x = Paths::from_vars(Some(long.into()), None, Some("/t".into()), 501, false).unwrap();
+    let x = Paths::from_vars(Some(long.into()), None, 501, false).unwrap();
     let Ok(TmuxSocket::Path(s)) = x.tmux_socket("default") else {
         panic!("no path socket")
     };
-    assert!(s.starts_with("/t/moa-501/") && s.to_str().unwrap().ends_with("-tmux-default"));
+    assert!(s.starts_with("/tmp/moa-501/") && s.to_str().unwrap().ends_with("-tmux-default"));
     assert!(s.as_os_str().len() <= 103);
-    let tiny = Paths::from_vars(
-        Some(format!("/{}", "a".repeat(100)).into()),
-        None,
-        Some(format!("/{}", "t".repeat(100)).into()),
-        501,
-        false,
-    )
-    .unwrap();
     assert!(matches!(
-        tiny.tmux_socket("default"),
+        x.tmux_socket(&"b".repeat(80)),
         Err(PathsError::SocketTooLong)
     ));
 }
@@ -426,4 +356,55 @@ fn agent_dir_is_in_the_brain_dir() {
         Path::new("/r/.local/share/moa/work/agent")
     );
     assert_eq!(x.agent_dir("work"), x.brain_dir("work").join("agent"));
+}
+
+/// Set only in the child that `the_fallback_socket_ignores_tmpdir` runs.
+const SOCKET_CHILD: &str = "MOA_TEST_SOCKET_CHILD";
+
+/// In the child only: prints the default brain's socket as `from_env` finds it.
+#[test]
+fn print_the_socket_from_env() {
+    if std::env::var_os(SOCKET_CHILD).is_some() {
+        let s = Paths::from_env().unwrap().socket("default").unwrap();
+        println!("socket={}", s.display());
+    }
+}
+
+/// L11: the fallback is `/tmp/moa-<uid>/`, whatever `TMPDIR` says, so a daemon started by
+/// launchd (with its own `TMPDIR`), a client and a hook all find the same socket.
+#[test]
+fn the_fallback_socket_ignores_tmpdir() {
+    let long = format!("/tmp/{}", "a".repeat(100));
+    let x = Paths::from_vars(Some(long.clone().into()), None, 501, false).unwrap();
+    let s = x.socket("default").unwrap();
+    let name = s.strip_prefix("/tmp/moa-501/").unwrap().to_str().unwrap();
+    let (hash, rest) = name.split_at(8);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    assert_eq!(rest, "-default.sock");
+
+    let from_env = |tmpdir: Option<&str>| {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "print_the_socket_from_env", "--nocapture"])
+            .args(["--test-threads=1"])
+            .env(SOCKET_CHILD, "1")
+            .env("MOA_ROOT", &long)
+            .env_remove("TMPDIR");
+        if let Some(t) = tmpdir {
+            cmd.env("TMPDIR", t);
+        }
+        let o = cmd.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        out.lines()
+            // libtest prints the test's name on the same line first.
+            .find_map(|l| l.split_once("socket=").map(|(_, s)| s))
+            .unwrap_or_else(|| panic!("no socket line: {out}"))
+            .to_string()
+    };
+    let unset = from_env(None);
+    assert!(unset.starts_with("/tmp/moa-"), "{unset}");
+    assert!(unset.ends_with("-default.sock"), "{unset}");
+    for t in ["/var/folders/xy/T/", "/t", "relative"] {
+        assert_eq!(from_env(Some(t)), unset, "TMPDIR={t}");
+    }
 }

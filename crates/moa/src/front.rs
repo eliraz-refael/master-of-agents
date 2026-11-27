@@ -82,14 +82,7 @@ fn paths(sandbox: bool) -> Result<Paths, String> {
         .ok_or_else(|| PathsError::NoHome.to_string())?;
     let root = sandbox_root(Path::new(&home));
     ensure_private_dir(&root).map_err(|e| e.to_string())?;
-    Paths::from_vars(
-        Some(root.into()),
-        Some(home),
-        std::env::var_os("TMPDIR"),
-        current_uid(),
-        false,
-    )
-    .map_err(|e| e.to_string())
+    Paths::from_vars(Some(root.into()), Some(home), current_uid(), false).map_err(|e| e.to_string())
 }
 
 /// The brain to open, which must be in `moa.toml`. A command's word (`moa --sandbox
@@ -496,7 +489,7 @@ mod tests {
         want.sort();
         assert_eq!(sorted(front_env(parent(), &sandboxed)), want);
 
-        let real = Paths::from_vars(None, Some("/home/u".into()), None, 501, true).unwrap();
+        let real = Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap();
         assert_eq!(sorted(front_env(parent(), &real)), kept);
     }
 

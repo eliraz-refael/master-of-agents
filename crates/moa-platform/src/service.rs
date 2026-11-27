@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::paths::{Paths, PathsError};
+use crate::paths::{Paths, PathsError, ensure_private_dir};
 use crate::spawn::Spawner;
 use crate::sys;
 
@@ -19,6 +19,8 @@ pub enum ServiceError {
     NixStore,
     NotAbsolute(PathBuf),
     NotAllowed(PathsError),
+    /// The log folder couldn't be made, or isn't a private folder of ours.
+    LogDir(PathsError),
     Io(io::Error),
 }
 
@@ -31,7 +33,7 @@ impl fmt::Display for ServiceError {
                  profile (~/.nix-profile/bin/moa) or pass --exe"
             ),
             Self::NotAbsolute(p) => write!(f, "--exe must be a full path, not {}", p.display()),
-            Self::NotAllowed(e) => write!(f, "{e}"),
+            Self::NotAllowed(e) | Self::LogDir(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -40,7 +42,7 @@ impl fmt::Display for ServiceError {
 impl std::error::Error for ServiceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotAllowed(e) => Some(e),
+            Self::NotAllowed(e) | Self::LogDir(e) => Some(e),
             Self::Io(e) => Some(e),
             Self::NixStore | Self::NotAbsolute(_) => None,
         }
@@ -144,7 +146,8 @@ pub fn launchd_plist(exe: &Path, brain: &str, paths: &Paths) -> String {
     out
 }
 
-/// A systemd `ExecStart` word in quotes: `"` and `\` escaped, `%` doubled.
+/// A systemd `ExecStart` word in quotes: `"` and `\` escaped, `%` and `$` doubled (systemd
+/// expands both, even inside quotes).
 fn systemd_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -152,6 +155,7 @@ fn systemd_quote(s: &str) -> String {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -219,25 +223,43 @@ fn install_steps(mac: bool, uid: u32, brain: &str, file: &Path) -> Vec<Step> {
     }
 }
 
-/// What to run to register: nothing when the file was already as wanted.
-fn install_plan(same: bool, mac: bool, uid: u32, brain: &str, file: &Path) -> Vec<Step> {
+/// What to run to register: nothing when the file was already as wanted. An `existed` file
+/// that changed is restarted under systemd too: `enable --now` leaves a running unit as it
+/// is. (launchd's `bootout` and `bootstrap` already restart it.)
+fn install_plan(
+    same: bool,
+    existed: bool,
+    mac: bool,
+    uid: u32,
+    brain: &str,
+    file: &Path,
+) -> Vec<Step> {
     if same {
-        Vec::new()
-    } else {
-        install_steps(mac, uid, brain, file)
+        return Vec::new();
     }
+    let mut steps = install_steps(mac, uid, brain, file);
+    if existed && !mac {
+        let unit = unit_name(brain);
+        steps.push(step(&["systemctl", "--user", "restart", &unit], false));
+    }
+    steps
 }
 
-fn uninstall_steps(mac: bool, uid: u32, brain: &str) -> Vec<Step> {
+/// What to run to unregister: before the file is removed, and after. systemd reloads once
+/// the file is gone, so it forgets the unit.
+fn uninstall_steps(mac: bool, uid: u32, brain: &str) -> (Vec<Step>, Vec<Step>) {
     if mac {
         let target = format!("gui/{uid}/{}", label(brain));
-        vec![step(&["launchctl", "bootout", &target], true)]
+        (vec![step(&["launchctl", "bootout", &target], true)], vec![])
     } else {
         let unit = unit_name(brain);
-        vec![step(
-            &["systemctl", "--user", "disable", "--now", &unit],
-            false,
-        )]
+        (
+            vec![step(
+                &["systemctl", "--user", "disable", "--now", &unit],
+                false,
+            )],
+            vec![step(&["systemctl", "--user", "daemon-reload"], false)],
+        )
     }
 }
 
@@ -304,6 +326,8 @@ fn manager(mac: bool) -> &'static str {
 
 pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome, ServiceError> {
     paths.check_v1_allowed().map_err(ServiceError::NotAllowed)?;
+    // launchd opens the daemon's stderr log before it starts it, and fails without its folder.
+    ensure_private_dir(&paths.log_dir()).map_err(ServiceError::LogDir)?;
     let mac = cfg!(target_os = "macos");
     let file = service_file(paths, brain, mac);
     let text = if mac {
@@ -336,7 +360,8 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
             message,
         });
     }
-    if let Err(e) = run_steps(&install_plan(same, mac, sys::current_uid(), brain, &file)) {
+    let plan = install_plan(same, old.is_some(), mac, sys::current_uid(), brain, &file);
+    if let Err(e) = run_steps(&plan) {
         // Put the file back as it was, so running install again registers it rather than
         // finding it unchanged and saying "already installed".
         let _ = match &old {
@@ -369,10 +394,14 @@ pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceEr
         });
     }
     let real = !paths.is_sandboxed();
-    if real {
-        run_steps(&uninstall_steps(mac, sys::current_uid(), brain))?;
-    }
+    let (before, after) = if real {
+        uninstall_steps(mac, sys::current_uid(), brain)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    run_steps(&before)?;
     fs::remove_file(&file)?;
+    run_steps(&after)?;
     let message = if real {
         format!(
             "removed {}; unregistered from {}",
@@ -424,33 +453,71 @@ mod tests {
             ]
         );
         // Unchanged content: nothing to run at all. A changed file retries the bootstrap.
-        assert!(install_plan(true, true, 501, "work", f).is_empty());
-        assert!(install_plan(true, false, 501, "work", f).is_empty());
-        let plan = install_plan(false, true, 501, "work", f);
-        assert_eq!(plan, install_steps(true, 501, "work", f));
-        assert_eq!(plan[0].tries, 1);
-        assert_eq!(plan[1].tries, BOOTSTRAP_TRIES);
+        for existed in [false, true] {
+            assert!(install_plan(true, existed, true, 501, "work", f).is_empty());
+            assert!(install_plan(true, existed, false, 501, "work", f).is_empty());
+            let plan = install_plan(false, existed, true, 501, "work", f);
+            assert_eq!(plan, install_steps(true, 501, "work", f));
+            assert_eq!(plan[0].tries, 1);
+            assert_eq!(plan[1].tries, BOOTSTRAP_TRIES);
+        }
         assert_eq!(BOOTSTRAP_TRIES, 5);
         assert_eq!(RETRY_DELAY, Duration::from_millis(200));
+        // systemd: a new file is enabled and started; a changed one is restarted too, since
+        // `enable --now` leaves a running unit as it is.
+        assert_eq!(
+            install_plan(false, false, false, 501, "work", f),
+            install_steps(false, 501, "work", f)
+        );
+        let mut changed = install_steps(false, 501, "work", f);
+        changed.push(step(
+            &["systemctl", "--user", "restart", "moa-work.service"],
+            false,
+        ));
+        assert_eq!(install_plan(false, true, false, 501, "work", f), changed);
+        // Before the file is removed, and after.
         assert_eq!(
             uninstall_steps(true, 501, "work"),
-            vec![step(
-                &["launchctl", "bootout", "gui/501/moa.daemon.work"],
-                true
-            )]
+            (
+                vec![step(
+                    &["launchctl", "bootout", "gui/501/moa.daemon.work"],
+                    true
+                )],
+                vec![]
+            )
         );
         assert_eq!(
             uninstall_steps(false, 501, "work"),
-            vec![step(
-                &[
-                    "systemctl",
-                    "--user",
-                    "disable",
-                    "--now",
-                    "moa-work.service"
-                ],
-                false
-            )]
+            (
+                vec![step(
+                    &[
+                        "systemctl",
+                        "--user",
+                        "disable",
+                        "--now",
+                        "moa-work.service"
+                    ],
+                    false
+                )],
+                vec![step(&["systemctl", "--user", "daemon-reload"], false)]
+            )
         );
+        // Every command is a bare name, found on PATH.
+        let mut all = Vec::new();
+        for mac in [true, false] {
+            for (same, existed) in [(false, false), (false, true)] {
+                all.extend(install_plan(same, existed, mac, 501, "work", f));
+            }
+            let (before, after) = uninstall_steps(mac, 501, "work");
+            all.extend(before);
+            all.extend(after);
+        }
+        for s in &all {
+            assert!(
+                ["launchctl", "systemctl"].contains(&s.args[0].as_str()),
+                "{:?}",
+                s.args
+            );
+        }
     }
 }

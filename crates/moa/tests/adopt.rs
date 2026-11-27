@@ -1,15 +1,19 @@
 //! `moa adopt-spike` and `moa export-spike`, run as the real binary against a made-up brain.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Child, Output, Stdio};
+use std::time::Duration;
 
 use assert_cmd::Command;
 use moa_store::Store;
-use moa_testkit::{Scenario, SpikeFixture, ids};
+use moa_testkit::{Scenario, SpikeFixture, TempBrain, ids, wait_for};
 use sha2::{Digest, Sha256};
 
 const TZ: &str = "EST5EDT,M3.2.0,M11.1.0";
+const MOA: &str = env!("CARGO_BIN_EXE_moa");
+/// The longest any wait here may take.
+const LIMIT: Duration = Duration::from_secs(10);
 
 struct Rig {
     dir: tempfile::TempDir,
@@ -400,4 +404,131 @@ fn export_reads_the_zone_the_import_recorded() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(text(&o).matches(note).count(), 1, "{}", text(&o));
     assert_ne!(event_times(&other), event_times(&r.spike));
+}
+
+/// A `moa` run against `tb`'s root, stopped part-way: `MOA_TEST_OFFLINE_PAUSE` names a FIFO
+/// that the offline tools read to its end once they hold the brain's lock. Returns the run
+/// once it is reading it, with the FIFO's writing end: dropping that lets the run go on.
+fn paused(tb: &TempBrain, args: &[&str]) -> (Child, File) {
+    let fifo = tb.root().join("pause");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut run = std::process::Command::new(MOA)
+        .args(args)
+        .env_clear()
+        .envs(tb.env())
+        .env("MOA_TEST_OFFLINE_PAUSE", &fifo)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Opening a FIFO to write waits for its reader: the run, holding the lock.
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || OpenOptions::new().write(true).open(fifo).unwrap())
+    };
+    let reading = wait_for(LIMIT, || {
+        if writer.is_finished() {
+            Some(true)
+        } else {
+            run.try_wait().unwrap().map(|_| false)
+        }
+    });
+    if reading != Some(true) {
+        // Let the writer's open go through, so its thread ends.
+        let _ = File::open(&fifo);
+        let _ = run.kill();
+        let o = run.wait_with_output().unwrap();
+        panic!("the run never paused holding the lock: {}", text(&o));
+    }
+    (run, writer.join().unwrap())
+}
+
+/// `cmd` run to its end, or killed when it hasn't ended within the limit.
+fn bounded(mut cmd: std::process::Command) -> Output {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = wait_for(LIMIT, || child.try_wait().unwrap());
+    if ended.is_none() {
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        panic!("still running after {LIMIT:?}: {}", text(&o));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// `moa daemon` for `tb`'s default brain, while another run holds its lock: it says the
+/// brain's moa is running, and exits.
+fn assert_the_daemon_is_kept_out(tb: &TempBrain) {
+    let mut daemon = std::process::Command::new(MOA);
+    daemon.arg("daemon").env_clear().envs(tb.env());
+    let o = bounded(daemon);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(text(&o), "the default brain's moa is already running\n");
+}
+
+/// The paused run, let go: it ends well.
+fn finish(run: Child, writer: File) -> Output {
+    drop(writer);
+    let mut run = run;
+    if wait_for(LIMIT, || run.try_wait().unwrap()).is_none() {
+        let _ = run.kill();
+        panic!("the run didn't end after it was let go");
+    }
+    let o = run.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    o
+}
+
+#[test]
+fn adopt_holds_the_lock_for_the_whole_run() {
+    let tb = TempBrain::new(None);
+    let home = tb.root().join("spike-home");
+    fs::create_dir_all(&home).unwrap();
+    let spike = tb.root().join("spike.db");
+    SpikeFixture::write(&spike, Scenario::Typical, &home).unwrap();
+    let into = tb.db("default");
+    let (run, writer) = paused(
+        &tb,
+        &[
+            "adopt-spike",
+            "--from",
+            s(&spike),
+            "--into",
+            s(&into),
+            "--tz",
+            TZ,
+        ],
+    );
+    assert_the_daemon_is_kept_out(&tb);
+    finish(run, writer);
+    assert_eq!(sessions(&into), 9);
+}
+
+#[test]
+fn export_holds_the_lock_too() {
+    let tb = TempBrain::new(None);
+    tb.adopt_typical("default");
+    let into = tb.root().join("spike-out.db");
+    let (run, writer) = paused(
+        &tb,
+        &[
+            "export-spike",
+            "--from",
+            s(&tb.db("default")),
+            "--into",
+            s(&into),
+            "--tz",
+            TZ,
+        ],
+    );
+    assert_the_daemon_is_kept_out(&tb);
+    finish(run, writer);
+    assert!(into.is_file());
 }

@@ -292,7 +292,6 @@ async fn real_brains_stay_off_tmux() {
     let paths = Paths::from_vars(
         None,
         Some(tb.root().into()),
-        None,
         moa_platform::current_uid(),
         true,
     )
