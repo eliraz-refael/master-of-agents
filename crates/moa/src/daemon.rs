@@ -70,7 +70,7 @@ async fn go(args: &DaemonArgs, inherited: Option<Inherited>) -> ExitCode {
         Ok(b) => b,
         Err(e) => return fail(notify, &e.to_string()),
     };
-    let paths = match Paths::from_env().and_then(|p| p.check_v1_allowed().map(|()| p)) {
+    let paths = match Paths::from_env().and_then(|p| p.check_live().map(|()| p)) {
         Ok(p) => p,
         Err(e) => return fail(notify, &e.to_string()),
     };

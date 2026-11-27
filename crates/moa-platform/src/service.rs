@@ -2,6 +2,7 @@
 //! `systemd --user` (Linux) so it starts at login. A sandboxed `Paths` writes the file but
 //! never registers it.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -114,7 +115,9 @@ fn xml(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-pub fn launchd_plist(exe: &Path, brain: &str, paths: &Paths) -> String {
+/// The launchd job. `path_env`, the installer's `PATH` (L10), is the daemon's: launchd's own
+/// has neither tmux nor the agents. An empty one is left out, for launchd's.
+pub fn launchd_plist(exe: &Path, brain: &str, paths: &Paths, path_env: &OsStr) -> String {
     let s = |v: &str| format!("<string>{}</string>", xml(v));
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -127,10 +130,10 @@ pub fn launchd_plist(exe: &Path, brain: &str, paths: &Paths) -> String {
         out.push_str(&format!("\t\t{}\n", s(a)));
     }
     out.push_str("\t</array>\n");
-    // Goes when slice 10 drops the D20 gate: until then the service must pass it too.
-    if !paths.is_sandboxed() {
+    if !path_env.is_empty() {
         out.push_str("\t<key>EnvironmentVariables</key>\n\t<dict>\n");
-        out.push_str(&format!("\t\t<key>MOA_REAL_HOME</key>\n\t\t{}\n", s("1")));
+        let path = s(&path_env.to_string_lossy());
+        out.push_str(&format!("\t\t<key>PATH</key>\n\t\t{path}\n"));
         out.push_str("\t</dict>\n");
     }
     out.push_str("\t<key>RunAtLoad</key>\n\t<true/>\n");
@@ -149,13 +152,19 @@ pub fn launchd_plist(exe: &Path, brain: &str, paths: &Paths) -> String {
 /// A systemd `ExecStart` word in quotes: `"` and `\` escaped, `%` and `$` doubled (systemd
 /// expands both, even inside quotes).
 fn systemd_quote(s: &str) -> String {
+    quoted(s, true)
+}
+
+/// `s` in quotes for systemd: `"` and `\` escaped and `%` doubled; `$` too when `dollars`
+/// (`ExecStart` expands variables, `Environment=` doesn't).
+fn quoted(s: &str, dollars: bool) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '%' => out.push_str("%%"),
-            '$' => out.push_str("$$"),
+            '$' if dollars => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -163,7 +172,9 @@ fn systemd_quote(s: &str) -> String {
     out
 }
 
-pub fn systemd_unit(exe: &Path, brain: &str, paths: &Paths) -> String {
+/// The systemd user unit. `path_env` as for [`launchd_plist`], in one quoted
+/// `Environment=` assignment.
+pub fn systemd_unit(exe: &Path, brain: &str, _paths: &Paths, path_env: &OsStr) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "[Unit]\nDescription=moa daemon for the {brain} brain\n\n"
@@ -173,9 +184,9 @@ pub fn systemd_unit(exe: &Path, brain: &str, paths: &Paths) -> String {
         "ExecStart={} daemon --brain {brain}\n",
         systemd_quote(&exe.to_string_lossy())
     ));
-    // Goes when slice 10 drops the D20 gate: until then the service must pass it too.
-    if !paths.is_sandboxed() {
-        out.push_str("Environment=MOA_REAL_HOME=1\n");
+    if !path_env.is_empty() {
+        let path = format!("PATH={}", path_env.to_string_lossy());
+        out.push_str(&format!("Environment={}\n", quoted(&path, false)));
     }
     out.push_str("Restart=on-failure\n\n[Install]\nWantedBy=default.target\n");
     out
@@ -327,16 +338,19 @@ fn manager(mac: bool) -> &'static str {
     if mac { "launchd" } else { "systemd" }
 }
 
+/// Writes the brain's service file and registers it (only for the real home), with the
+/// installer's `PATH` in it (L10).
 pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome, ServiceError> {
-    paths.check_v1_allowed().map_err(ServiceError::NotAllowed)?;
+    paths.check_live().map_err(ServiceError::NotAllowed)?;
     // launchd opens the daemon's stderr log before it starts it, and fails without its folder.
     ensure_private_dir(&paths.log_dir()).map_err(ServiceError::LogDir)?;
     let mac = cfg!(target_os = "macos");
     let file = service_file(paths, brain, mac);
+    let path_env = std::env::var_os("PATH").unwrap_or_default();
     let text = if mac {
-        launchd_plist(exe, brain, paths)
+        launchd_plist(exe, brain, paths, &path_env)
     } else {
-        systemd_unit(exe, brain, paths)
+        systemd_unit(exe, brain, paths, &path_env)
     };
     let old = fs::read_to_string(&file).ok();
     let same = old.as_deref() == Some(text.as_str());
@@ -386,7 +400,7 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
 }
 
 pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceError> {
-    paths.check_v1_allowed().map_err(ServiceError::NotAllowed)?;
+    paths.check_live().map_err(ServiceError::NotAllowed)?;
     let mac = cfg!(target_os = "macos");
     let file = service_file(paths, brain, mac);
     if !file.exists() {

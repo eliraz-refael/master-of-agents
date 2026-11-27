@@ -6,7 +6,7 @@ use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::build_id::fnv1a64;
 use crate::sys;
@@ -15,6 +15,8 @@ use crate::sys;
 const SOCKET_LIMIT: usize = 103;
 /// Where a socket too long for its intended place goes instead.
 const FALLBACK_DIR: &str = "/tmp";
+/// The switch flag's name, in the state folder: while it exists, v1 owns the real home (L2).
+const LIVE_FLAG: &str = "v1-live";
 
 /// Which tmux server: a name under tmux's own socket folder, or a socket path.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -48,7 +50,6 @@ impl TmuxSocket {
 pub struct Paths {
     home: PathBuf,
     sandboxed: bool,
-    real_home_ok: bool,
     uid: u32,
 }
 
@@ -58,6 +59,8 @@ pub enum PathsError {
     RootNotAbsolute,
     SocketTooLong,
     NotSwitchedOver,
+    /// The tripwire: under the test runner, a home outside `/tmp`.
+    UnderTest,
     UnsafeDir(PathBuf, &'static str),
     Io(io::Error),
 }
@@ -70,7 +73,13 @@ impl fmt::Display for PathsError {
             Self::SocketTooLong => write!(f, "that brain's name is too long; use a shorter one"),
             Self::NotSwitchedOver => write!(
                 f,
-                "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)"
+                "moa isn't switched over on this machine yet; moa switch does it, or try moa \
+                 --sandbox"
+            ),
+            Self::UnderTest => write!(
+                f,
+                "moa won't use a home outside /tmp under the test runner; give the test a /tmp \
+                 root"
             ),
             Self::UnsafeDir(dir, reason) => {
                 let d = dir.display();
@@ -97,23 +106,23 @@ impl From<io::Error> for PathsError {
 }
 
 impl Paths {
-    /// Reads `MOA_ROOT`, `HOME`, `MOA_REAL_HOME` and the uid. Never `TMPDIR` (L11): a
-    /// service manager sets its own, and every side must find the same socket.
+    /// Reads `MOA_ROOT`, `HOME` and the uid. Never `TMPDIR` (L11): a service manager sets its
+    /// own, and every side must find the same socket. Under the test runner the home must be
+    /// under `/tmp` ([`refuse_outside_tmp_under_test`]).
     pub fn from_env() -> Result<Paths, PathsError> {
-        let real = std::env::var_os("MOA_REAL_HOME").is_some_and(|v| v == "1");
-        Self::from_vars(
+        let paths = Self::from_vars(
             std::env::var_os("MOA_ROOT"),
             std::env::var_os("HOME"),
             sys::current_uid(),
-            real,
-        )
+        )?;
+        refuse_outside_tmp_under_test(&paths.home)?;
+        Ok(paths)
     }
 
     pub fn from_vars(
         moa_root: Option<OsString>,
         home: Option<OsString>,
         uid: u32,
-        real_home_ok: bool,
     ) -> Result<Paths, PathsError> {
         let (home, sandboxed) = match moa_root {
             Some(root) => {
@@ -132,7 +141,6 @@ impl Paths {
         Ok(Paths {
             home,
             sandboxed,
-            real_home_ok,
             uid,
         })
     }
@@ -142,7 +150,6 @@ impl Paths {
         Paths {
             home: root.to_path_buf(),
             sandboxed: true,
-            real_home_ok: false,
             uid: sys::current_uid(),
         }
     }
@@ -155,14 +162,16 @@ impl Paths {
         self.sandboxed
     }
 
-    /// `MOA_REAL_HOME=1` was set: v1 may use the real home before the switch-over.
-    pub fn real_home_ok(&self) -> bool {
-        self.real_home_ok
+    /// The switch flag, `<state>/v1-live` (L2): `moa switch` writes it and `moa switch back`
+    /// removes it. Its one line names the v1 `moa`, for the spike's forwarders.
+    pub fn live_flag(&self) -> PathBuf {
+        self.state_dir().join(LIVE_FLAG)
     }
 
-    /// `Ok` when sandboxed or `MOA_REAL_HOME=1`; v1 may not touch the real home yet.
-    pub fn check_v1_allowed(&self) -> Result<(), PathsError> {
-        if self.sandboxed || self.real_home_ok {
+    /// L8: `Ok` when sandboxed, or when the switch flag is there (a file, as the spike's
+    /// forwarders test it); else the real home is still the spike's.
+    pub fn check_live(&self) -> Result<(), PathsError> {
+        if self.sandboxed || self.live_flag().is_file() {
             Ok(())
         } else {
             Err(PathsError::NotSwitchedOver)
@@ -310,6 +319,28 @@ pub fn try_hold(lock: std::fs::File) -> io::Result<Option<std::fs::File>> {
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// L8's tripwire: under the test runner (nextest sets `NEXTEST`), a `home` that isn't
+/// under `/tmp` (or macOS's `/private/tmp`) is refused, so a test that forgot its root never
+/// reaches the user's real home, which only a flag file guards now. By name alone, and no
+/// `..` anywhere: `/tmp/../Users/u` isn't under `/tmp`.
+pub fn refuse_outside_tmp_under_test(home: &Path) -> Result<(), PathsError> {
+    if std::env::var_os("NEXTEST").is_none() || under_tmp(home) {
+        Ok(())
+    } else {
+        Err(PathsError::UnderTest)
+    }
+}
+
+/// Strictly inside `/tmp` or `/private/tmp`, by name.
+fn under_tmp(p: &Path) -> bool {
+    if p.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    [Path::new("/tmp"), Path::new("/private/tmp")]
+        .iter()
+        .any(|tmp| p.starts_with(tmp) && p != *tmp)
 }
 
 /// Where `moa --sandbox` keeps its moa: `<home>/.local/state/moa-sandbox`, used as

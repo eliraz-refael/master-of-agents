@@ -31,8 +31,8 @@ pub(crate) fn panel_argv(state: &State, view: View) -> Vec<String> {
 pub const NO_AUTOSTART: &str = "MOA_NO_AUTOSTART";
 
 /// A panel's environment, as `-e` flags: `MOA_BRAIN`, `MOA_NO_AUTOSTART`, then the daemon's
-/// (`MOA_ROOT` when sandboxed, `MOA_REAL_HOME` when it may use the real home). The one
-/// source for every panel moa starts and for the popup its tmux file binds (lesson 5).
+/// (`MOA_ROOT` when sandboxed; nothing for the real home, which the switch flag opens). The
+/// one source for every panel moa starts and for the popup its tmux file binds (lesson 5).
 pub fn panel_env_of(brain: &str, launch: &PanelLaunch) -> Vec<String> {
     [("MOA_BRAIN", brain), (NO_AUTOSTART, "1")]
         .into_iter()

@@ -22,7 +22,11 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let dir = tempfile::tempdir().unwrap();
+    // Under /tmp, as every home a test gives moa (L8's tripwire refuses any other).
+    let dir = tempfile::Builder::new()
+        .prefix("moa")
+        .tempdir_in("/tmp")
+        .unwrap();
     let home = dir.path().join("home");
     fs::create_dir(&home).unwrap();
     let spike = dir.path().join("spike.db");

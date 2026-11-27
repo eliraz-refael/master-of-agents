@@ -213,13 +213,11 @@ fn undeleted(p: PathBuf) -> PathBuf {
 }
 
 /// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
-/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one,
-/// or `MOA_REAL_HOME` when the daemon may use the real home, so the panel may too.
+/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one.
+/// A real home's panel needs nothing: the switch flag that let the daemon in lets it in (L8).
 fn panel_launch(paths: &Paths, exe: &Path) -> PanelLaunch {
     let env = if paths.is_sandboxed() {
         vec![("MOA_ROOT".to_string(), paths.home().display().to_string())]
-    } else if paths.real_home_ok() {
-        vec![("MOA_REAL_HOME".to_string(), "1".to_string())]
     } else {
         Vec::new()
     };
@@ -337,14 +335,9 @@ async fn bring_up(
             tracing::warn!("{warning}");
         }
         let launch = panel_launch(paths, exe);
-        // T21: until the switch-over, only a sandbox's own server is ever touched.
-        let (tmux, reattach) = if paths.is_sandboxed() {
-            let (link, reattach) = tmux_link(paths, b, &config.ui, &launch)?;
-            (Some(link), reattach)
-        } else {
-            tracing::info!("the terminal link waits for the switch-over");
-            (None, false)
-        };
+        // L8: a real home's daemon runs only once the switch flag is there (`check_live`),
+        // so it links its server as a sandbox's does.
+        let (tmux, reattach) = tmux_link(paths, b, &config.ui, &launch)?;
         let (session_plugin, plugin_changed) = write_session_plugin(paths, exe)?;
         // What the core's notice says after an upgrade (L7): the build it compares with the
         // last start's is this image's, as `RunOptions` says it.
@@ -402,7 +395,7 @@ async fn bring_up(
             db: paths.db(b),
             backups: paths.backups(b),
             events_capacity,
-            tmux,
+            tmux: Some(tmux),
             spool: Some(paths.spool(b)),
             facts: Some(facts),
         })

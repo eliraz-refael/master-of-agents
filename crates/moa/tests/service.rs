@@ -94,23 +94,62 @@ fn a_nix_store_exe_is_refused() {
     );
 }
 
-#[test]
-fn without_moa_root_it_is_the_d20_line() {
-    let tb = TempBrain::new(None);
-    // HOME is the temp root and MOA_REAL_HOME is unset, so nothing is written or spawned.
-    let o = Command::new(MOA)
+/// `moa service install` against the root as the real home (`HOME`, no `MOA_ROOT`), with
+/// `PATH` an empty folder: neither launchctl nor systemctl can be reached from here.
+fn install_at_home(tb: &TempBrain) -> Output {
+    let empty = tb.root().join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    Command::new(MOA)
         .args(["service", "install", "--exe", "/opt/moa"])
         .env_clear()
         .env("HOME", tb.root())
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", &empty)
         .current_dir(tb.root())
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn without_moa_root_it_is_the_d20_line() {
+    let tb = TempBrain::new(None);
+    // HOME is the temp root and there is no flag, so nothing is written or spawned.
+    let o = install_at_home(&tb);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         err(&o),
-        "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)"
+        "moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox"
     );
     assert!(!tb.root().join("Library").exists());
     assert!(!tb.root().join(".config/systemd").exists());
+    assert!(!tb.root().join(".local").exists());
+}
+
+/// D20, L8: with the flag, an install for the real home goes to the service manager, which
+/// a `PATH` with nothing in it can't reach: the first command that must work is the one
+/// that fails, the file is taken back, and the log folder launchd needs was made first.
+#[test]
+fn service_install_without_moa_root_reaches_no_manager() {
+    let tb = TempBrain::new(None);
+    let state = tb.root().join(".local/state/moa");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("v1-live"), "/opt/moa\n").unwrap();
+    let o = install_at_home(&tb);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let want = if cfg!(target_os = "macos") {
+        "launchctl bootstrap"
+    } else {
+        "systemctl --user daemon-reload"
+    };
+    let line = err(&o);
+    assert!(line.starts_with(want), "{line}");
+    assert_eq!(line.lines().count(), 1, "{line}");
+    let file = if cfg!(target_os = "macos") {
+        tb.root()
+            .join("Library/LaunchAgents/moa.daemon.default.plist")
+    } else {
+        tb.root().join(".config/systemd/user/moa-default.service")
+    };
+    assert!(!file.exists(), "{} was left", file.display());
+    assert!(state.join("logs").is_dir());
 }

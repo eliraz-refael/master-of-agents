@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::config::BrainName;
-use moa_platform::{Paths, canonical, ensure_private_dir, try_hold};
+use moa_platform::{Paths, PathsError, canonical, ensure_private_dir, try_hold};
 use moa_store::accounts::AccountMap;
 use moa_store::export::{ExportEnv, ExportError, export_spike};
 use moa_store::import::{
@@ -129,24 +129,35 @@ fn refuse_same_file(from: &Path, into: &Path) -> Result<(), String> {
 }
 
 /// The brain `path` is the database of (`<data>/moa/<b>/moa.db` under this environment's
-/// folders), with the paths to look at it by.
-fn brain_db_of(path: &Path) -> Option<(Paths, BrainName)> {
-    let paths = Paths::from_env().ok()?;
-    let brain = BrainName::parse(path.parent()?.file_name()?.to_str()?).ok()?;
-    (canonical(path) == canonical(&paths.db(brain.as_str()))).then_some((paths, brain))
+/// folders), with the paths to look at it by. L8's tripwire (a test's home outside `/tmp`)
+/// stops the tool; with no usable home, `path` is no brain's.
+fn brain_db_of(path: &Path) -> Result<Option<(Paths, BrainName)>, String> {
+    let paths = match Paths::from_env() {
+        Ok(p) => p,
+        Err(e @ PathsError::UnderTest) => return Err(e.to_string()),
+        Err(_) => return Ok(None),
+    };
+    let name = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str());
+    let Some(brain) = name.and_then(|n| BrainName::parse(n).ok()) else {
+        return Ok(None);
+    };
+    Ok((canonical(path) == canonical(&paths.db(brain.as_str()))).then_some((paths, brain)))
 }
 
 /// D14, L12: takes the brain's lock when `db` is a brain's database, so its moa can't start
 /// while an offline tool works on it; the `File` holds it until dropped. `None` when `db`
-/// isn't a brain's, or when no moa may run there yet (the real home before the switch, with
-/// no lock file). Busy: that brain's moa is running.
+/// isn't a brain's, or when no moa may run there yet (the real home without the switch
+/// flag, with no lock file). Busy: that brain's moa is running.
 pub fn hold_brain(db: &Path) -> Result<Option<File>, String> {
-    let Some((paths, brain)) = brain_db_of(db) else {
+    let Some((paths, brain)) = brain_db_of(db)? else {
         return Ok(None);
     };
     let unusable =
         |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
-    let allowed = paths.check_v1_allowed().is_ok();
+    let allowed = paths.check_live().is_ok();
     if allowed {
         ensure_private_dir(&paths.run_dir()).map_err(|e| unusable(&e))?;
     }
@@ -175,13 +186,14 @@ fn pause_for_tests() {
 }
 
 /// D14: `--into` a brain's own database makes the brain's folder (private) when it's missing,
-/// but only where v1 is allowed to touch (a sandbox root). Any other folder isn't made.
+/// but only where v1 is allowed to touch (a sandbox root, or the real home with the switch
+/// flag). Any other folder isn't made.
 fn make_brain_dir(into: &Path) -> Result<(), String> {
-    let Some((paths, brain)) = brain_db_of(into) else {
+    let Some((paths, brain)) = brain_db_of(into)? else {
         return Ok(());
     };
     let dir = paths.brain_dir(brain.as_str());
-    if dir.exists() || paths.check_v1_allowed().is_err() {
+    if dir.exists() || paths.check_live().is_err() {
         return Ok(());
     }
     ensure_private_dir(&dir)

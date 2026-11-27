@@ -38,7 +38,7 @@ pub fn service(args: &ServiceArgs) -> Result<(), String> {
         Action::Install(t) => (t, true),
         Action::Uninstall(t) => (t, false),
     };
-    here.paths.check_v1_allowed().map_err(|e| e.to_string())?;
+    here.paths.check_live().map_err(|e| e.to_string())?;
     let config = here.read_config()?;
     let flag = target.brain.as_deref().unwrap_or("default");
     let brain = pick_brain(&here, &config, Some(flag), false)?;

@@ -7,6 +7,7 @@ Description=moa daemon for the b brain
 
 [Service]
 ExecStart="/h/$$x/moa" daemon --brain b
+Environment="PATH=/usr/bin:/bin"
 Restart=on-failure
 
 [Install]

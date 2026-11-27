@@ -61,7 +61,7 @@ impl Here {
     }
 
     pub(crate) fn config(&self) -> Result<Config, String> {
-        self.paths.check_v1_allowed().map_err(|e| e.to_string())?;
+        self.paths.check_live().map_err(|e| e.to_string())?;
         load_config(&self.paths).map_err(|e| e.to_string())
     }
 

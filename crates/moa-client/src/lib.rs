@@ -162,9 +162,10 @@ pub fn read_ready(first_line: Option<&str>) -> ReadyLine {
 /// needs survives: `PATH`, `USER`, `LANG`, `LC_*`, `MOA_LOG`, `TMPDIR` (as it is, for moa's
 /// agent's temp files; the socket fallback ignores it, L11), `TMUX_TMPDIR` (so both sides
 /// find the same tmux socket), `TZDIR` (where the zone database is, when it isn't in the usual place, as
-/// on NixOS); `TZ` only when sandboxed (a real home has the system zone);
-/// `MOA_REAL_HOME` only when not sandboxed; `MOA_AGENT_HOME` (the parent's real `HOME`,
-/// when it is a full path other than the sandbox) only when sandboxed, for moa's agent's login.
+/// on NixOS); `TZ` only when sandboxed (a real home has the system zone); `MOA_AGENT_HOME`
+/// (the parent's real `HOME`, when it is a full path other than the sandbox) only when
+/// sandboxed, for moa's agent's login. A real home needs nothing more: the switch flag
+/// opens it (L8).
 pub fn daemon_env(
     parent: impl Iterator<Item = (OsString, OsString)>,
     paths: &Paths,
@@ -178,7 +179,6 @@ pub fn daemon_env(
     env.extend(parent.filter(|(k, v)| match k.to_str() {
         Some("PATH" | "USER" | "LANG" | "MOA_LOG" | "TMUX_TMPDIR" | "TZDIR" | "TMPDIR") => true,
         Some("TZ") => sandboxed,
-        Some("MOA_REAL_HOME") => !sandboxed,
         Some("HOME") => {
             let home = Path::new(v);
             if sandboxed && home.is_absolute() && home != paths.home() {
@@ -718,7 +718,7 @@ async fn connect_or_start(opts: &ClientOptions) -> Result<UnixStream, ClientErro
 async fn start(opts: &ClientOptions, exe: &Path, sock: &Path) -> Result<UnixStream, ClientError> {
     let (paths, brain) = (&opts.paths, &opts.brain);
     let b = brain.as_str();
-    paths.check_v1_allowed()?;
+    paths.check_live()?;
     // A user's root always exists; one that is gone was a test's, and making the run
     // folder would bring it back with a daemon no one stops.
     let gone = || ClientError::RootGone(paths.home().to_path_buf());
@@ -887,13 +887,14 @@ mod tests {
                 "TZ=UTC"
             ]
         );
-        let real = Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap();
+        // L8: the old `MOA_REAL_HOME` in the parent's is dropped like any other: the flag
+        // file is what opens the real home now.
+        let real = Paths::from_vars(None, Some("/home/u".into()), 501).unwrap();
         assert_eq!(
             sorted(daemon_env(parent().into_iter(), &real)),
             [
                 "HOME=/home/u",
                 "LC_ALL=C",
-                "MOA_REAL_HOME=1",
                 "PATH=/bin",
                 "TMPDIR=/parent/tmp"
             ]
@@ -907,7 +908,7 @@ mod tests {
     fn daemon_env_passes_tmpdir_through() {
         for paths in [
             Paths::with_root(Path::new("/r")),
-            Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap(),
+            Paths::from_vars(None, Some("/home/u".into()), 501).unwrap(),
         ] {
             let env = sorted(daemon_env(parent().into_iter(), &paths));
             assert!(env.contains(&"TMPDIR=/parent/tmp".to_string()), "{env:?}");
@@ -917,7 +918,7 @@ mod tests {
             assert!(!env.iter().any(|e| e.starts_with("TMPDIR=")), "{env:?}");
         }
         let long = format!("/tmp/{}", "a".repeat(100));
-        let x = Paths::from_vars(Some(long.into()), None, 501, false).unwrap();
+        let x = Paths::from_vars(Some(long.into()), None, 501).unwrap();
         let s = x.socket("default").unwrap();
         assert!(s.starts_with("/tmp/moa-501/"), "{}", s.display());
     }
@@ -939,7 +940,7 @@ mod tests {
         assert!(env.contains(&"HOME=/r".to_string()), "{env:?}");
         assert!(!has(&sorted(daemon_env(with_home("/r"), &sandboxed))));
         assert!(!has(&sorted(daemon_env(with_home("rel"), &sandboxed))));
-        let real = Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap();
+        let real = Paths::from_vars(None, Some("/home/u".into()), 501).unwrap();
         assert!(!has(&sorted(daemon_env(with_home("/real"), &real))));
     }
 
@@ -953,7 +954,7 @@ mod tests {
         };
         for paths in [
             Paths::with_root(Path::new("/r")),
-            Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap(),
+            Paths::from_vars(None, Some("/home/u".into()), 501).unwrap(),
         ] {
             let env = sorted(daemon_env(parent(), &paths));
             assert!(env.contains(&"TMUX_TMPDIR=/run/t".to_string()), "{env:?}");
@@ -970,7 +971,7 @@ mod tests {
         };
         for paths in [
             Paths::with_root(Path::new("/r")),
-            Paths::from_vars(None, Some("/home/u".into()), 501, true).unwrap(),
+            Paths::from_vars(None, Some("/home/u".into()), 501).unwrap(),
         ] {
             let env = sorted(daemon_env(parent(), &paths));
             assert!(env.contains(&"TZDIR=/etc/zoneinfo".to_string()), "{env:?}");

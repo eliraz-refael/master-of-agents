@@ -21,28 +21,91 @@ fn version_prints_name_and_version() {
         .stdout("moa 0.1.0\n");
 }
 
-/// T21: until the switch-over, the front door opens only a sandbox, even with
-/// `MOA_REAL_HOME=1`, and starts nothing.
-#[test]
-fn moa_without_the_sandbox_refuses() {
-    let tb = TempBrain::new(None);
-    for real in [None, Some("1")] {
-        let mut cmd = Command::cargo_bin("moa").unwrap();
-        cmd.env_clear()
-            .env("HOME", tb.root())
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("SHELL", "/bin/sh");
-        if let Some(v) = real {
-            cmd.env("MOA_REAL_HOME", v);
+const NOT_SWITCHED_OVER: &str =
+    "moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox\n";
+
+/// `moa` with `args`, run with `HOME` the root and no `MOA_ROOT`: the real home, as moa sees
+/// it. Only ever the front door without the flag, or a command that starts nothing.
+fn moa_at_home(tb: &TempBrain, args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
+    Command::cargo_bin("moa")
+        .unwrap()
+        .args(args)
+        .env_clear()
+        .env("HOME", tb.root())
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("SHELL", "/bin/sh")
+        .envs(extra.iter().copied())
+        .current_dir(tb.root())
+        .output()
+        .unwrap()
+}
+
+/// What is under the root's `.local/state`, as relative paths.
+fn state_files(tb: &TempBrain) -> Vec<String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() {
+                walk(&p, base, out);
+            }
         }
-        cmd.assert()
-            .code(1)
-            .stdout("")
-            .stderr("moa v1 isn't switched over yet; try moa --sandbox\n");
-        // No daemon (no socket, no lock) and no terminal server under the root.
-        let state = tb.root().join(".local/state");
-        assert!(!state.exists(), "{} was created", state.display());
     }
+    let state = tb.root().join(".local/state");
+    let mut out = vec![];
+    walk(&state, &state, &mut out);
+    out.sort();
+    out
+}
+
+/// L8: the real home opens only once the switch flag exists. Without it the front door and
+/// every command refuse, and start nothing; with it a command finds no moa running (and
+/// none is started, since `status` never starts one).
+#[test]
+fn the_real_home_waits_for_the_flag() {
+    let tb = TempBrain::new(Some("[brains.default]\n"));
+    for args in [&[][..], &["status"]] {
+        let o = moa_at_home(&tb, args, &[]);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            NOT_SWITCHED_OVER,
+            "{args:?}"
+        );
+        // No daemon (no socket, no lock), no log and no terminal server under the root.
+        assert_eq!(state_files(&tb), Vec::<String>::new(), "{args:?}");
+    }
+
+    let flag = tb.root().join(".local/state/moa/v1-live");
+    std::fs::create_dir_all(flag.parent().unwrap()).unwrap();
+    std::fs::write(&flag, format!("{MOA}\n")).unwrap();
+    let o = moa_at_home(&tb, &["status"], &[]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "the default brain's moa isn't running\n"
+    );
+    assert_eq!(state_files(&tb), ["moa", "moa/v1-live"]);
+}
+
+/// L8: `MOA_REAL_HOME=1`, the old way in, means nothing now: only the flag opens the home.
+#[test]
+fn moa_real_home_1_means_nothing_now() {
+    let tb = TempBrain::new(Some("[brains.default]\n"));
+    for args in [&[][..], &["status"]] {
+        let o = moa_at_home(&tb, args, &[("MOA_REAL_HOME", "1")]);
+        assert_eq!(o.status.code(), Some(1), "{args:?}: {o:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            NOT_SWITCHED_OVER,
+            "{args:?}"
+        );
+    }
+    assert_eq!(state_files(&tb), Vec::<String>::new());
 }
 
 /// V15: `moa panel` takes the views it draws, by name.
@@ -81,7 +144,7 @@ fn moa_panel_refuses_outside_the_sandbox() {
             .assert()
             .code(1)
             .stdout("")
-            .stderr("moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)\n");
+            .stderr(NOT_SWITCHED_OVER);
     }
     assert!(!tb.root().join(".local").exists(), "nothing started");
 }
