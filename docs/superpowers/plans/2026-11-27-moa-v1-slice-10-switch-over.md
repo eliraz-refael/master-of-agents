@@ -3,15 +3,15 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Everything needed to move the user's real home from the spike to v1 without
-stopping an agent, and to move back. The spike gets three-line forwarders that do nothing
-until a flag file exists. v1 gets `moa switch --dry-run`, `moa switch` (spec §9's nine
+stopping an agent, and to move back. The spike gets small forwarders (the hook, both `moactl`s, and
+the launcher) that do nothing until a flag file exists. v1 gets `moa switch --dry-run`, `moa switch` (spec §9's nine
 steps), `moa switch back`, and `moa hook claude --from-spike`. The real home opens to v1 once
 the flag exists. A rehearsal runs the spike's real code in a sandbox, switches, switches
 back, three times over. The real switch is the user's own step, at the end.
 
 **Architecture:**
 - **The flag is the switch.** `~/.local/state/moa/v1-live` holds one line: the stable path
-  of the v1 `moa`. While it exists, the spike's hook and `moactl` exec v1. v1 uses the real
+  of the v1 `moa`. While it exists, the spike's hook, `moactl` and launcher exec v1. v1 uses the real
   home only while it exists (L8). `moa switch` writes it at step 3, and `moa switch back`
   removes it.
 - **One new module, `crates/moa/src/switch/`,** owns the dry run, the nine steps and the way
@@ -84,7 +84,8 @@ The most important come first. Each is a decision the spec and roadmap left open
 
 1. **v1 opens the real home only while the flag exists (L8),** not unconditionally. Before
    the switch and after a switch back, a stray `cargo run -p moa` still can't start a v1
-   daemon on the live spike server.
+   daemon on the live spike server. The test tripwire (call 22) goes with it. *Confirmed by
+   the user.*
 2. **The flag holds the v1 `moa`'s path (L2).** Forwarders exec that path, plus its sibling
    `moactl` link, never `moa`/`moactl` by name. Before v1 is on PATH those names are the
    spike's own scripts, so `moactl` would exec itself.
@@ -93,60 +94,66 @@ The most important come first. Each is a decision the spec and roadmap left open
    but only for accounts with limits.
 4. **The plugin's `bin/moactl` isn't edited (L1).** It ends by exec'ing
    `moa-proto/moactl`, which forwards. A test pins the whole path.
-5. **Flag set but v1 missing (L1):** the hook exits 0 and the event is lost. `moactl` prints
-   one line and exits 1. Neither falls back to writing the frozen spike DB.
-6. **`--from-spike` replaces the spike's `MOA_BRAIN` (L3)** with the brain whose `spike_db`
+5. **Flag set but v1 missing (L1):** the hook exits 0 and the event is lost. `moactl` and
+   the launcher print one line and exit 1. None of them falls back to writing the frozen
+   spike DB. *Confirmed by the user.*
+6. **The spike's launcher `moa-proto/moa` forwards too (L1),** a fourth block in p1. The spec
+   names three files. Without it, a `moa` run after a reboot would build the spike's
+   cockpit again on the frozen DBs. With the flag, it execs the flag's v1 `moa` with the
+   same arguments. With the flag but no v1, it says call 5's line and exits 1. *Confirmed by
+   the user.*
+7. **`--from-spike` replaces the spike's `MOA_BRAIN` (L3)** with the brain whose `spike_db`
    matches `MOA_DB`. The spike's `MOA_BRAIN` names the brain that started the session, not
    the one that tracks it. With no match, the hook routes as usual, ignoring `MOA_BRAIN`.
-7. **moa.toml is written at step 3, with the flag (L6),** not at step 5. That way a hook
+8. **moa.toml is written at step 3, with the flag (L6),** not at step 5. That way a hook
    forwarded between steps 3 and 6 spools to the right brain.
-8. **Accounts (L4):**
+9. **Accounts (L4):**
    - They come from the spike DBs' `sessions.account` strings, plus every `~/.claude*`
      store with a `# moa-spike` hook.
    - Stores are found by `AccountMap::resolve`. Limits come from `settings.json`'s
      `env.MOA_ACCOUNT_BRAIN/EXCEPT_UNDER/ONLY_UNDER`.
    - `launcher` is the absolute `which(<name>)` when that exists.
    - `--account NAME=STORE` overrides. An unresolved account refuses the switch.
-9. **Confirmation (L4):**
+10. **Confirmation (L4):**
    - On a terminal, `moa switch` prints the moa.toml it will write and asks `[y/N]`. It
      shows names, since the switch only runs in your own terminal.
    - Without a terminal, it needs `--yes`.
    - The dry run prints accounts as `account #n` unless you pass `--names`.
-10. **Brain folders (L4):** the default brain's are the union of the accounts' `except`
+11. **Brain folders (L4):** the default brain's are the union of the accounts' `except`
     folders, the spike's private roots. The others have none. `--folders B=DIR[:DIR]`
     overrides.
-11. **A `<brain>.env` without `MOA_ACCOUNT` refuses that brain (L4)**, with a
+12. **A `<brain>.env` without `MOA_ACCOUNT` refuses that brain (L4)**, with a
     `--moa-account B=NAME` hint. The spike's hard-coded fallback account isn't copied.
-12. **Step 2 checks once and refuses; it never waits or writes (L6).**
+13. **Step 2 checks once and refuses; it never waits or writes (L6).**
     - **The checks:** any ask in flight (pending, sent or received) in a spike DB, or a
       console pane showing `moa is thinking`.
     - **What it says:** `try again when it's done`, and nothing has changed.
     - **Why it doesn't fail the asks:** the spec says to fail them, but that would write
       the spike DB, and a waiting spike `moactl ask` would go on writing the frozen DB.
       The import still closes any leftover as failed (P19).
-13. **Undo (L6):** steps 1–5 undo themselves. Steps 6, 7 and 9 stop and say `moa switch
+14. **Undo (L6):** steps 1–5 undo themselves. Steps 6, 7 and 9 stop and say `moa switch
     back`. Step 8 falls back to a new thread and goes on.
-14. **Step 6 cleans the spike's tmux setup (L6)** before the daemons start:
+15. **Step 6 cleans the spike's tmux setup (L6)** before the daemons start:
     - its three `@moa_wake` hooks;
     - the whole `moa` key table;
     - root and prefix keys whose command names the spike folder.
-15. **Step 7 (L6)** asks the daemon for `layout apply`, then ends the spike panel panes it
+16. **Step 7 (L6)** asks the daemon for `layout apply`, then ends the spike panel panes it
     recorded at step 1. It matches them by pane id, still tagged `@moa_panel`, and bound to
     no session.
-16. **Step 8 starts no adapter (L6).** It says whether today's imported thread resumes at
+17. **Step 8 starts no adapter (L6).** It says whether today's imported thread resumes at
     moa's next turn, from the `moa_threads` row and `moa_account`.
-17. **Step 9 (L6):**
+18. **Step 9 (L6):**
     - **Checked automatically:** pane ids and pids against the step-1 snapshot, the
       sessions in `ls` against the import report, and `tmux.ensure`'s ping through the
       mailbox, which stands in for a test key.
     - **Left to you:** "the next agent turn updates its state" is printed for you to
       watch. The rehearsal checks it.
-18. **The default brain's scope file is copied, not moved (L6),** to
+19. **The default brain's scope file is copied, not moved (L6),** to
     `~/.config/moa/default.md`, so the spike keeps its copy for the way back.
-19. **A second switch after a switch back (L6)** moves the old v1 DB to
+20. **A second switch after a switch back (L6)** moves the old v1 DB to
     `backups/pre-switch-<stamp>.db`, and moa.toml to `moa.toml.bak-<stamp>`. Ids are
     derived (P17), so sessions keep theirs.
-20. **Switch back (L7)** runs these steps in order, each skipped if already done, so a
+21. **Switch back (L7)** runs these steps in order, each skipped if already done, so a
     second run picks up where the first stopped:
     1. shut down and uninstall the daemons;
     2. `VACUUM INTO` each frozen DB, then rename it and its sidecars to
@@ -156,48 +163,42 @@ The most important come first. Each is a decision the spec and roadmap left open
     5. break agents out of the cockpit, then kill v1 panels and `_moa`;
     6. source the spike's tmux.conf, and run the spike's `moactl layout apply` for each
        brain. The spike's launcher doesn't rebuild an existing session.
-21. **A tripwire for tests (L8):** under nextest (`NEXTEST=1`), `Paths::from_env` refuses a
+22. **A tripwire for tests (L8):** under nextest (`NEXTEST=1`), `Paths::from_env` refuses a
     home that isn't under `/tmp`. Once the gate is a flag, this is what keeps a test that
     forgot `MOA_ROOT` off the real home.
-22. **Sandbox servers get the real names (L9),** at
+23. **Sandbox servers get the real names (L9),** at
     `<root>/.local/state/moa/run/tmux-<uid>/{moa,moa-<b>}`, under the sandbox's own folder.
     That lets the rehearsal's spike (`-L moa`) and v1 meet, and lets `on_this_server` match
     spike panes by their socket's last part. **Restart needed** for an old `moa --sandbox`
     server.
-23. **The service file carries the installing shell's `PATH` (L10).** Under launchd's
+24. **The service file carries the installing shell's `PATH` (L10).** Under launchd's
     default PATH the daemon finds no tmux and no claude. `MOA_REAL_HOME` leaves the file.
-24. **The socket fallback is `/tmp/moa-<uid>/` (L11).** `Paths` drops `tmpdir`, and
+25. **The socket fallback is `/tmp/moa-<uid>/` (L11).** `Paths` drops `tmpdir`, and
     `daemon_env` stops setting `TMPDIR`.
-25. **Front door (L13):**
+26. **Front door (L13):**
     - **New wording:** the nested line becomes `this terminal is inside another terminal
       server; open a new terminal tab and run: <cmd>`.
     - **`switch-client`** keeps `TMUX`/`TMUX_PANE`, so tmux picks a client of the caller's
       own session.
     - **Homebrew config:** found by `/Cellar/` in the tmux binary's real path.
     - **`kill-server`:** only when no user's terminal is attached.
-26. **Project paths are made canonical once, in memory, at `Startup` (L14).** The store
+27. **Project paths are made canonical once, in memory, at `Startup` (L14).** The store
     keeps the spike's spelling, so the export still round-trips.
-27. **The rehearsal runs in CI (L15).**
+28. **The rehearsal runs in CI (L15).**
     - **Tools:** it needs `python3`, `sqlite3` and `jq`. CI installs them, and they join
       the flake's check inputs along with `./spike`.
     - **The copy:** the spike is copied into the /tmp root and never run in place. Its
       default brain DB lives inside its own folder, so in your real checkout an in-place
       run would be your private brain.
     - **Tripwires:** a `tmux` wrapper and `launchctl`/`systemctl` tripwires lead its `PATH`.
-28. **fake-claude runs the account's `settings.json` hooks** (shell form, through
+29. **fake-claude runs the account's `settings.json` hooks** (shell form, through
     `/bin/sh -c`), as Claude Code does for the spike's hooks. It takes its conversation id
     from `.fake-claude.id` in its folder. The spike's `open` can't pass `--session-id`.
-29. **Where the switch keeps things:**
+30. **Where the switch keeps things:**
     - **Log:** `~/.local/state/moa/logs/switch.log`.
     - **Step-1 backups:** `~/.local/share/moa/switch/<stamp>/`.
     - **`--spike DIR`:** defaults to the `moa` on `PATH` resolved, when it is
       `<dir>/moa-proto/moa`.
-
-**Open, for you to decide before p1:** should the spike's launcher, `moa-proto/moa`, forward
-too? The spec names three files. While the flag exists, the launcher only attaches to a
-running server. After a reboot, though, it would build the spike's cockpit again, on the
-frozen DBs. This plan relies on step 5 of the last section instead (v1 first on `PATH`
-right after the switch). The alternative is a fourth block in p1.
 
 ## PRs (roadmap P4)
 
@@ -227,19 +228,19 @@ p5.
 
 | # | Call | Why |
 |---|---|---|
-| L1 | **Forwarders.** These edits are purely additive, between `# v1-forward begin` and `# v1-forward end` lines. **`track.sh`:** the block goes right after `[ -f "$db" ] \|\| exit 0`. It reads the flag's first line into `v1`. If `v1` isn't executable it does `exit 0`; otherwise `MOA_DB="$db" exec "$v1" hook claude --from-spike <<<"$in"`. **`moa-proto/moactl`:** the block goes before its `exec python3`. With the flag, `ctl=<dirname of v1>/moactl`. If that isn't executable it prints `moa v1 isn't where the switch left it; run moa switch back` and exits 1; otherwise `exec "$ctl" "$@"`. **Without the flag, neither block runs a command.** **The plugin's `bin/moactl` is unchanged:** it ends in `exec moa-proto/moactl`. | §9 "Before the switch" 2 (C25); roadmap 10.1. |
+| L1 | **Forwarders.** These edits are purely additive, between `# v1-forward begin` and `# v1-forward end` lines. **`track.sh`:** the block goes right after `[ -f "$db" ] \|\| exit 0`. It reads the flag's first line into `v1`. If `v1` isn't executable it does `exit 0`; otherwise `MOA_DB="$db" exec "$v1" hook claude --from-spike <<<"$in"`. **`moa-proto/moactl`:** the block goes before its `exec python3`. With the flag, `ctl=<dirname of v1>/moactl`. If that isn't executable it prints `moa v1 isn't where the switch left it; run moa switch back` and exits 1; otherwise `exec "$ctl" "$@"`. **`moa-proto/moa` (the launcher):** the block goes right after `set -euo pipefail`, before any argument parsing. With the flag, if `v1` isn't executable it prints the same line and exits 1; otherwise `exec "$v1" "$@"`. It never builds the spike's cockpit on the frozen DBs. **Without the flag, none of the three blocks runs a command.** **The plugin's `bin/moactl` is unchanged:** it ends in `exec moa-proto/moactl`. | §9 "Before the switch" 2 (C25); roadmap 10.1. |
 | L2 | **The flag.** `Paths::live_flag() = state_dir()/v1-live`. Its text is `<stable exe>\n`. `<stable exe>` = `service::stable_exe(--exe, home)`, and it must have a `moactl` beside it naming the same file, else the preflight says `put a moactl link beside <exe> first`. It's written atomically at step 3 and removed by step 3's undo and by switch back. | §9 C25; spec ~484 (the stable path). |
 | L3 | **`moa hook claude --from-spike`.** `hook::run` reads `args[3] == "--from-spike"`. `spike_brain(&Config, moa_db: &Path) -> Option<BrainName>` finds the brain whose `spike_db` is the same file (canonical). With `from_spike`, `HookEnv.moa_brain` = that brain, else `None`, and the spike's `MOA_BRAIN` is never used. The rest is today's hook: send, else spool to that brain. | §9 C25; roadmap 10.3. |
-| L4 | **moa.toml from the spike.** `SpikeHome::find(--spike, home, PATH)` finds the spike. The default brain is `<spike>/master-chat/brain.db` + `~/.config/moa/default.env` + `<spike>/master-chat/private-scope.md`. Every `~/.local/share/moa/<b>/brain.db` is brain `b`, with `~/.config/moa/<b>.env` and `<b>.md`. **`env` files** are read as the spike's `printf %q` wrote them: plain, `\` escapes, `'…'`, `$'…'`. A bad line refuses, naming its line number. **Values:** `MOA_ACCOUNT` gives `moa_account` and `MOA_OPEN_ACCOUNT` gives `open_account`, each through `AccountMap::resolve` (a path maps to its store's account). **Accounts:** see call 8. **`setup.skipped`:** the union of the imports' `setup_skipped`. **`spike_db`:** each brain's DB path. **The written text** is serialized with `toml`, and must pass `Config::parse` before it's written. | §9 "What carries over"; §6.9 (C15); roadmap 10.2. |
+| L4 | **moa.toml from the spike.** `SpikeHome::find(--spike, home, PATH)` finds the spike. The default brain is `<spike>/master-chat/brain.db` + `~/.config/moa/default.env` + `<spike>/master-chat/private-scope.md`. Every `~/.local/share/moa/<b>/brain.db` is brain `b`, with `~/.config/moa/<b>.env` and `<b>.md`. **`env` files** are read as the spike's `printf %q` wrote them: plain, `\` escapes, `'…'`, `$'…'`. A bad line refuses, naming its line number. **Values:** `MOA_ACCOUNT` gives `moa_account` and `MOA_OPEN_ACCOUNT` gives `open_account`, each through `AccountMap::resolve` (a path maps to its store's account). **Accounts:** see call 9. **`setup.skipped`:** the union of the imports' `setup_skipped`. **`spike_db`:** each brain's DB path. **The written text** is serialized with `toml`, and must pass `Config::parse` before it's written. | §9 "What carries over"; §6.9 (C15); roadmap 10.2. |
 | L5 | **The dry run.** `moa switch --dry-run [--names] [--json]`: preflight (no confirmation); then, for each brain: `import_spike` into a temp dir (`IdSource::Derived`, `AccountMap::from_config(proposal)`), the report, `export_spike` to a temp file, and `moa_store::compare::compare_spike` against the source. Last, the moa.toml proposal, and any "the switch would refuse: …" lines. It writes nothing outside a temp dir and exits 0 unless it couldn't run. | §9 "Before the switch" 3; roadmap 10.4. |
-| L6 | **`moa switch`.** It runs a preflight, the nine steps, and a log. **Preflight** (anything wrong → one line, nothing changed): the spike is found; no flag; no v1 daemon holds a brain's lock; the exe is stable, with `moactl` beside it; every account is resolved; the moa.toml is confirmed. **The steps,** each logged to stdout as `step N/9: …` and to `switch.log`: (1) `VACUUM INTO` each spike DB, and copy `layouts.json`, the `.env` and scope files and each store's `settings.json`, all to `~/.local/share/moa/switch/<stamp>/`; snapshot `list-panes -a -F` (pane id, pid, `@moa_panel`, session, window) of each spike server. (2) The once-only check of call 12. (3) Write moa.toml (backing up an old one), then the flag. (4) `respawn-pane -k` the `@moa_panel console` pane with `sleep 2147483647`; the undo respawns it with the spike's console command. (5) Set aside an old v1 DB (call 19); import each brain while holding its lock (`import_into`, Task 2); copy the default scope file. (6) Clean the spike's tmux setup (call 14); `service::install` each brain; connect with autostart and call `tmux.ensure{tmux: which tmux}` (the daemon drains, adopts, reconciles). (7) `layout apply`, then end the recorded spike panels (call 15). (8) Call 16. (9) Call 17. **The first failure** prints `step N/9 failed: <line>`, then the undo for steps 1–5 or `moa switch back undoes it` for steps 6, 7 and 9, and exits 1. | §9 "The switch" table; roadmap 10.5. |
-| L7 | **`moa switch back`** follows call 20. **No agent is killed:** before anything else in the servers, each pane in `moa:moa` that is bound to a session, or tagged `@moa_view agent`, is broken out with `break-pane -d -n <title>`. Only panes tagged with a v1 panel view are killed, then `_moa`. **It ends** with `the spike is back: run moa (and moa <b>) in a new terminal tab`. | §9 "Fallback"; roadmap 10.6; Review Focus 6. |
+| L6 | **`moa switch`.** It runs a preflight, the nine steps, and a log. **Preflight** (anything wrong → one line, nothing changed): the spike is found; no flag; no v1 daemon holds a brain's lock; the exe is stable, with `moactl` beside it; every account is resolved; the moa.toml is confirmed. **The steps,** each logged to stdout as `step N/9: …` and to `switch.log`: (1) `VACUUM INTO` each spike DB, and copy `layouts.json`, the `.env` and scope files and each store's `settings.json`, all to `~/.local/share/moa/switch/<stamp>/`; snapshot `list-panes -a -F` (pane id, pid, `@moa_panel`, session, window) of each spike server. (2) The once-only check of call 13. (3) Write moa.toml (backing up an old one), then the flag. (4) `respawn-pane -k` the `@moa_panel console` pane with `sleep 2147483647`; the undo respawns it with the spike's console command. (5) Set aside an old v1 DB (call 20); import each brain while holding its lock (`import_into`, Task 2); copy the default scope file. (6) Clean the spike's tmux setup (call 15); `service::install` each brain; connect with autostart and call `tmux.ensure{tmux: which tmux}` (the daemon drains, adopts, reconciles). (7) `layout apply`, then end the recorded spike panels (call 16). (8) Call 17. (9) Call 18. **The first failure** prints `step N/9 failed: <line>`, then the undo for steps 1–5 or `moa switch back undoes it` for steps 6, 7 and 9, and exits 1. | §9 "The switch" table; roadmap 10.5. |
+| L7 | **`moa switch back`** follows call 21. **No agent is killed:** before anything else in the servers, each pane in `moa:moa` that is bound to a session, or tagged `@moa_view agent`, is broken out with `break-pane -d -n <title>`. Only panes tagged with a v1 panel view are killed, then `_moa`. **It ends** with `the spike is back: run moa (and moa <b>) in a new terminal tab`. | §9 "Fallback"; roadmap 10.6; Review Focus 6. |
 | L8 | **The real home opens with the flag.** `check_v1_allowed` becomes `Paths::check_live()`: `Ok` when sandboxed or `live_flag()` exists, else `NotSwitchedOver` (`moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox`). `MOA_REAL_HOME`, `real_home_ok`, the plist/unit environment entry, `daemon_env`'s pass-through, `panel_launch`'s `MOA_REAL_HOME` and the T21 link gate all go, and `front.rs`'s `NOT_SWITCHED_OVER` uses the one text. **The tripwire:** `from_env` returns `PathsError::UnderTest` (`moa won't use a home outside /tmp under the test runner; give the test a /tmp root`) when `NEXTEST` is set and the chosen home (`MOA_ROOT`, else `HOME`) isn't under `/tmp/` or `/private/tmp/`. | Roadmap 10.7; brief: tests still can't reach the real home. |
 | L9 | **Sandbox servers by their real names.** In a sandbox, `tmux_socket(b) = Path(<run>/tmux-<uid>/<moa\|moa-b>)`; when that is over 103 bytes, today's hashed fallback. `Paths::tmux_tmpdir() -> Option<PathBuf>` is `Some(run_dir())` in a sandbox, so a test can start a `-L moa` server with `TMUX_TMPDIR` set there. Real brains are unchanged. | §6.6 "keep the spike's socket names"; §11.8. |
 | L10 | **Service.** `install` creates `log_dir()` with `ensure_private_dir` before writing the file. The plist (`EnvironmentVariables`) and unit (`Environment=`) carry `PATH` (the installer's, escaped). `systemd_quote` doubles `$`. `uninstall_steps` (systemd) adds `daemon-reload` after `disable --now`. `install_plan(same, existed, …)` adds `systemctl --user restart <unit>` when an existing file changed. The commands stay bare names, found on `PATH`. | Roadmap 10.9. |
 | L11 | **Socket fallback.** `short_socket` falls back to `/tmp/moa-<uid>/<hash8>-<file>`, whatever `TMPDIR` says. `Paths.tmpdir`/`tmpdir()` go: `from_vars(moa_root, home, uid, real_home_ok)` after Task 2, and `from_vars(moa_root, home, uid)` after Task 3. | Roadmap 10.9: launchd, client and hook agree. |
 | L12 | **The offline tools hold the brain's lock.** `adopt::hold_brain(db: &Path) -> Result<Option<File>, String>` locks `paths.lock(b)` (`try_lock`; busy → today's "is running" line). The `File` lives for the whole `adopt`/`export`/`import_into`. `None` when `db` isn't a brain's. | Roadmap 10.9 (adopt.rs ~289). |
-| L13 | **Front door.** `How::{Real, Flag, Root(PathBuf)}` says how the paths were chosen. `elsewhere(&BrainName, &How)` gives call 25's line, with `<cmd>` = `moa [b]`, `moa --sandbox [b]` or `MOA_ROOT=<root> moa [b]`. `pick_brain(paths, name, &How)` says `moa opens a brain; …` or `moa --sandbox opens a brain; …`, as typed. `switch_env(parent, paths)` is `front_env` plus `TMUX` and `TMUX_PANE`, for the `switch-client` exec only. `conf::tmux_conf(moa_tmux, brew: Option<&Path>)` sources `brew` (`-q`) after `/etc/tmux.conf`. `conf::homebrew_conf(tmux: &Path) -> Option<PathBuf>` is `<prefix>/etc/tmux.conf` when the canonical tmux has `/Cellar/` in it. `tmux_link` passes `which("tmux", PATH)`. `unused(list_clients_out: &str) -> bool` (no line `0 …` from `#{client_control_mode} #{client_name}`) guards `kill_server`. | Roadmap slice 8 item 10. |
+| L13 | **Front door.** `How::{Real, Flag, Root(PathBuf)}` says how the paths were chosen. `elsewhere(&BrainName, &How)` gives call 26's line, with `<cmd>` = `moa [b]`, `moa --sandbox [b]` or `MOA_ROOT=<root> moa [b]`. `pick_brain(paths, name, &How)` says `moa opens a brain; …` or `moa --sandbox opens a brain; …`, as typed. `switch_env(parent, paths)` is `front_env` plus `TMUX` and `TMUX_PANE`, for the `switch-client` exec only. `conf::tmux_conf(moa_tmux, brew: Option<&Path>)` sources `brew` (`-q`) after `/etc/tmux.conf`. `conf::homebrew_conf(tmux: &Path) -> Option<PathBuf>` is `<prefix>/etc/tmux.conf` when the canonical tmux has `/Cellar/` in it. `tmux_link` passes `which("tmux", PATH)`. `unused(list_clients_out: &str) -> bool` (no line `0 …` from `#{client_control_mode} #{client_name}`) guards `kill_server`. | Roadmap slice 8 item 10. |
 | L14 | **Project folders made canonical once.** `State::project_dir(ProjectId) -> Option<&Path>` is filled at `Input::Startup` by `deps.canonical`, once per project, and kept on each project change the core applies. `project_for` and `projects::add` compare against it and the stored text, and never call `canonical` per stored project. | Roadmap slice 8 item 9 (projects.rs ~155). |
 | L15 | **Rehearsal isolation.** `MOA_ROOT = HOME = /tmp/moa…`. The spike is copied to `<root>/private/master-of-agents/spike` (no `brain.db*`, `*.err`, `__pycache__`). `TMUX_TMPDIR = <root>/.local/state/moa/run`. **`PATH` starts with a guard dir:** a `tmux` wrapper that runs the real tmux only when `TMUX_TMPDIR` or a `-S` path is under the root, else appends to `<root>/escape.log` and exits 1; and `launchctl`/`systemctl` stubs that append to `escape.log` and exit 1. Then the fake dir (`claude` = fake-claude), then the system `PATH`. **The test ends by asserting** that `escape.log` doesn't exist and that the repo's `spike/master-chat` gained no file. | Brief; §11.8. |
 
@@ -327,8 +328,8 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
 ## Task 1: the spike forwarders (p1)
 
 **Files:**
-- **Modify:** `spike/master-chat/hooks/track.sh`, `spike/moa-proto/moactl` (L1's blocks
-  only); `flake.nix` (`./spike` in the source set; `jq`, `sqlite` and `python3` in the
+- **Modify:** `spike/master-chat/hooks/track.sh`, `spike/moa-proto/moactl`,
+  `spike/moa-proto/moa` (L1's blocks only); `flake.nix` (`./spike` in the source set; `jq`, `sqlite` and `python3` in the
   `nextest` check's `nativeBuildInputs`, and `jq` and `sqlite` in the dev shell);
   `.github/workflows/ci.yml` (`apt-get install -y tmux jq sqlite3` on `linux`; `jq
   --version && sqlite3 --version` on `macos`, whose image has both).
@@ -363,10 +364,20 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
     - `the_plugins_moactl_forwards_through_the_spikes`: the plugin's `bin/moactl` with
       `MOA_ACCOUNT_BRAIN=work` reaches the stand-in with `MOA_BRAIN=work`.
     - `moactl_with_the_flag_and_no_v1_says_so`: exit 1 and L1's line.
+    - `the_launcher_without_the_flag_is_the_script_without_the_block`: the copied
+      launcher, and a copy with the block removed, run `moa --help` and `moa -x` in a temp
+      HOME. Each pair has equal stdout, stderr and exit code, and no `called.*` file
+      appears. (A run that would start a server isn't needed: the block sits before
+      everything else.)
+    - `the_launcher_with_the_flag_forwards_every_argument`: `moa work --account acct-a`
+      reaches the stand-in `moa` word for word. No tmux server starts (the test's
+      `TMUX_TMPDIR` folder stays empty), and no spike DB or `.env` file is created.
+    - `the_launcher_with_the_flag_and_no_v1_says_so`: exit 1 with L1's line, and the same
+      nothing-created checks.
   - A missing `bash`, `python3`, `sqlite3` or `jq` fails the test loudly, as a missing tmux
     does.
 - [ ] **Step 2: Run them.** The flag tests fail; the no-flag tests pass.
-- [ ] **Step 3: Implement** L1's two blocks, exactly. Nothing else in `spike/` changes.
+- [ ] **Step 3: Implement** L1's three blocks, exactly. Nothing else in `spike/` changes.
 - [ ] **Step 4: Run them, then `scripts/verify quick`.** They pass. CI's "Spike parses"
   step passes too.
 - [ ] **Step 5: Commit.** `spike: forward to v1 once the switch flag exists`.
@@ -511,7 +522,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
 
 - [ ] **Step 1: Failing tests:**
   - **The nested line:**
-    - `the_line_elsewhere_names_the_command_that_opens_this_brain` gets call 25's text for
+    - `the_line_elsewhere_names_the_command_that_opens_this_brain` gets call 26's text for
       `Real`, `Flag` and `Root("/tmp/r")`. `MOA_ROOT=/tmp/r moa work` is one of them.
   - **The reserved-word line:**
     - `a_command_word_as_the_brain_points_to_the_command` is checked with `--sandbox` and
@@ -634,7 +645,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
     - `route(acct-a, ~/private/x, opener default)` is default;
     - `route(acct-b, ~/work/x)` is `NotAvailable`.
   - `the_default_brains_folders_are_the_except_folders`, and `--folders` replaces them.
-  - `a_brain_without_moa_account_is_refused` (call 11's hint), and `--moa-account` fills it.
+  - `a_brain_without_moa_account_is_refused` (call 12's hint), and `--moa-account` fills it.
 - [ ] **Step 2: Run them.** They fail.
 - [ ] **Step 3: Implement** L4.
 - [ ] **Step 4: Run them, then `scripts/verify quick`.** They pass.
@@ -754,7 +765,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
   - `the_steps_are_logged`: nine `step N/9` lines on stdout and in `switch.log`, with no
     fixture tokens.
 - [ ] **Step 2: Run them.** They fail.
-- [ ] **Step 3: Implement** L6, with the confirmation (call 9) and the log.
+- [ ] **Step 3: Implement** L6, with the confirmation (call 10) and the log.
 - [ ] **Step 4: Run them, then `scripts/verify quick`.** They pass.
 - [ ] **Step 5: Commit.** `v1: moa switch`.
 
@@ -788,7 +799,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
   - `the_frozen_db_is_backed_up_before_it_moves`: the backup's dump equals the frozen
     DB's.
 - [ ] **Step 2: Run them.** They fail.
-- [ ] **Step 3: Implement** L7, in call 20's order, each step skipped when it's already
+- [ ] **Step 3: Implement** L7, in call 21's order, each step skipped when it's already
   done.
 - [ ] **Step 4: Run them, then `scripts/verify quick`.** They pass.
 - [ ] **Step 5: Commit.** `v1: moa switch back`.
@@ -825,7 +836,7 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
   - `the_spike_tracks_a_fake_agent`: `start_spike(None)` and `open_agent`. The copied
     spike DB gets the session with its pane, through the copied `track.sh`.
 - [ ] **Step 2: Run them.** They fail.
-- [ ] **Step 3: Implement** the rig and fake-claude's two additions (call 28).
+- [ ] **Step 3: Implement** the rig and fake-claude's two additions (call 29).
 - [ ] **Step 4: Run them, then `scripts/verify quick`.** They pass.
 - [ ] **Step 5: Commit.** `v1: a rig that runs the spike in a sandbox`.
 
@@ -867,7 +878,8 @@ The roadmap's constraints apply, as do every earlier slice plan's. Also:
 ## Try it (each PR's body)
 
 - **p1:** Nothing changes for you: no flag exists, and the forwarders run only behind it.
-  Check that the diff adds two blocks between `# v1-forward` markers and nothing else.
+  Check that the diff adds three blocks (hook, `moactl`, launcher) between `# v1-forward`
+  markers, and nothing else.
   **Restart needed:** nothing. Running sessions pick up the script on their next event, and
   it does what it did.
 - **p2:** `moa --sandbox` works as before, on a new server path (`tmux -S
@@ -907,5 +919,6 @@ Done when the rehearsal passes repeatedly (roadmap). Then, with you at the keybo
    answer `y`. Watch the nine steps.
 4. **Check:** send any agent a prompt; its row changes in the tree. If anything looks
    wrong, `~/.local/share/moa/profile/bin/moa switch back`.
-5. **Put v1 first on your `PATH`.** Until you do, your `moactl` is the spike's script
-   forwarding to v1, and your `moa` is the spike's launcher, which only attaches.
+5. **Put v1 first on your `PATH`** when you like. It's a convenience only: until then your
+   `moa` and `moactl` are the spike's scripts, and they forward to v1 while the flag
+   exists.
