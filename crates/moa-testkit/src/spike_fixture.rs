@@ -330,7 +330,9 @@ fn typical() -> SpikeBrain {
             "2026-11-15 08:55:00",
             "2026-11-15 09:20:00",
             s("%3"),
-            s("/tmp/x/moa"),
+            // A spike server that is no test brain's: since L9 a sandbox's default server
+            // is `<run>/tmux-<uid>/moa`, and a pane on `…/moa` would be on it.
+            s("/tmp/x/moa-elsewhere"),
             s("Private/Lantern"),
             NIL,
         ),
@@ -344,7 +346,7 @@ fn typical() -> SpikeBrain {
             "2026-11-14 16:00:00",
             "2026-11-14 16:45:00",
             s("%4"),
-            s("/tmp/x/moa"),
+            s("/tmp/x/moa-elsewhere"),
             NIL,
             NIL,
         ),

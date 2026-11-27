@@ -266,17 +266,17 @@ fn an_empty_home_is_no_home() {
 
 #[test]
 fn tmux_socket_is_inside_the_root_when_sandboxed() {
-    let x = p("/r");
+    let x = vars(Some("/r"), None).unwrap();
     let s = x.tmux_socket("work").unwrap();
     assert_eq!(
         s,
-        TmuxSocket::Path("/r/.local/state/moa/run/tmux-work".into())
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa-work".into())
     );
     assert_eq!(
         s.args(),
         [
             std::ffi::OsString::from("-S"),
-            "/r/.local/state/moa/run/tmux-work".into()
+            "/r/.local/state/moa/run/tmux-501/moa-work".into()
         ]
     );
     assert_eq!(s.path(Some(Path::new("/x")), 1), s.path(None, 2));
@@ -288,6 +288,48 @@ fn tmux_socket_is_inside_the_root_when_sandboxed() {
         x.moa_tmux("work"),
         Path::new("/r/.local/share/moa/work/moa.tmux")
     );
+}
+
+/// L9: a sandbox's servers have the real names (`moa`, `moa-<b>`), in `tmux-<uid>` under its
+/// own run folder: tmux's `-L <name>` with `TMUX_TMPDIR` set there (`tmux_tmpdir`) reaches the
+/// same server. A root too long for that gets the hashed fallback.
+#[test]
+fn a_sandbox_names_its_servers_as_the_real_ones() {
+    let x = vars(Some("/r"), None).unwrap();
+    assert_eq!(
+        x.tmux_socket("default").unwrap(),
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa".into())
+    );
+    assert_eq!(
+        x.tmux_socket("work").unwrap(),
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa-work".into())
+    );
+    let dir = x.tmux_tmpdir().expect("a sandbox's tmux folder");
+    assert_eq!(dir, Path::new("/r/.local/state/moa/run"));
+    assert_eq!(dir, x.run_dir());
+    for b in ["default", "work"] {
+        assert_eq!(
+            TmuxSocket::Name(server_name(b)).path(Some(&dir), 501),
+            x.tmux_socket(b).unwrap().path(None, 501),
+            "{b}"
+        );
+    }
+    // A real home's servers are tmux's own: it names no folder for them.
+    assert_eq!(vars(None, Some("/home/u")).unwrap().tmux_tmpdir(), None);
+
+    // `<root>/.local/state/moa/run/tmux-work` would fit (103 bytes); the real name doesn't.
+    let tail = "/.local/state/moa/run/tmux-work".len();
+    let root = format!("/{}", "r".repeat(103 - tail - 1));
+    let long = vars(Some(&root), None).unwrap();
+    let Ok(TmuxSocket::Path(s)) = long.tmux_socket("work") else {
+        panic!("no path socket")
+    };
+    let name = s.strip_prefix("/tmp/moa-501/").unwrap().to_str().unwrap();
+    let (hash, rest) = name.split_at(8);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    assert_eq!(rest, "-tmux-work");
+    let other = vars(Some(&format!("{root}x")), None).unwrap();
+    assert_ne!(other.tmux_socket("work").unwrap(), TmuxSocket::Path(s));
 }
 
 /// The names a real brain's server keeps (the spike's), checked without asking an

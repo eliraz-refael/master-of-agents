@@ -39,5 +39,6 @@ mod wake;
 
 pub use crate::core::handle;
 pub use effect::{Effect, Input};
+pub use reconcile::on_this_server;
 pub use state::State;
 pub use time::{Now, TimeError, UtcMs};

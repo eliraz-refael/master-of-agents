@@ -254,7 +254,12 @@ impl Paths {
     /// `/tmp`, not `TMPDIR`: launchd gives its jobs a `TMPDIR` of their own, so a daemon it
     /// starts and a client in a terminal would look in two places.
     fn short_socket(&self, file: &str) -> Result<PathBuf, PathsError> {
-        let intended = self.run_dir().join(file);
+        self.fitting(self.run_dir().join(file), file)
+    }
+
+    /// `intended` when it fits a unix socket, else
+    /// `/tmp/moa-<uid>/<hash of intended>-<file>`.
+    fn fitting(&self, intended: PathBuf, file: &str) -> Result<PathBuf, PathsError> {
         if intended.as_os_str().len() <= SOCKET_LIMIT {
             return Ok(intended);
         }
@@ -269,10 +274,13 @@ impl Paths {
         }
     }
 
-    /// Sandboxed brains use a socket path (`run/tmux-<b>`, with `socket`'s length rule and
-    /// fallback), so they never reach a real server. Real brains use the names `moa` and
-    /// `moa-<b>` ([`server_name`]), which under the test runner are refused: they are the
-    /// user's live servers whatever the test's home (L8's tripwire).
+    /// Real brains use the names `moa` and `moa-<b>` ([`server_name`]), which under the
+    /// test runner are refused: they are the user's live servers whatever the test's home
+    /// (L8's tripwire). Sandboxed brains use the same names by path, in the sandbox's own
+    /// folder (L9): `run/tmux-<uid>/<name>`, where tmux's `-L <name>` puts it with
+    /// `TMUX_TMPDIR` set to [`Paths::tmux_tmpdir`], so they never reach a real server. When
+    /// that is too long for a unix socket, `/tmp/moa-<uid>/<hash>-tmux-<b>` ([`Paths::socket`]'s
+    /// fallback).
     pub fn tmux_socket(&self, b: &str) -> Result<TmuxSocket, PathsError> {
         if !self.sandboxed {
             if under_test() {
@@ -280,8 +288,19 @@ impl Paths {
             }
             return Ok(TmuxSocket::Name(server_name(b)));
         }
-        self.short_socket(&format!("tmux-{b}"))
+        let named = self
+            .run_dir()
+            .join(format!("tmux-{}", self.uid))
+            .join(server_name(b));
+        self.fitting(named, &format!("tmux-{b}"))
             .map(TmuxSocket::Path)
+    }
+
+    /// The folder a sandbox's servers live in, as tmux's `TMUX_TMPDIR` (L9): `Some(run_dir())`
+    /// in a sandbox, so `tmux -L moa` with `TMUX_TMPDIR` set there reaches its `moa` server.
+    /// `None` for the real home, whose servers are in tmux's own folder.
+    pub fn tmux_tmpdir(&self) -> Option<PathBuf> {
+        self.sandboxed.then(|| self.run_dir())
     }
 
     /// The `-f` file moa gives tmux.

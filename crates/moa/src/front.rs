@@ -331,6 +331,8 @@ fn create(
     socket: &TmuxSocket,
     socket_path: &Path,
 ) -> Result<bool, String> {
+    // The socket's folder is private: a sandbox's is `run/tmux-<uid>` (L9), which tmux's
+    // `-L` refuses when others can reach it.
     if let Some(dir) = socket_path.parent() {
         ensure_private_dir(dir).map_err(|e| e.to_string())?;
     }

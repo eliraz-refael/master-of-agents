@@ -607,7 +607,7 @@ fn spike_candidate(state: &State, pane: PaneId, socket: &str) -> Option<SessionI
 /// Whether a spike pane whose `tmux` column is `spike_tmux` is on the server at `socket`:
 /// it names no server, or the last parts of the two socket paths are the same (the spike's
 /// `on_this_server`).
-pub(crate) fn on_this_server(spike_tmux: Option<&str>, socket: &str) -> bool {
+pub fn on_this_server(spike_tmux: Option<&str>, socket: &str) -> bool {
     match spike_tmux.filter(|t| !t.is_empty()) {
         None => true,
         Some(t) => last_part(t) == last_part(socket),

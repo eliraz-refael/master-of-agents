@@ -222,6 +222,61 @@ fn moa_sandbox_opens_a_moa_under_home() {
     assert!(status_json(&tb)["tmux"].is_object());
 }
 
+/// L9: a sandbox's server has the real name (`moa`), in the sandbox's own folder. tmux's
+/// `-L moa` with `TMUX_TMPDIR` set to `tmux_tmpdir()` (as the rehearsal runs the spike)
+/// reaches it, and a spike pane there is on this server by its `TMUX` socket.
+#[test]
+fn a_named_server_in_the_sandbox_folder_is_the_sandboxes() {
+    let tb = TempBrain::sandbox_home();
+    let env: Vec<(OsString, OsString)> = vec![
+        ("HOME".into(), tb.home().into()),
+        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+        ("SHELL".into(), "/bin/sh".into()),
+        ("TZ".into(), TYPICAL_TZ.into()),
+    ];
+    let args = [OsString::from("--sandbox")];
+    let term = Terminal::spawn(Path::new(MOA), &args, &env, 120, 30).unwrap();
+    assert!(term.wait_for_text(STATUS_LINE, SHOWS), "no status line");
+    clients_become(&tb, &["moa"]);
+
+    // Without `TMUX_TMPDIR`, `-L moa` is the user's own server: the folder must be the
+    // test's, under its /tmp root (`tmux_by_name` checks it too).
+    let tmpdir = tb.paths().tmux_tmpdir().expect("a sandbox's tmux folder");
+    assert!(tb.home().starts_with("/tmp/"), "{}", tb.home().display());
+    assert!(tmpdir.starts_with(tb.root()), "{}", tmpdir.display());
+    let by_name = |args: &[&str]| {
+        tb.tmux_by_name(B, args)
+            .unwrap_or_else(|e| panic!("tmux -L moa {args:?}: {e}"))
+    };
+    by_name(&["has-session", "-t", "=moa"]);
+    assert_eq!(
+        by_name(&["display-message", "-p", "#{pid}"]),
+        server_pid(&tb)
+    );
+
+    // A pane started there by name sees the `TMUX` a spike pane records.
+    let seen = tb.home().join("tmux-var");
+    let cmd = format!("printf %s \"$TMUX\" > '{}'", seen.display());
+    by_name(&["new-session", "-d", "-s", "spike", "-c", "/tmp", &cmd]);
+    let var = wait_for(SHOWS, || {
+        std::fs::read_to_string(&seen)
+            .ok()
+            .filter(|t| !t.is_empty())
+    })
+    .expect("the pane's TMUX");
+    let spike_tmux = var.split(',').next().unwrap();
+    let ours = tmux_socket(&tb);
+    assert!(
+        moa_core::on_this_server(Some(spike_tmux), ours.to_str().unwrap()),
+        "{spike_tmux} vs {}",
+        ours.display()
+    );
+    assert_eq!(
+        std::fs::canonicalize(spike_tmux).unwrap(),
+        std::fs::canonicalize(&ours).unwrap()
+    );
+}
+
 #[test]
 fn an_old_tmux_is_refused_before_a_server_is_made() {
     let tb = TempBrain::new(None);

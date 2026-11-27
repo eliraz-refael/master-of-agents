@@ -18,7 +18,7 @@ use jiff::civil::Date;
 use moa_agents::claude::find_transcript;
 use moa_core::central::opening::BRIEFED_KEY;
 use moa_core::change::Change;
-use moa_platform::{Paths, ensure_private_dir, kill_term, pid_alive};
+use moa_platform::{Paths, current_uid, ensure_private_dir, kill_term, pid_alive, server_name};
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
 use moa_store::import::{IdSource, ImportEnv, import_spike};
@@ -143,9 +143,34 @@ impl TempBrain {
         if let Some(dir) = socket.path(None, 0).parent() {
             ensure_private_dir(dir).map_err(|e| io::Error::other(e.to_string()))?;
         }
+        self.run_tmux(&socket.args(), None, args)
+    }
+
+    /// Runs a tmux command against `brain`'s terminal server by its real name, as the spike
+    /// reaches its own (`-L moa[-<b>]`), with `TMUX_TMPDIR` set to the sandbox's folder
+    /// (L9's `tmux_tmpdir`) and otherwise [`TempBrain::tmux`]'s environment. Without that
+    /// folder `-L` would be the user's live server, so one outside this root is refused.
+    pub fn tmux_by_name(&self, brain: &str, args: &[&str]) -> io::Result<String> {
+        let paths = self.paths();
+        let dir = paths
+            .tmux_tmpdir()
+            .filter(|d| self.dir.path().starts_with("/tmp/") && d.starts_with(self.dir.path()))
+            .ok_or_else(|| io::Error::other("no tmux folder under the test's /tmp root"))?;
+        let server = ["-L".into(), server_name(brain).into()];
+        self.run_tmux(&server, Some(&dir), args)
+    }
+
+    /// `tmux -u <server> args…` with the environment cleared, then `PATH`, `HOME` (the
+    /// root), `SHELL`, `TERM`, `LANG` and, when given, `TMUX_TMPDIR`.
+    fn run_tmux(
+        &self,
+        server: &[OsString],
+        tmux_tmpdir: Option<&Path>,
+        args: &[&str],
+    ) -> io::Result<String> {
         let out = Command::new("tmux")
             .arg("-u")
-            .args(socket.args())
+            .args(server)
             .args(args)
             .env_clear()
             .envs([
@@ -155,6 +180,7 @@ impl TempBrain {
                 ("TERM", "xterm-256color".into()),
                 ("LANG", "C.UTF-8".into()),
             ])
+            .envs(tmux_tmpdir.map(|d| ("TMUX_TMPDIR", d.as_os_str().to_owned())))
             .output()
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
@@ -310,12 +336,12 @@ fn hold_start_lock(paths: &Paths, brain: &str) -> Option<fs::File> {
 
 impl Drop for TempBrain {
     /// Takes the start lock of every brain it finds (by its lock, its start lock or its
-    /// `tmux-<b>` socket), so no client starts a daemon while the root is taken down; a start
-    /// already under way is let finish first. Then stops every daemon: asks it to
-    /// `shutdown`, waits for its lock to be free, and sends SIGTERM to the pid it reported
-    /// if it still holds it. Then kills the terminal servers, once the daemons have taken
-    /// their hooks down, and removes the root while the start locks are still held. Errors
-    /// are ignored.
+    /// server's socket, `tmux-<uid>/moa[-<b>]`), so no client starts a daemon while the root
+    /// is taken down; a start already under way is let finish first. Then stops every daemon:
+    /// asks it to `shutdown`, waits for its lock to be free, and sends SIGTERM to the pid it
+    /// reported if it still holds it. Then kills the terminal servers, once the daemons have
+    /// taken their hooks down, and removes the root while the start locks are still held.
+    /// Errors are ignored.
     ///
     /// L15: a client that starts a daemon here (a panel's first connect, late) would leave
     /// it running under a removed root. One that waited on a start lock finds the root gone.
@@ -324,17 +350,30 @@ impl Drop for TempBrain {
         let Ok(entries) = fs::read_dir(paths.run_dir()) else {
             return;
         };
-        let brains: BTreeSet<String> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
+        let names = |entries: fs::ReadDir| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+        };
+        let mut brains: BTreeSet<String> = names(entries)
+            .filter_map(|name| {
                 let brain = name
-                    .strip_prefix("tmux-")
-                    .or_else(|| name.strip_suffix(".lock"))
+                    .strip_suffix(".lock")
                     .or_else(|| name.strip_suffix(".start"))?;
                 Some(brain.to_string())
             })
             .collect();
+        // L9: the servers have the real names, `moa` and `moa-<b>`, in `tmux-<uid>`.
+        let servers = paths.run_dir().join(format!("tmux-{}", current_uid()));
+        if let Ok(entries) = fs::read_dir(servers) {
+            brains.extend(names(entries).filter_map(|name| {
+                let brain = match name.as_str() {
+                    "moa" => "default",
+                    other => other.strip_prefix("moa-")?,
+                };
+                Some(brain.to_string())
+            }));
+        }
         let _starts: Vec<fs::File> = brains
             .iter()
             .filter_map(|brain| hold_start_lock(&paths, brain))
