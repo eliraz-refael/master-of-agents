@@ -201,6 +201,32 @@ pub(crate) fn adopt_inherited(raw: RawFd) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
+/// Closes every descriptor above stderr but `keep`. Call it only at startup, while this
+/// process has one thread and nothing but `keep` owns a descriptor.
+pub(crate) fn close_all_except(keep: &[RawFd]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if linux::close_ranges_except(keep)? {
+        return Ok(());
+    }
+    // Every number first, then the closes: the listing's own descriptor is closed (and on
+    // the list, where its close fails harmlessly) before any other is.
+    let mut open = Vec::new();
+    for entry in std::fs::read_dir("/dev/fd")? {
+        if let Ok(fd) = entry?.file_name().to_string_lossy().parse::<RawFd>() {
+            open.push(fd);
+        }
+    }
+    for fd in open {
+        if fd > libc::STDERR_FILENO && !keep.contains(&fd) {
+            // SAFETY: `close` on a number. The caller's rule is that nothing in this
+            // process owns a descriptor but `keep`'s, so no owner is left holding a closed
+            // or reused number. Its error (EBADF for the listing's own) leaves nothing to do.
+            unsafe { libc::close(fd) };
+        }
+    }
+    Ok(())
+}
+
 /// Register `inner` with the tokio reactor for read readiness only. A kqueue has no
 /// write filter, so the default read-write interest would fail on one.
 /// Must be called inside a tokio runtime.

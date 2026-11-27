@@ -24,7 +24,7 @@ use std::sync::{Mutex, MutexGuard};
 pub use alarm::{WallAlarm, WallTimer};
 pub use build_id::{build_id, build_id_of, canonical, fnv1a64};
 pub use exe::{exe_chain, invoked_exe};
-pub use inherit::{Inherited, keep_open, reexec, take_inherited};
+pub use inherit::{Inherited, close_inherited_except, keep_open, reexec, take_inherited};
 pub use paths::{
     Paths, PathsError, TmuxSocket, ensure_private_dir, refuse_outside_tmp_under_test, sandbox_root,
     server_name, try_hold, which,

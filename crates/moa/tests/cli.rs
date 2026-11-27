@@ -274,3 +274,38 @@ fn a_panel_follows_its_brain_and_gives_the_terminal_back() {
     term.press(b"\x03");
     shows(moa_tui::run::RESTORE);
 }
+
+/// A caller can hold a pipe it never meant to pass on (a shell's `$(…)`, or a pipe another
+/// thread made while this one spawned: macOS sets close-on-exec only after the pipe exists).
+/// The daemon it autostarts closes it, so whoever reads the pipe sees its end once the
+/// caller is gone, while the daemon runs on.
+#[test]
+fn an_autostarted_daemon_holds_no_pipe_of_its_caller() {
+    let tb = TempBrain::new(None);
+    let (mut read, write) = std::io::pipe().unwrap();
+    // The caller gets the write end at 7, open across its exec (the redirection is the
+    // shell's, on the exec itself), and nothing on its stdin.
+    let caller = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"exec "$0" "$@" 7>&0 0</dev/null"#, MOA, "ls"])
+        .env_clear()
+        .envs(tb.env())
+        .env("MOA_BRAIN", "default")
+        .stdin(std::process::Stdio::from(write))
+        .output()
+        .unwrap();
+    assert!(caller.status.success(), "{caller:?}");
+    // The command, and with it this process's copy of the write end, is gone.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = Vec::new();
+        let _ = tx.send(std::io::Read::read_to_end(&mut read, &mut rest).map(|_| ()));
+    });
+    let ended = wait_for(Duration::from_secs(10), || rx.try_recv().ok());
+    assert!(
+        matches!(ended, Some(Ok(()))),
+        "the pipe never ended: {ended:?}"
+    );
+    // Still running: the end came from the caller's exit, not the daemon's.
+    let pid = daemon_pid(&tb, Path::new(MOA));
+    assert!(moa_platform::pid_alive(u32::try_from(pid).unwrap()));
+}
