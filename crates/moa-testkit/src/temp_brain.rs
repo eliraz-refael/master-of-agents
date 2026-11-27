@@ -396,3 +396,26 @@ impl Drop for TempBrain {
         let _ = fs::remove_dir_all(self.dir.path());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tmux_by_name` refuses a sandbox folder outside the TempBrain's own /tmp dir before
+    /// running anything: tmux would have made `tmux-<uid>` in that folder.
+    #[test]
+    fn tmux_by_name_refuses_a_folder_outside_its_root() {
+        let elsewhere = temp_dir();
+        let tb = TempBrain {
+            dir: temp_dir(),
+            root: elsewhere.path().to_path_buf(),
+        };
+        let e = tb.tmux_by_name("default", &["has-session"]).unwrap_err();
+        assert_eq!(e.to_string(), "no tmux folder under the test's /tmp root");
+        assert!(
+            !tb.paths().state_dir().exists(),
+            "tmux ran: {}",
+            tb.paths().state_dir().display()
+        );
+    }
+}
