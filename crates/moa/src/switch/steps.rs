@@ -1046,7 +1046,7 @@ async fn call(client: &mut Client, brain: &BrainName, op: Op) -> Result<serde_js
 
 /// The spike's folder as its servers may name it: as found, through the home it is under,
 /// and as the spike's own `tmux.conf` spells it (`$HOME/private/master-of-agents/spike`).
-fn spike_spellings(spike: &Path, home: &Path) -> Vec<PathBuf> {
+pub(crate) fn spike_spellings(spike: &Path, home: &Path) -> Vec<PathBuf> {
     let mut out = vec![spike.to_path_buf()];
     if let Ok(real_home) = fs::canonicalize(home)
         && let Ok(rest) = spike.strip_prefix(&real_home)

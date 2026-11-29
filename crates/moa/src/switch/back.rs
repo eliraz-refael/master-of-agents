@@ -44,7 +44,7 @@ use super::log::SwitchLog;
 use super::marks;
 use super::progress::{self, Progress, State};
 use super::spike::SpikeHome;
-use super::spike_tmux::{Server, no_server};
+use super::spike_tmux::{Server, cleanup_cmds, no_server};
 use super::steps::{IDLE, START_OPTION};
 use crate::adopt::{self, ExportFailed};
 
@@ -74,6 +74,9 @@ const STEPS: u8 = 6;
 /// `layout apply` to run.
 const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
+/// How long the spike's own `layout apply` may take: it starts every panel's Python, which a
+/// loaded machine is slow at. It ends as soon as the command exits.
+const LAYOUT_WAIT: Duration = Duration::from_secs(60);
 
 /// What a SQLite database leaves beside itself, as `sidecars` names them.
 const ENDS: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -1250,12 +1253,7 @@ impl Back {
             .ok_or("the spike's folder can't be found")?;
         let conf = spike.join("moa-proto/tmux.conf");
         let conf_text = conf.to_string_lossy().into_owned();
-        if !conf.is_file() {
-            return Err(format!(
-                "the spike's setup isn't where it was: there's no {}",
-                self.shown(&conf)
-            ));
-        }
+        let spellings = super::steps::spike_spellings(&spike, self.paths.home());
         let servers = self.servers()?;
         let mut built = 0;
         let mut details = Vec::new();
@@ -1271,13 +1269,32 @@ impl Back {
             if !has_db {
                 continue;
             }
+            // Only a brain that gets the spike's cockpit back needs its setup.
+            if !conf.is_file() {
+                return Err(format!(
+                    "the spike's setup isn't where it was: there's no {}",
+                    self.shown(&conf)
+                ));
+            }
+            // From a cleared server (the spike's hooks and keys taken off, as the switch's
+            // step 6 does; again is harmless), so what is there after the file is the file's.
+            let unreadable = || format!("the {b} brain's terminal server couldn't be read");
+            let hooks = server
+                .run(&["show-hooks", "-g"])
+                .map_err(|_| unreadable())?;
+            let keys = server.run(&["list-keys"]).map_err(|_| unreadable())?;
+            for cmd in cleanup_cmds(&spellings, &hooks, &keys) {
+                let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                let _ = server.run(&args);
+            }
             let _ = server.run(&["unbind-key", "-a", "-T", "moa"]);
             // tmux runs every line of the file and reports the ones it refused (an option an
             // older tmux doesn't know, as the spike's own launcher would hit too): the setup is
-            // in when the spike's hooks are.
+            // in when the spike's hooks and its `moa` keys are.
             if let Err(said) = server.run(&["source-file", &conf_text]) {
                 let hooks = server.run(&["show-hooks", "-g"]).unwrap_or_default();
-                if !hooks.contains("@moa_wake") {
+                let keys = server.run(&["list-keys", "-T", "moa"]).unwrap_or_default();
+                if !hooks.contains("@moa_wake") || keys.trim().is_empty() {
                     return Err(format!(
                         "the spike's setup couldn't be put back on the {b} brain's terminal \
                          server: {said}"
@@ -1338,21 +1355,28 @@ impl Back {
         if let Some(dir) = self.paths.tmux_tmpdir() {
             cmd.env("TMUX_TMPDIR", dir);
         }
-        // What it says goes to a file in the switch's folder, for the line a failure gives.
+        // What it says goes to a file in the switch's folder, for the line a failure gives:
+        // only this run's (one from before is removed first), kept only when it failed.
         let said_to = self.dir.join(format!("{b}.layout-apply.err"));
-        let stderr = File::create(&said_to)
-            .map(Stdio::from)
-            .unwrap_or_else(|_| Stdio::null());
+        let _ = fs::remove_file(&said_to);
+        let (stderr, wrote) = match File::create(&said_to) {
+            Ok(f) => (Stdio::from(f), true),
+            Err(_) => (Stdio::null(), false),
+        };
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr);
         let failed = || {
-            let said = fs::read_to_string(&said_to).ok().and_then(|t| {
-                t.lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .map(str::to_string)
-            });
+            // Its last word is the one that says why.
+            let said = wrote
+                .then(|| fs::read_to_string(&said_to).ok())
+                .flatten()
+                .and_then(|t| {
+                    t.lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .map(str::to_string)
+                });
             format!(
                 "the spike's cockpit couldn't be built for the {b} brain{}; run moa{} in a new \
                  terminal tab",
@@ -1368,9 +1392,12 @@ impl Back {
         let start = Instant::now();
         loop {
             match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) if status.success() => {
+                    let _ = fs::remove_file(&said_to);
+                    return Ok(());
+                }
                 Ok(Some(_)) | Err(_) => return Err(failed()),
-                Ok(None) if start.elapsed() >= WAIT => {
+                Ok(None) if start.elapsed() >= LAYOUT_WAIT => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(failed());

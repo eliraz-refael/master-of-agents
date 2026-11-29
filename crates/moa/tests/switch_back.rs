@@ -998,10 +998,7 @@ fn a_give_back_cut_short_is_finished() {
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     // What a give-back cut between the files beside the DB and the DB leaves.
-    let pre =
-        r.tb.paths()
-            .backups("work")
-            .join(format!("pre-switch-{}.db", stamp(&r)));
+    let pre = pre_switch(&r, "work");
     let id = file_id(&with_end(&pre, "-wal"));
     fs::write(
         stamp_dir(&r).join("work.given-back"),
@@ -1061,10 +1058,7 @@ fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
     let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
-    let pre =
-        r.tb.paths()
-            .backups("work")
-            .join(format!("pre-switch-{}.db", stamp(&r)));
+    let pre = pre_switch(&r, "work");
     // The mark of a give-back that began with no `-wal` aside; a `-wal` of someone else's at
     // the place.
     fs::write(
@@ -1105,11 +1099,7 @@ fn a_cut_set_aside_rejoins() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let pre = || {
-        r.tb.paths()
-            .backups("work")
-            .join(format!("pre-switch-{}.db", stamp(&r)))
-    };
+    let pre = || pre_switch(&r, "work");
     let aside = wait_for(LOADED, || {
         (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
     });
@@ -1291,11 +1281,7 @@ fn a_touched_file_is_not_proven() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let pre = || {
-        r.tb.paths()
-            .backups("work")
-            .join(format!("pre-switch-{}.db", stamp(&r)))
-    };
+    let pre = || pre_switch(&r, "work");
     let aside = wait_for(LOADED, || {
         (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
     });
@@ -1343,11 +1329,7 @@ fn one_stray_file_stops_one_brain() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let pre = |b: &str| {
-        r.tb.paths()
-            .backups(b)
-            .join(format!("pre-switch-{}.db", stamp(&r)))
-    };
+    let pre = |b: &str| pre_switch(&r, b);
     let aside = wait_for(LOADED, || pre("work").exists().then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
@@ -1373,17 +1355,57 @@ fn one_stray_file_stops_one_brain() {
     assert!(r.flag().exists());
 }
 
+/// Where the switch sets brain `b`'s old v1 brain aside: `backups/pre-switch-<stamp>.db`.
+fn pre_switch(r: &Rig, b: &str) -> PathBuf {
+    r.tb.paths()
+        .backups(b)
+        .join(format!("pre-switch-{}.db", stamp(r)))
+}
+
 /// Whether the switch has moved brain `b`'s old v1 files (`ends` of its `moa.db`) aside: the
 /// moves are in its progress before they happen, so the files themselves are what tells.
+/// Once they are, the next import waits in its `pause_for_tests`, before it claims a file.
 fn set_aside_done(r: &Rig, b: &str, ends: &[&str]) -> bool {
-    let Some(stamp) = r.progress()["stamp"].as_str().map(str::to_string) else {
+    if r.progress()["stamp"].as_str().is_none() {
         return false;
-    };
-    let pre =
-        r.tb.paths()
-            .backups(b)
-            .join(format!("pre-switch-{stamp}.db"));
+    }
+    let pre = pre_switch(r, b);
     let db = r.tb.paths().db(b);
     ends.iter()
         .all(|end| with_end(&pre, end).exists() && !with_end(&db, end).exists())
+}
+
+/// A stale hook proves nothing: the server keeps a `@moa_wake` hook from before, and the
+/// spike's tmux.conf (the test root's copy) can't be read at all. Step 6 clears the spike's
+/// setup first, so nothing of the file is there after it, and it fails with tmux's message.
+#[test]
+fn a_stale_hook_proves_no_spike_setup() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    r.spike_tmux(
+        "default",
+        &[
+            "set-hook",
+            "-g",
+            "client-attached[0]",
+            "run-shell -b 'touch #{@moa_wake}'",
+        ],
+    );
+    assert!(
+        r.spike_tmux("default", &["show-hooks", "-g"])
+            .contains("@moa_wake")
+    );
+    fs::write(r.spike.join("moa-proto/tmux.conf"), "if-shell {\n").unwrap();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains(
+            "step 6/6 failed: the spike's setup couldn't be put back on the default brain's \
+             terminal server: "
+        ),
+        "{stdout}"
+    );
 }
