@@ -41,6 +41,20 @@ struct Rig {
     spike: PathBuf,
 }
 
+impl Drop for Rig {
+    /// No switch reached for the service managers or the real `claude`.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let log = self.escape_log();
+            assert!(
+                !log.exists(),
+                "escaped: {}",
+                fs::read_to_string(&log).unwrap_or_default()
+            );
+        }
+    }
+}
+
 /// The repo's spike, which is only ever read.
 fn repo_spike() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spike")
@@ -91,6 +105,7 @@ fn rig_with_asks() -> Rig {
     fs::create_dir_all(work.parent().unwrap()).unwrap();
     SpikeFixture::write(&work, Scenario::Typical, &root).unwrap();
     let rig = Rig { tb, spike };
+    rig.guard();
     rig.env_file("default", "MOA_ACCOUNT=acct-b\nMOA_OPEN_ACCOUNT=acct-b\n");
     rig.env_file("work", "MOA_ACCOUNT=acct-a\n");
     fs::create_dir_all(root.join(".codex")).unwrap();
@@ -211,6 +226,11 @@ impl Rig {
             pane(&["set", "-p", "-t", &spot, "@moa_panel", "agent"]);
         }
         pane(&["new-window", "-d", "-t", "moa:", "-n", "lamp", AGENT]);
+        // What the spike's panels set as they run (`picture.py`).
+        pane(&["set", "-g", "@moa_status", "1 working"]);
+        pane(&["set", "-g", "@moa_wake", "/tmp/nowhere/wake"]);
+        // A key of an older spike's that v1 has no binding for.
+        pane(&["bind-key", "-T", "moa", "F12", "display-message", "spike"]);
         // The spike's own hooks and keys are there, from its tmux.conf.
         assert!(pane(&["show-hooks", "-g"]).contains("@moa_wake"));
         assert!(pane(&["list-keys"]).contains("moa-proto"));
@@ -245,10 +265,13 @@ impl Rig {
     }
 
     /// `moa switch --yes` with the spike and the stable `moa` given, and `more`.
+    /// `moa switch --yes` with the spike and the stable `moa` given, and `more`. `PATH` leads
+    /// with the guard folder ([`Rig::guard`]), then the root's `bin`, then the runner's.
     fn command(&self, more: &[&OsStr]) -> Command {
         let mut cmd = Command::new(MOA);
         let path = format!(
-            "{}:{}",
+            "{}:{}:{}",
+            self.guard().display(),
             self.root().join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
@@ -266,6 +289,41 @@ impl Rig {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
+    }
+
+    /// The guard folder: `launchctl`, `systemctl` and `claude` stubs that only write their
+    /// call to `<root>/escape.log` and fail, so a switch that reached for one is seen.
+    fn guard(&self) -> PathBuf {
+        let guard = self.root().join("guard");
+        if !guard.exists() {
+            fs::create_dir_all(&guard).unwrap();
+            for name in ["launchctl", "systemctl", "claude"] {
+                let stub = guard.join(name);
+                let log = self.escape_log();
+                fs::write(
+                    &stub,
+                    format!(
+                        "#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit 1\n",
+                        log.display()
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        guard
+    }
+
+    fn escape_log(&self) -> PathBuf {
+        self.root().join("escape.log")
+    }
+
+    /// The switch's progress file and the stamp `switch/current` names.
+    fn progress(&self) -> serde_json::Value {
+        let switch = self.tb.paths().data_dir().join("switch");
+        let stamp = fs::read_to_string(switch.join("current")).unwrap();
+        let text = fs::read_to_string(switch.join(stamp.trim()).join("progress")).unwrap();
+        serde_json::from_str(&text).unwrap()
     }
 
     fn switch(&self, more: &[&OsStr]) -> Output {
@@ -345,6 +403,15 @@ fn ended(mut child: Child) -> Output {
         panic!("still running after {LIMIT:?}: {}{}", out(&o), err(&o));
     }
     child.wait_with_output().unwrap()
+}
+
+/// How many switches' folders `switch/` holds (beside its `current`).
+fn stamp_dirs(switch: &Path) -> usize {
+    fs::read_dir(switch)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count()
 }
 
 /// The `step N/9` lines of a run's output, in order.
@@ -446,6 +513,8 @@ fn a_thinking_console_stops_at_step_2() {
     );
     assert!(!r.flag().exists());
     assert!(!r.moa_toml().exists());
+    assert!(out(&o).contains("you can remove them"), "{}", out(&o));
+    assert_eq!(r.progress()["state"], "undone");
     assert_eq!(r.console("default"), console, "the console was touched");
     assert!(r.v1_dbs().is_empty());
 }
@@ -499,15 +568,28 @@ fn assert_undone(r: &Rig, o: &Output, consoles: &[(&str, Pane)], old_toml: Optio
     assert!(baks.is_empty(), "{baks:?}");
     assert!(r.v1_dbs().is_empty(), "{:?}", r.v1_dbs());
     assert!(!r.root().join(".config/moa/default.md").exists());
+    let progress = r.progress();
+    assert_eq!(progress["state"], "undone", "{progress}");
+    assert_eq!(progress["step"], 5, "{progress}");
+    let stamp = progress["stamp"].as_str().unwrap();
+    let dir = r.tb.paths().data_dir().join("switch").join(stamp);
     for (b, before) in consoles {
         let now = r.console(b);
         assert_eq!(now.start, before.start, "{stdout}");
         assert_eq!(now.id, before.id);
         assert_ne!(now.pid, before.pid, "the console wasn't stopped");
+        // Its command was kept before the stop; the pane's copy goes once it runs again.
+        let kept = fs::read_to_string(dir.join(format!("console-{b}.cmd"))).unwrap();
+        assert_eq!(kept, before.start);
+        let option = r.spike_tmux(
+            b,
+            &["show-options", "-pqv", "-t", &now.id, "@moa_switch_start"],
+        );
+        assert_eq!(option, "", "{b}");
     }
     // The backups stay, and the line says where.
     let switch = r.tb.paths().data_dir().join("switch");
-    assert_eq!(fs::read_dir(&switch).unwrap().count(), 1);
+    assert_eq!(stamp_dirs(&switch), 1);
     assert!(stdout.contains("~/.local/share/moa/switch/"), "{stdout}");
 }
 
@@ -584,12 +666,7 @@ fn a_failed_second_import_removes_the_first() {
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!spool.exists(), "{}", out(&o));
     let switch_dir = r.tb.paths().data_dir().join("switch");
-    let stamp = fs::read_dir(&switch_dir)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let stamp = switch_dir.join(r.progress()["stamp"].as_str().unwrap());
     assert_eq!(fs::read(stamp.join("work.spool.jsonl")).unwrap(), held);
     assert!(
         out(&o).contains("step 5/9 failed: the work brain couldn't be imported"),
@@ -725,8 +802,38 @@ fn a_hook_between_the_flag_and_the_daemon_lands_once() {
 fn step_6_cleans_the_spikes_tmux_setup() {
     let r = rig();
     r.spike_servers();
+    // A spike panel that carries a session of moa's: step 7 leaves it (call 16).
+    let bound = r.spike_tmux(
+        "default",
+        &[
+            "split-window",
+            "-d",
+            "-t",
+            "moa:lamp",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            TREE,
+        ],
+    );
+    r.spike_tmux(
+        "default",
+        &["set", "-p", "-t", &bound, "@moa_panel", "plan"],
+    );
+    r.spike_tmux(
+        "default",
+        &["set", "-p", "-t", &bound, "@moa_session", "s-bound"],
+    );
+    assert!(
+        r.spike_tmux("default", &["list-keys", "-T", "moa"])
+            .contains("F12")
+    );
     let o = r.switch(&[]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(
+        r.panes("default").iter().any(|p| p.id == bound),
+        "a panel with a session was closed"
+    );
     for b in ["default", "work"] {
         let hooks = r.spike_tmux(b, &["show-hooks", "-g"]);
         assert!(!hooks.contains("@moa_wake"), "{b}: {hooks}");
@@ -734,6 +841,13 @@ fn step_6_cleans_the_spikes_tmux_setup() {
         assert!(!keys.contains("moa-proto"), "{b}: {keys}");
         let table = r.spike_tmux(b, &["list-keys", "-T", "moa"]);
         assert!(!table.is_empty(), "{b}: moa's own keys are missing");
+        assert!(
+            !table.contains("F12"),
+            "{b}: the spike's own key is still there"
+        );
+        let options = r.spike_tmux(b, &["show-options", "-g"]);
+        assert!(!options.contains("@moa_wake"), "{b}: {options}");
+        assert!(!options.contains("1 working"), "{b}: {options}");
         // v1's keys reach the daemon, as no spike key does.
         assert!(table.contains("@moa_ctl"), "{b}: {table}");
     }
@@ -774,7 +888,7 @@ fn a_second_switch_says_switch_back_first() {
         .collect();
     assert_eq!(now, inodes);
     let switch = r.tb.paths().data_dir().join("switch");
-    assert_eq!(fs::read_dir(&switch).unwrap().count(), 1);
+    assert_eq!(stamp_dirs(&switch), 1);
     for b in ["default", "work"] {
         let backups = r.tb.paths().backups(b);
         let set_aside = fs::read_dir(&backups)
@@ -855,6 +969,15 @@ fn the_steps_are_logged() {
             "{panel} is still there"
         );
     }
+    let progress = r.progress();
+    assert_eq!(progress["state"], "done", "{progress}");
+    assert_eq!(progress["step"], 9, "{progress}");
+    assert_eq!(
+        progress["imported"],
+        json!(["default", "work"]),
+        "{progress}"
+    );
+    assert!(log.contains("switched: run moa"), "{log}");
     // The flag names the stable moa; the scope file is copied, not moved.
     let flag = fs::read_to_string(r.flag()).unwrap();
     assert_eq!(flag, format!("{}\n", r.root().join("bin/moa").display()));
@@ -862,5 +985,176 @@ fn the_steps_are_logged() {
     assert_eq!(
         fs::read(r.root().join(".config/moa/default.md")).unwrap(),
         fs::read(r.spike.join("master-chat/private-scope.md")).unwrap()
+    );
+}
+
+/// L6, fix round 1: from the flag to the end of the import every brain is held, so an
+/// agent's `moactl`, forwarded to v1 by the spike's own `moactl`, starts no moa there.
+#[test]
+fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
+    let r = rig();
+    r.spike_servers();
+    let fifo = r.root().join("pause");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = r.command(&[]);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    let mut switch = cmd.spawn().unwrap();
+    let paused = wait_for(LIMIT, || {
+        if r.flag().exists() {
+            Some(true)
+        } else {
+            switch.try_wait().unwrap().map(|_| false)
+        }
+    });
+    assert_eq!(paused, Some(true), "the switch never set the flag");
+
+    // The default brain's import is paused; the work brain's hasn't begun. An agent's
+    // `moactl ls`, through the copied spike's forwarder.
+    for b in ["work", "default"] {
+        let o = ended(
+            Command::new(r.spike.join("moa-proto/moactl"))
+                .env_clear()
+                .envs(r.tb.env())
+                .env("MOA_BRAIN", b)
+                .arg("ls")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(!o.status.success(), "{b}: {}{}", out(&o), err(&o));
+        // moa's own refusal, past the forwarder and the command line.
+        assert!(!err(&o).contains("Usage:"), "{b}: {}", err(&o));
+        assert!(err(&o).contains("moa"), "{b}: {}", err(&o));
+        assert!(
+            !r.tb.paths().socket(b).unwrap().exists(),
+            "{b}: a moa started"
+        );
+        assert!(!r.tb.paths().db(b).exists(), "{b}: a brain was made");
+    }
+
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    assert!(release(&fifo, &mut switch), "the work import never paused");
+    let o = ended(switch);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(step_lines(&out(&o)).len(), 9, "{}", out(&o));
+}
+
+/// A step past 5 that fails (here step 9: an agent's pane closed while the switch ran) is
+/// left to `moa switch back`: nothing is undone, the progress says where it stopped, the
+/// stopped consoles' commands are kept, and a switch run again after the flag is gone says
+/// to switch back first.
+#[test]
+fn a_failure_after_step_5_is_left_to_switch_back() {
+    let r = rig();
+    r.spike_servers();
+    let consoles = [
+        ("default", r.console("default")),
+        ("work", r.console("work")),
+    ];
+    let fifo = r.root().join("pause");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = r.command(&[]);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    let mut switch = cmd.spawn().unwrap();
+    let paused = wait_for(LIMIT, || {
+        if r.flag().exists() {
+            Some(true)
+        } else {
+            switch.try_wait().unwrap().map(|_| false)
+        }
+    });
+    assert_eq!(paused, Some(true), "the switch never set the flag");
+    r.spike_tmux("work", &["kill-window", "-t", "moa:lamp"]);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    assert!(release(&fifo, &mut switch), "the work import never paused");
+
+    let o = ended(switch);
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    let failed = step_lines(&stdout)
+        .into_iter()
+        .find(|l| l.contains(" failed: "))
+        .unwrap_or_else(|| panic!("no failed step in:\n{stdout}"))
+        .to_string();
+    let n: u8 = failed["step ".len()..failed.find('/').unwrap()]
+        .parse()
+        .unwrap();
+    assert_eq!(n, 9, "{stdout}");
+    assert!(failed.contains("isn't where it was"), "{stdout}");
+    assert!(stdout.contains("moa switch back undoes it"), "{stdout}");
+    assert!(!stdout.contains("undo of step"), "{stdout}");
+    assert!(r.flag().exists());
+    assert!(r.moa_toml().exists());
+    assert_eq!(r.v1_dbs().len(), 2);
+    let progress = r.progress();
+    assert_eq!(progress["state"], "stopped", "{progress}");
+    assert_eq!(progress["step"], n, "{progress}");
+    assert_eq!(
+        progress["imported"],
+        json!(["default", "work"]),
+        "{progress}"
+    );
+    let log = fs::read_to_string(r.tb.paths().log_dir().join("switch.log")).unwrap();
+    assert!(
+        log.contains(&format!(
+            "the switch stopped at step {n}/9; moa switch back undoes it"
+        )),
+        "{log}"
+    );
+    // What switch back starts the spike's consoles with: on disk and on each pane.
+    let listed = progress["consoles"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{progress}");
+    for (b, before) in &consoles {
+        let entry = listed.iter().find(|c| c["brain"] == *b).unwrap();
+        assert_eq!(entry["pane"], before.id.as_str());
+        let file = PathBuf::from(entry["file"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before.start);
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        if r.panes(b).iter().any(|p| p.id == before.id) {
+            let option = r.spike_tmux(
+                b,
+                &[
+                    "show-options",
+                    "-pqv",
+                    "-t",
+                    &before.id,
+                    "@moa_switch_start",
+                ],
+            );
+            assert_eq!(option, before.start, "{b}");
+        }
+    }
+
+    // Stopped part-way, flag or not: switch back first.
+    fs::remove_file(r.flag()).unwrap();
+    let again = r.switch(&[]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        err(&again).contains(&format!(
+            "the switch can't start: an earlier switch stopped at step {n}/9; run moa switch back first"
+        )),
+        "{}",
+        err(&again)
     );
 }

@@ -172,6 +172,9 @@ pub fn busy_console(screen: &str) -> bool {
 /// Nothing of v1's or the user's own is touched.
 pub fn cleanup_cmds(spike: &[PathBuf], hooks: &str, keys: &str) -> Vec<Vec<String>> {
     let mut out = spike_hooks(hooks);
+    // The spike's panels' counts and wake file (`picture.py`): v1's daemon sets its own.
+    out.push(words(&["set", "-gu", "@moa_status"]));
+    out.push(words(&["set", "-gu", "@moa_wake"]));
     if keys.lines().any(|l| table_of(l) == Some("moa")) {
         out.push(words(&["unbind-key", "-a", "-T", "moa"]));
     }
@@ -330,6 +333,8 @@ bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/s
             &["set-hook", "-gu", "client-attached[0]"][..],
             &["set-hook", "-gu", "session-window-changed[0]"],
             &["set-hook", "-gu", "window-pane-changed[0]"],
+            &["set", "-gu", "@moa_status"],
+            &["set", "-gu", "@moa_wake"],
             &["unbind-key", "-a", "-T", "moa"],
             &["unbind-key", "-T", "prefix", "Space"],
             &["unbind-key", "-T", "prefix", "C"],
@@ -345,7 +350,11 @@ bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/s
                   bind-key -T root C-a switch-client -T moa\n";
         assert!(spike_keys(v1, std::slice::from_ref(&spike)).is_empty());
         let v1_hooks = "client-attached[90] run-shell -C \"x\"\n";
-        assert!(cleanup_cmds(&[spike], v1_hooks, "").is_empty());
+        let options = [
+            words(&["set", "-gu", "@moa_status"]),
+            words(&["set", "-gu", "@moa_wake"]),
+        ];
+        assert_eq!(cleanup_cmds(&[spike], v1_hooks, ""), options);
         // Another spelling of the spike's folder (`/tmp` and `/private/tmp` on macOS).
         let other = PathBuf::from("/private/h/private/master-of-agents/spike");
         let keys = "bind-key -T prefix C run-shell \"/h/private/master-of-agents/spike/m\"\n";

@@ -27,6 +27,14 @@ impl SwitchLog {
         SwitchLog { file }
     }
 
+    /// `text` in the log only: a closing line the caller prints itself.
+    pub fn file_only(&self, text: &str) {
+        if let Some(mut f) = self.file.as_ref() {
+            let at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ");
+            let _ = writeln!(f, "{at} {text}");
+        }
+    }
+
     /// `text` on stdout and in the log. A closed pipe or a full disk is no reason to stop
     /// the switch half-way.
     pub fn line(&self, text: &str) {

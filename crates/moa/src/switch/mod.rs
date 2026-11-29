@@ -6,6 +6,7 @@
 mod dry;
 mod log;
 mod overrides;
+pub mod progress;
 pub mod spike;
 pub mod spike_tmux;
 pub mod steps;
@@ -141,6 +142,7 @@ fn survey(args: &SwitchArgs, paths: &Paths) -> Result<Survey, String> {
     if paths.live_flag().symlink_metadata().is_ok() {
         blocked.push(ALREADY.to_string());
     }
+    blocked.extend(progress::refusal(paths));
     for b in &brains {
         if let Err(e) = adopt::refuse_running(paths, &b.name) {
             blocked.push(e);

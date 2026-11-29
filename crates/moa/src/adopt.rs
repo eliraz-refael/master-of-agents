@@ -178,6 +178,23 @@ fn hold(of: Option<&(Paths, BrainName)>) -> Result<Option<File>, String> {
     }
 }
 
+/// Takes `brain`'s lock for the switch (L6, step 3), making the run folder and the lock file
+/// when they're missing: before the flag is up the real home has neither, and [`hold`] would
+/// hold nothing. Busy: that brain's moa is running. The `File` holds it until dropped.
+pub fn take_lock(paths: &Paths, brain: &BrainName) -> Result<File, String> {
+    let unusable =
+        |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
+    ensure_private_dir(&paths.run_dir()).map_err(|e| unusable(&e))?;
+    let file = paths
+        .open_lock(brain.as_str(), true)
+        .map_err(|e| unusable(&e))?;
+    match try_hold(file) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(running(brain)),
+        Err(e) => Err(unusable(&e)),
+    }
+}
+
 /// What a tool that needs the brain's moa stopped says when it's running.
 fn running(brain: &BrainName) -> String {
     format!("the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}")
@@ -321,10 +338,35 @@ pub fn import_into(from: &Path, into: &Path, env: ImportEnv) -> Result<ImportRep
     refuse_missing_spike(from)?;
     let brain = brain_db_of(into)?;
     let _lock = hold(brain.as_ref())?;
+    import_locked(from, into, env, brain.as_ref())
+}
+
+/// [`import_into`], for a caller that already holds the brain's lock (`_held`, from
+/// [`take_lock`]): the switch holds every brain's from before its flag to the end of its
+/// import, so no moa an agent's `moactl` starts meanwhile can take one. It is neither taken
+/// again nor let go here.
+pub fn import_into_held(
+    from: &Path,
+    into: &Path,
+    env: ImportEnv,
+    _held: &File,
+) -> Result<ImportReport, String> {
+    refuse_missing_spike(from)?;
+    let brain = brain_db_of(into)?;
+    import_locked(from, into, env, brain.as_ref())
+}
+
+/// The import itself, with the lock held (or `into` no brain's).
+fn import_locked(
+    from: &Path,
+    into: &Path,
+    env: ImportEnv,
+    brain: Option<&(Paths, BrainName)>,
+) -> Result<ImportReport, String> {
     pause_for_tests();
     refuse_same_file(from, into)?;
     refuse_existing(into)?;
-    make_brain_dir(brain.as_ref(), into)?;
+    make_brain_dir(brain, into)?;
     // Claim the target exclusively, then undo everything if anything after that fails.
     claim(into)?;
     let imported = Store::open(into, &backups_for(into))

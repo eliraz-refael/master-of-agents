@@ -10,7 +10,9 @@
 //! import reads a snapshot of each), end an agent's pane (step 7 ends only the spike's own
 //! panels, by the pane ids step 1 saw, untied to any session), or delete a backup.
 
+use std::cell::RefCell;
 use std::fs;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,11 +32,20 @@ use tokio::time::timeout;
 
 use super::Plan;
 use super::log::SwitchLog;
+use super::progress::{self, Console, Moved, Progress, State};
 use super::spike_tmux::{self, PanesSnapshot, Server, busy_console, cleanup_cmds, spike_panels};
 use crate::adopt;
 
 /// What a stopped console's pane runs until moa's daemon takes it over: nothing.
 const IDLE: &str = "sleep 2147483647";
+
+/// The pane option step 4 keeps a stopped spike console's own command in (as tmux prints it,
+/// `#{pane_start_command}`), beside `switch/<stamp>/console-<b>.cmd`: what `moa switch
+/// back` starts it again with.
+pub const START_OPTION: &str = "@moa_switch_start";
+
+/// How long step 6 waits for a daemon the service manager starts before starting it itself.
+const SERVICE_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a step waits for a daemon to answer one call.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
@@ -80,12 +91,20 @@ pub struct SwitchCtx {
 pub struct Record {
     /// Step 1: the backup folder, which is never removed.
     backups: Option<PathBuf>,
+    /// Step 2 refused: nothing but the backups was made.
+    refused: bool,
+    /// Steps 3 to 5: every brain's lock, held from before the flag to the end of the import,
+    /// so no moa an agent's forwarded `moactl` starts can take a brain meanwhile. Let go at
+    /// the start of step 6, or by step 3's undo.
+    locks: RefCell<Vec<(BrainName, File)>>,
     /// Step 3: moa.toml is the switch's (`written`), and the old one is at `bak`.
     toml_written: bool,
     toml_bak: Option<PathBuf>,
     flag_written: bool,
-    /// Step 4: each console stopped: its brain, pane and the command it ran.
+    /// Step 4: each console stopped: its brain, pane and the command it ran; and where that
+    /// command is kept.
     stopped: Vec<(BrainName, String, String)>,
+    consoles: Vec<Console>,
     /// Step 5: each old v1 file moved aside, `(from, to)`; each brain imported, with its
     /// report; the brain folders the import made; the scope file copied, and the one it
     /// replaced.
@@ -93,7 +112,51 @@ pub struct Record {
     imported: Vec<(BrainName, PathBuf, ImportReport)>,
     made_dirs: Vec<PathBuf>,
     scope: Option<PathBuf>,
+    /// The copy went through whole.
+    scope_copied: bool,
     scope_bak: Option<PathBuf>,
+}
+
+impl SwitchCtx {
+    /// Writes where the switch is to `switch/<stamp>/progress`. Best effort: a switch isn't
+    /// stopped for it, but it says so once.
+    fn save(&self, state: State, step: u8) {
+        let Some(dir) = &self.record.backups else {
+            return;
+        };
+        let r = &self.record;
+        let p = Progress {
+            stamp: self.stamp.clone(),
+            state,
+            step,
+            imported: r.imported.iter().map(|(b, ..)| b.to_string()).collect(),
+            set_aside: r
+                .set_aside
+                .iter()
+                .map(|(from, to)| Moved {
+                    from: from.clone(),
+                    to: to.clone(),
+                })
+                .collect(),
+            toml_bak: r.toml_bak.clone(),
+            scope_bak: r.scope_bak.clone(),
+            consoles: r.consoles.clone(),
+        };
+        if progress::save(dir, &p).is_err() {
+            self.log
+                .line("  the switch's progress couldn't be saved; it goes on");
+        }
+    }
+
+    /// The lock held for `brain` (steps 3 to 5), if it is.
+    fn held(&self, brain: &BrainName) -> bool {
+        self.record.locks.borrow().iter().any(|(b, _)| b == brain)
+    }
+
+    /// Lets go of every brain's lock.
+    fn let_go(&self) {
+        self.record.locks.borrow_mut().clear();
+    }
 }
 
 /// A step that went: its line, and the lines under it.
@@ -178,6 +241,11 @@ impl Step {
     pub fn undo(&self, ctx: &SwitchCtx) -> Undo {
         match self {
             Step::Backups => Undo::Done(match &ctx.record.backups {
+                Some(dir) if ctx.record.refused => format!(
+                    "the backups in {}/ are only copies, and nothing else was changed: you can \
+                     remove them",
+                    tilde(&dir.to_string_lossy(), ctx.paths.home())
+                ),
                 Some(dir) => format!(
                     "the backups stay in {}/",
                     tilde(&dir.to_string_lossy(), ctx.paths.home())
@@ -198,6 +266,7 @@ impl Step {
 pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
     for (i, step) in Step::ALL.iter().enumerate() {
         let n = step.n();
+        ctx.save(State::Running, n);
         let stop = match step.run(ctx) {
             Ok(said) => {
                 ctx.log.line(&format!("step {n}/9: {}", said.line));
@@ -211,6 +280,7 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
         match stop {
             Stop::Failed(line) => ctx.log.line(&format!("step {n}/9 failed: {line}")),
             Stop::Refused(lines) => {
+                ctx.record.refused = true;
                 for line in lines {
                     ctx.log.line(&format!("step {n}/9: {line}"));
                 }
@@ -220,9 +290,10 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
         // ones before it, last to first.
         let Undo::Done(line) = step.undo(ctx) else {
             ctx.log.line("moa switch back undoes it");
-            return Err(format!(
-                "the switch stopped at step {n}/9; moa switch back undoes it"
-            ));
+            ctx.save(State::Stopped, n);
+            let closing = format!("the switch stopped at step {n}/9; moa switch back undoes it");
+            ctx.log.file_only(&closing);
+            return Err(closing);
         };
         say_undone(ctx, *step, &line);
         for earlier in Step::ALL[..i].iter().rev() {
@@ -230,8 +301,12 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
                 say_undone(ctx, *earlier, &line);
             }
         }
-        return Err("the switch was undone; the spike runs as before".into());
+        ctx.save(State::Undone, n);
+        let closing = "the switch was undone; the spike runs as before";
+        ctx.log.file_only(closing);
+        return Err(closing.into());
     }
+    ctx.save(State::Done, 9);
     Ok(())
 }
 
@@ -257,6 +332,10 @@ fn backups(ctx: &mut SwitchCtx) -> Result<Said, Stop> {
     }
     ensure_private_dir(&dir).map_err(|e| format!("the backup folder couldn't be made: {e}"))?;
     ctx.record.backups = Some(dir.clone());
+    // The progress first, then the pointer to it: `current` never names a folder without.
+    ctx.save(State::Running, 1);
+    progress::point(&ctx.paths, &ctx.stamp)
+        .map_err(|_| "the switch's progress couldn't be saved".to_string())?;
     for at in &ctx.plan.brains {
         let b = &at.name;
         snapshot_spike(&at.db, &dir.join(format!("{b}.brain.db"))).map_err(|e| {
@@ -357,7 +436,7 @@ fn quiesce(ctx: &mut SwitchCtx) -> Result<Said, Stop> {
         )),
     }
     if refused.is_empty() {
-        Ok(Said::new("moa and the agents are between turns"))
+        Ok(Said::new("moa is between turns and no ask is waiting"))
     } else {
         Err(Stop::Refused(refused))
     }
@@ -368,6 +447,12 @@ fn quiesce(ctx: &mut SwitchCtx) -> Result<Said, Stop> {
 /// Writes moa.toml (an old one moved to `moa.toml.bak-<stamp>`), then the flag: from here a
 /// hook the spike forwards spools to the right brain (call 8).
 fn flag(ctx: &mut SwitchCtx) -> Result<Said, String> {
+    // Every brain's lock before the flag: from the flag on, an agent's `moactl` reaches v1
+    // and would start its moa (L6, call 14's window); that moa now finds its brain held.
+    for at in &ctx.plan.brains {
+        let lock = adopt::take_lock(&ctx.paths, &at.name)?;
+        ctx.record.locks.borrow_mut().push((at.name.clone(), lock));
+    }
     let paths = &ctx.paths;
     let text = ctx.plan.proposal.to_toml();
     Config::parse(&text, paths.home())
@@ -382,6 +467,7 @@ fn flag(ctx: &mut SwitchCtx) -> Result<Said, String> {
         fs::rename(&file, &bak).map_err(|_| "the old moa.toml couldn't be moved aside")?;
         details.push(format!("the old moa.toml is moa.toml.bak-{}", ctx.stamp));
         ctx.record.toml_bak = Some(bak);
+        ctx.save(State::Running, 3);
     }
     ctx.record.toml_written = true;
     write_if_changed(&file, &text).map_err(|_| "moa.toml couldn't be written")?;
@@ -436,6 +522,8 @@ fn undo_flag(ctx: &SwitchCtx) -> String {
         let _ = fs::rename(bak, ctx.paths.config_file());
         said.push("put the old moa.toml back".into());
     }
+    // Once the flag is gone: no v1 moa may start in the real home from here.
+    ctx.let_go();
     said.join("; ")
 }
 
@@ -494,6 +582,20 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
             if start.trim().is_empty() {
                 return Err(failed());
             }
+            // Kept before the stop, on disk and on the pane, for a switch back that this
+            // run's memory doesn't reach (a Ctrl-C, a failure at step 6 or later).
+            let dir = ctx.record.backups.clone().unwrap_or_default();
+            let file = dir.join(format!("console-{}.cmd", snap.brain));
+            write_if_changed(&file, &start).map_err(|_| failed())?;
+            server
+                .run(&["set", "-p", "-t", &console.pane, START_OPTION, &start])
+                .map_err(|_| failed())?;
+            ctx.record.consoles.push(Console {
+                brain: snap.brain.to_string(),
+                pane: console.pane.clone(),
+                file,
+            });
+            ctx.save(State::Running, 4);
             server
                 .run(&["respawn-pane", "-k", "-t", &console.pane, IDLE])
                 .map_err(|_| failed())?;
@@ -513,8 +615,12 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
 fn undo_stop_console(ctx: &SwitchCtx) -> String {
     let mut failed = Vec::new();
     for (brain, pane, start) in &ctx.record.stopped {
-        let again = Server::of(&ctx.paths, brain, &ctx.tmux)
-            .and_then(|s| s.respawn_as_started(pane, start));
+        let again = Server::of(&ctx.paths, brain, &ctx.tmux).and_then(|s| {
+            s.respawn_as_started(pane, start)?;
+            // Running its own command again: nothing left for a switch back to restore.
+            let _ = s.run(&["set", "-pu", "-t", pane, START_OPTION]);
+            Ok(())
+        });
         if again.is_err() {
             failed.push(format!(
                 "the {brain} brain's spike console couldn't be started again; run moa{} in a \
@@ -565,7 +671,13 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
             ids: IdSource::Derived,
             transcript: find_transcript,
         };
-        let imported = adopt::import_into(&at.db, &db, env);
+        let imported = {
+            let locks = ctx.record.locks.borrow();
+            match locks.iter().find(|(name, _)| name == &at.name) {
+                Some((_, held)) => adopt::import_into_held(&at.db, &db, env, held),
+                None => Err(format!("the {b} brain's lock isn't held")),
+            }
+        };
         if made && dir.is_dir() {
             ctx.record.made_dirs.push(dir);
         }
@@ -576,6 +688,7 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
             if sessions == 1 { "session" } else { "sessions" }
         ));
         ctx.record.imported.push((at.name.clone(), db, report));
+        ctx.save(State::Running, 5);
     }
     if let Some(at) = ctx
         .plan
@@ -595,9 +708,11 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
                     .join(format!("default.md.bak-{}", ctx.stamp));
                 fs::rename(&to, &bak).map_err(|_| "default.md couldn't be moved aside")?;
                 ctx.record.scope_bak = Some(bak);
+                ctx.save(State::Running, 5);
             }
             ctx.record.scope = Some(to.clone());
             copy(&to).map_err(|_| "the default brain's scope file couldn't be copied")?;
+            ctx.record.scope_copied = true;
             details.push(
                 "the default brain's scope file is copied to ~/.config/moa/default.md".into(),
             );
@@ -621,7 +736,10 @@ fn set_aside(ctx: &mut SwitchCtx, b: &BrainName, db: &Path) -> Result<(), String
     if files.is_empty() {
         return Ok(());
     }
-    let _lock = adopt::hold_brain(db)?;
+    // Under the brain's lock, held since step 3.
+    if !ctx.held(b) {
+        return Err(format!("the {b} brain's lock isn't held"));
+    }
     let backups = ctx.paths.backups(b.as_str());
     ensure_private_dir(&backups)
         .map_err(|e| format!("the {b} brain's backup folder couldn't be made: {e}"))?;
@@ -643,6 +761,7 @@ fn set_aside(ctx: &mut SwitchCtx, b: &BrainName, db: &Path) -> Result<(), String
         fs::rename(&from, &target)
             .map_err(|_| format!("the {b} brain's old moa.db couldn't be moved aside"))?;
         ctx.record.set_aside.push((from, target));
+        ctx.save(State::Running, 5);
     }
     Ok(())
 }
@@ -666,7 +785,8 @@ fn undo_import(ctx: &SwitchCtx) -> String {
             .iter()
             .find(|a| a.name == BrainName::default_brain())
             .and_then(|a| fs::read(&a.scope).ok());
-        let ours = fs::read(copy).ok().is_some_and(|c| Some(c) == spike_scope);
+        // A copy cut short is the switch's too: the file was made by it.
+        let ours = !r.scope_copied || fs::read(copy).ok().is_some_and(|c| Some(c) == spike_scope);
         if ours {
             let _ = fs::remove_file(copy);
         }
@@ -678,8 +798,14 @@ fn undo_import(ctx: &SwitchCtx) -> String {
     }
     let mut removed = 0;
     for (brain, db, _) in r.imported.iter().rev() {
-        // A moa started on it since (by a hook? no: by someone's `moa`) keeps its brain.
-        match adopt::hold_brain(db) {
+        // Held since step 3, no moa can be on it. (Were it not held, a moa started on it
+        // meanwhile keeps its brain.)
+        let lock = if ctx.held(brain) {
+            Ok(None)
+        } else {
+            adopt::hold_brain(db)
+        };
+        match lock {
             Ok(_lock) => {
                 adopt::remove_brain(db);
                 removed += 1;
@@ -768,6 +894,9 @@ fn spike_spellings(spike: &Path, home: &Path) -> Vec<PathBuf> {
 /// brain's service and starts its daemon, then asks it to link its terminal server: the
 /// daemon drains its spool, adopts the spike's server and reconciles.
 fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
+    // From here moa runs: its daemons take their brains (a moa an agent's `moactl` tried to
+    // start meanwhile found it held and stopped).
+    ctx.let_go();
     let spellings = spike_spellings(&ctx.plan.home.spike, ctx.paths.home());
     for snap in ctx.snapshots.iter().filter(|s| s.running()) {
         let b = &snap.brain;
@@ -781,22 +910,42 @@ fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
             server.run(&args).map_err(|_| failed())?;
         }
     }
-    let mut registered = 0;
+    let mut registered = Vec::new();
     for at in &ctx.plan.brains {
         let b = at.name.as_str();
         let outcome = service::install_and_start(&ctx.paths, b, &ctx.plan.exe)
             .map_err(|e| format!("the {b} brain's moa couldn't be set to start at login: {e}"))?;
-        registered += usize::from(outcome.registered);
+        if outcome.registered {
+            registered.push(at.name.clone());
+        }
     }
     let tmux = ctx.tmux.clone();
     let rt = crate::ctl::runtime()?;
     let mut linked = 0;
+    let mut started_here = Vec::new();
     for at in &ctx.plan.brains {
         let b = &at.name;
         let had_server = ctx.snapshots.iter().any(|s| &s.brain == b && s.running());
         let log = ctx.paths.log(b.as_str());
         let running = rt.block_on(async {
-            let mut client = connect(ctx, b, true).await?;
+            // A registered service starts the daemon: wait for that one, so the manager's is
+            // the one that runs. Only if it doesn't come does the switch start it.
+            let managed = if registered.contains(b) {
+                Client::connect_started(options(ctx, b, false), SERVICE_WAIT)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let mut client = match managed {
+                Some(c) => c,
+                None => {
+                    if registered.contains(b) {
+                        started_here.push(b.clone());
+                    }
+                    connect(ctx, b, true).await?
+                }
+            };
             crate::front::ensure(&mut client, &tmux, &log).await
         })?;
         if had_server && !running {
@@ -812,8 +961,14 @@ fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
     let mut details = vec![format!(
         "{linked} of the spike's terminal servers are moa's now"
     )];
-    if registered > 0 {
-        details.push(format!("{registered} set to start at login"));
+    if !registered.is_empty() {
+        details.push(format!("{} set to start at login", registered.len()));
+    }
+    for b in started_here {
+        details.push(format!(
+            "the {b} brain's service didn't start its moa within {} s, so the switch did",
+            SERVICE_WAIT.as_secs()
+        ));
     }
     Ok(Said::new(format!(
         "moa runs for {n} {}",
