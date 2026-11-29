@@ -18,14 +18,18 @@ use moa_core::route::{Route, route};
 use serde_json::json;
 use tempfile::TempDir;
 
-// The binary's `moa switch` uses the rest (Task 10).
-#[allow(dead_code)]
-#[path = "../src/switch/mod.rs"]
-mod switch;
+// The switch's pure parts, as the binary has them (it has no library to link): they use
+// nothing of the binary's own. `toml.rs` finds the others as `super::`.
+#[path = "../src/switch/overrides.rs"]
+mod overrides;
+#[path = "../src/switch/spike.rs"]
+mod spike;
+#[path = "../src/switch/toml.rs"]
+mod toml;
 
-use switch::Overrides;
-use switch::spike::{SpikeHome, read_env_file};
-use switch::toml::Proposal;
+use overrides::Overrides;
+use spike::{SpikeHome, read_env_file};
+use toml::Proposal;
 
 fn brain(s: &str) -> BrainName {
     BrainName::parse(s).unwrap()
@@ -400,6 +404,37 @@ fn an_account_with_no_store_is_unresolved() {
     let p = h.build(&o, false).unwrap();
     assert_eq!(p.accounts[0].name, acct("claude-ghost"));
     assert_eq!(p.accounts[0].store, h.r(".claude-acct-d"));
+}
+
+/// The numbers the refusals give are the proposal's order, and the dry run numbers the
+/// import's reports by them: `numbering` gives them even when the proposal is refused.
+#[test]
+fn the_numbering_is_the_proposals_refused_or_not() {
+    let h = Home::new();
+    h.typical();
+    let home = h.home();
+    let numbering = || {
+        let n = Proposal::numbering(&home, &home.brains(), &no_overrides());
+        n.into_iter().map(|a| (a.name, a.store)).collect::<Vec<_>>()
+    };
+    let p = h.build(&no_overrides(), true).unwrap();
+    let proposed: Vec<_> = p
+        .accounts
+        .iter()
+        .map(|a| (a.name.to_string(), Some(a.store.clone())))
+        .collect();
+    assert_eq!(numbering(), proposed);
+    assert_eq!(
+        p.numbered(),
+        ["claude-acct-a", "claude-acct-b", "claude-x", "claude-y"]
+    );
+
+    h.default_db(&["claude-ghost", "claude-acct-a"], None);
+    let n = numbering();
+    assert_eq!(n[0], ("claude-ghost".to_string(), None));
+    assert_eq!(n[1].0, "claude-acct-a");
+    let all = h.build(&no_overrides(), false).unwrap_err().join("\n");
+    assert!(all.contains("account #1 has no folder"), "{all}");
 }
 
 #[test]

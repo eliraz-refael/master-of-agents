@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use moa_core::config::{AccountName, BrainName, Config};
 use moa_core::model::AgentKind;
 use moa_platform::canonical;
-use moa_store::accounts::AccountMap;
+use moa_store::accounts::{AccountMap, ResolvedAccount};
 use moa_store::file_name_of;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
@@ -145,6 +145,72 @@ struct BrainSeen<'a> {
     open_account: Option<usize>,
 }
 
+/// What the spike's DBs, `.env` files and hooked stores mention, before any account is
+/// checked: the accounts in the order they are first mentioned, each brain's, the skipped
+/// accounts, and what couldn't be read.
+struct Gathered<'a> {
+    accounts: Accounts,
+    seen: Vec<BrainSeen<'a>>,
+    skipped: BTreeSet<String>,
+    refusals: Vec<String>,
+}
+
+fn gather<'a>(home: &SpikeHome, brains: &'a [SpikeBrainAt], overrides: &Overrides) -> Gathered<'a> {
+    let mut accounts = Accounts::new(&home.home, overrides);
+    let mut seen = Vec::new();
+    let mut skipped: BTreeSet<String> = BTreeSet::new();
+    let mut refusals = Vec::new();
+    for at in brains {
+        match read_db_accounts(&at.db) {
+            Ok(db) => {
+                for a in &db.sessions {
+                    accounts.mention(a);
+                }
+                skipped.extend(db.skipped);
+            }
+            Err(e) => refusals.push(e),
+        }
+        let file = file_name_of(&at.env_file);
+        let env = match std::fs::read_to_string(&at.env_file) {
+            Ok(text) => match read_env_file(&text) {
+                Ok(env) => env,
+                Err(n) => {
+                    refusals.push(format!("{file} line {n} isn't understood"));
+                    continue;
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(_) => {
+                refusals.push(format!("{file} couldn't be read"));
+                continue;
+            }
+        };
+        let given = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
+        let moa = overrides
+            .moa_account
+            .get(&at.name)
+            .cloned()
+            .or_else(|| given("MOA_ACCOUNT"));
+        seen.push(BrainSeen {
+            at,
+            moa_account: moa.map(|a| accounts.mention(&a)),
+            open_account: given("MOA_OPEN_ACCOUNT").map(|a| accounts.mention(&a)),
+        });
+    }
+    for store in home.hooked_stores() {
+        accounts.mention(&store.to_string_lossy());
+    }
+    for (name, _) in &overrides.accounts {
+        accounts.mention(name);
+    }
+    Gathered {
+        accounts,
+        seen,
+        skipped,
+        refusals,
+    }
+}
+
 impl Proposal {
     /// The moa.toml for the spike at `home` with these `brains`, or every reason the switch
     /// can't carry the spike's config over. `path_env` is where launchers are looked for;
@@ -177,52 +243,13 @@ impl Proposal {
             }
         }
 
-        let mut accounts = Accounts::new(&home.home, overrides);
-        let mut seen = Vec::new();
-        let mut skipped: BTreeSet<String> = BTreeSet::new();
-        for at in brains {
-            match read_db_accounts(&at.db) {
-                Ok(db) => {
-                    for a in &db.sessions {
-                        accounts.mention(a);
-                    }
-                    skipped.extend(db.skipped);
-                }
-                Err(e) => refusals.push(e),
-            }
-            let file = file_name_of(&at.env_file);
-            let env = match std::fs::read_to_string(&at.env_file) {
-                Ok(text) => match read_env_file(&text) {
-                    Ok(env) => env,
-                    Err(n) => {
-                        refusals.push(format!("{file} line {n} isn't understood"));
-                        continue;
-                    }
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-                Err(_) => {
-                    refusals.push(format!("{file} couldn't be read"));
-                    continue;
-                }
-            };
-            let given = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
-            let moa = overrides
-                .moa_account
-                .get(&at.name)
-                .cloned()
-                .or_else(|| given("MOA_ACCOUNT"));
-            seen.push(BrainSeen {
-                at,
-                moa_account: moa.map(|a| accounts.mention(&a)),
-                open_account: given("MOA_OPEN_ACCOUNT").map(|a| accounts.mention(&a)),
-            });
-        }
-        for store in home.hooked_stores() {
-            accounts.mention(&store.to_string_lossy());
-        }
-        for (name, _) in &overrides.accounts {
-            accounts.mention(name);
-        }
+        let Gathered {
+            accounts,
+            seen,
+            skipped,
+            refusals: more,
+        } = gather(home, brains, overrides);
+        refusals.extend(more);
 
         for &(i, j) in &accounts.clashes {
             refusals.push(format!(
@@ -365,19 +392,47 @@ impl Proposal {
             }))
     }
 
-    /// `account #n` for an account name: its place in `accounts`, then in `skipped`.
-    fn label_of(&self, name: &str) -> String {
+    /// The accounts the spike mentions, in `account #n` order, each with the store it was
+    /// found at (if any): the numbers the refusals use, known even when the proposal is
+    /// refused. A proposal's accounts are these, in this order.
+    pub fn numbering(
+        home: &SpikeHome,
+        brains: &[SpikeBrainAt],
+        overrides: &Overrides,
+    ) -> Vec<ResolvedAccount> {
+        gather(home, brains, overrides)
+            .accounts
+            .found
+            .into_iter()
+            .map(|f| ResolvedAccount {
+                name: f.name,
+                store: f.store,
+                kind: f.kind,
+            })
+            .collect()
+    }
+
+    /// The account names in `account #n` order: `accounts`, then the `skipped` names that
+    /// are no account.
+    pub fn numbered(&self) -> Vec<&str> {
         let extra = self
             .skipped
             .iter()
             .filter(|n| !self.accounts.iter().any(|a| a.name.as_str() == *n));
-        let i = self
-            .accounts
+        self.accounts
             .iter()
             .map(|a| a.name.as_str())
             .chain(extra.map(String::as_str))
-            .position(|n| n == name)
-            .unwrap_or(self.accounts.len() + self.skipped.len());
+            .collect()
+    }
+
+    /// `account #n` for an account name: its place in [`Proposal::numbered`].
+    fn label_of(&self, name: &str) -> String {
+        let numbered = self.numbered();
+        let i = numbered
+            .iter()
+            .position(|n| *n == name)
+            .unwrap_or(numbered.len());
         label(false, i, name)
     }
 

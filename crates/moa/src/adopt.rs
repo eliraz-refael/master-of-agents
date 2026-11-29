@@ -63,7 +63,7 @@ pub struct ExportArgs {
 }
 
 /// The zone to use, and the text the user gave for it (`None` for the system zone).
-fn zone(tz: Option<&str>) -> Result<(TimeZone, Option<String>), String> {
+pub fn zone(tz: Option<&str>) -> Result<(TimeZone, Option<String>), String> {
     match tz {
         Some(s) => TimeZone::get(s)
             .or_else(|_| TimeZone::posix(s))
@@ -173,9 +173,29 @@ fn hold(of: Option<&(Paths, BrainName)>) -> Result<Option<File>, String> {
     };
     match try_hold(file) {
         Ok(Some(held)) => Ok(Some(held)),
-        Ok(None) => Err(format!(
-            "the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}"
-        )),
+        Ok(None) => Err(running(brain)),
+        Err(e) => Err(unusable(&e)),
+    }
+}
+
+/// What a tool that needs the brain's moa stopped says when it's running.
+fn running(brain: &BrainName) -> String {
+    format!("the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}")
+}
+
+/// Refuses when a v1 moa holds `brain`'s lock, as [`hold_brain`] would, but makes no file
+/// or folder: no lock file is no moa. The lock is let go at once.
+pub fn refuse_running(paths: &Paths, brain: &BrainName) -> Result<(), String> {
+    let unusable =
+        |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
+    let file = match paths.open_lock(brain.as_str(), false) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unusable(&e)),
+    };
+    match try_hold(file) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(running(brain)),
         Err(e) => Err(unusable(&e)),
     }
 }
@@ -205,14 +225,14 @@ fn make_brain_dir(of: Option<&(Paths, BrainName)>, into: &Path) -> Result<(), St
         .map_err(|_| format!("the folder for {} couldn't be created", file_name_of(into)))
 }
 
-fn store_err(e: StoreError) -> String {
+pub fn store_err(e: StoreError) -> String {
     match e {
         StoreError::Missing(p) => format!("no brain at {}", file_name_of(&p)),
         other => other.to_string(),
     }
 }
 
-fn import_err(e: ImportError) -> String {
+pub fn import_err(e: ImportError) -> String {
     match e {
         ImportError::SpikeMissing(p) => format!("no spike brain at {}", file_name_of(&p)),
         ImportError::Store(e) => store_err(e),
@@ -220,7 +240,7 @@ fn import_err(e: ImportError) -> String {
     }
 }
 
-fn export_err(e: ExportError) -> String {
+pub fn export_err(e: ExportError) -> String {
     match e {
         ExportError::Exists(p) => format!(
             "{} already exists; moa never overwrites a brain",

@@ -106,6 +106,7 @@ pub const RESERVED_BRAIN_NAMES: &[&str] = &[
     "panel",
     "pick",
     "console",
+    "switch",
     "hook",
     "help",
     "ls",
