@@ -1406,14 +1406,24 @@ fn a_test_that_panics_leaves_no_switch_behind() {
     });
     assert!(failed.is_err());
     let pid = rx.recv().unwrap();
-    // Alive only if the pid is still this test's switch (a pid can be given out again).
-    let o = Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .unwrap();
-    let command = out(&o);
-    let ours = command.contains("moa") && command.contains(&*r.root().to_string_lossy());
-    assert!(!ours, "the switch {pid} still runs: {command}");
+    // Gone when no process has the pid. A pid in use counts as alive only if it's still this
+    // test's switch (a pid can be given out again); with no `ps` (the flake's build sandbox
+    // has none), a pid in use counts as alive.
+    let in_use = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    if in_use {
+        let command = Command::new("ps")
+            .args(["-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .map_or_else(|_| "(no ps to say what it runs)".into(), |o| out(&o));
+        let ours = command.starts_with("(no ps")
+            || (command.contains("moa") && command.contains(&*r.root().to_string_lossy()));
+        assert!(!ours, "the switch {pid} still runs: {command}");
+    }
 }
 
 /// The test pause can't be missed or taken by the wrong pause: both of a switch's pauses let
