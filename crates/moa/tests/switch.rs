@@ -254,9 +254,9 @@ fn a_failed_second_import_removes_the_first() {
         ("work", r.console("work")),
     ];
 
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.command(&[]);
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
@@ -270,10 +270,10 @@ fn a_failed_second_import_removes_the_first() {
     let spool = r.tb.paths().spool("work");
     let held = fs::read(&spool).expect("the work brain's spool");
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
-    assert!(release(&fifo, &mut switch), "the work import never paused");
+    assert!(release(&pause, &mut switch), "the work import never paused");
     let o = ended(switch);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!spool.exists(), "{}", out(&o));
@@ -294,9 +294,9 @@ fn a_failed_second_import_removes_the_first() {
 fn a_hook_between_the_flag_and_the_daemon_lands_once() {
     let r = rig();
     r.spike_servers();
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.command(&[]);
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut switch = Owned::spawn(&mut cmd);
 
     // Paused in the default brain's import: the flag and moa.toml are written, the work
@@ -319,10 +319,10 @@ fn a_hook_between_the_flag_and_the_daemon_lands_once() {
 
     // The default brain's import, then the work brain's.
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
-    assert!(release(&fifo, &mut switch), "the work import never paused");
+    assert!(release(&pause, &mut switch), "the work import never paused");
     let o = ended(switch);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
 
@@ -541,9 +541,9 @@ fn the_steps_are_logged() {
 fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     let r = rig();
     r.spike_servers();
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.command(&[]);
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
@@ -586,10 +586,10 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     }
 
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
-    assert!(release(&fifo, &mut switch), "the work import never paused");
+    assert!(release(&pause, &mut switch), "the work import never paused");
     // The rest of the switch starts both brains' daemons: a loaded runner's time.
     let o = ended_within(switch, LOADED);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
@@ -608,9 +608,9 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
         ("default", r.console("default")),
         ("work", r.console("work")),
     ];
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.command(&[]);
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
@@ -622,10 +622,10 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
     assert_eq!(paused, Some(true), "the switch never set the flag");
     r.spike_tmux("work", &["kill-window", "-t", "moa:lamp"]);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
-    assert!(release(&fifo, &mut switch), "the work import never paused");
+    assert!(release(&pause, &mut switch), "the work import never paused");
 
     let o = ended(switch);
     let stdout = out(&o);

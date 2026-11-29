@@ -1,14 +1,17 @@
 //! `moa adopt-spike` and `moa export-spike`, run as the real binary against a made-up brain.
 
-use std::fs::{self, OpenOptions};
+mod switch_rig;
+
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use assert_cmd::Command;
 use moa_store::Store;
 use moa_testkit::{Scenario, SpikeFixture, TempBrain, ids, wait_for};
 use sha2::{Digest, Sha256};
+use switch_rig::{Owned, ended, pause};
 
 const TZ: &str = "EST5EDT,M3.2.0,M11.1.0";
 const MOA: &str = env!("CARGO_BIN_EXE_moa");
@@ -411,48 +414,32 @@ fn export_reads_the_zone_the_import_recorded() {
 }
 
 /// A `moa` run against `tb`'s root, stopped part-way: with `MOA_TEST_OFFLINE_PAUSE=<base>`
-/// the offline tools add a line to `<base>.paused` once they hold the brain's lock, then wait
-/// for one in `<base>.released`. Returns the run once it is paused there, with what lets it
-/// go: dropping it adds that line.
-fn paused(tb: &TempBrain, args: &[&str]) -> (Child, Release) {
-    let base = tb.root().join("pause");
-    let mut run = std::process::Command::new(MOA)
-        .args(args)
-        .env_clear()
-        .envs(tb.env())
-        .env("MOA_TEST_OFFLINE_PAUSE", &base)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let release = Release(base.with_file_name("pause.released"));
-    let paused = base.with_file_name("pause.paused");
-    let there = wait_for(LIMIT, || {
-        if paused.exists() {
-            Some(true)
-        } else {
-            run.try_wait().unwrap().map(|_| false)
-        }
-    });
-    if there != Some(true) {
-        drop(release);
-        let _ = run.kill();
-        let o = run.wait_with_output().unwrap();
+/// (a fresh one) the offline tools mark `<base>.paused` once they hold the brain's lock,
+/// then wait for a line in `<base>.released` (the protocol is `switch_rig::pause`'s).
+/// Returns the run once it is paused there.
+fn paused(tb: &TempBrain, args: &[&str]) -> PausedRun {
+    let base = pause::fresh(tb.root());
+    let mut run = Owned::spawn(
+        std::process::Command::new(MOA)
+            .args(args)
+            .env_clear()
+            .envs(tb.env())
+            .env("MOA_TEST_OFFLINE_PAUSE", &base)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    if !pause::wait_paused(&base, 1, &mut run) {
+        let o = ended(run);
         panic!("the run never paused holding the lock: {}", text(&o));
     }
-    (run, release)
+    PausedRun { run, base }
 }
 
-/// What lets a paused run go, when dropped.
-struct Release(PathBuf);
-
-impl Drop for Release {
-    fn drop(&mut self) {
-        use std::io::Write as _;
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.0) {
-            let _ = writeln!(f, "released");
-        }
-    }
+/// A paused run: dropped (a test that panics), its run is killed, never let go on into a
+/// dying root.
+struct PausedRun {
+    run: Owned,
+    base: PathBuf,
 }
 
 /// `cmd` run to its end, or killed when it hasn't ended within the limit.
@@ -482,14 +469,16 @@ fn assert_the_daemon_is_kept_out(tb: &TempBrain) {
 }
 
 /// The paused run, let go: it ends well.
-fn finish(run: Child, writer: Release) -> Output {
-    drop(writer);
+fn finish(paused: PausedRun) -> Output {
+    let PausedRun { run, base } = paused;
+    pause::let_go(&base);
     let mut run = run;
     if wait_for(LIMIT, || run.try_wait().unwrap()).is_none() {
         let _ = run.kill();
-        panic!("the run didn't end after it was let go");
+        let o = ended(run);
+        panic!("the run didn't end after it was let go: {}", text(&o));
     }
-    let o = run.wait_with_output().unwrap();
+    let o = ended(run);
     assert!(o.status.success(), "{}", text(&o));
     o
 }
@@ -502,7 +491,7 @@ fn adopt_holds_the_lock_for_the_whole_run() {
     let spike = tb.root().join("spike.db");
     SpikeFixture::write(&spike, Scenario::Typical, &home).unwrap();
     let into = tb.db("default");
-    let (run, writer) = paused(
+    let run = paused(
         &tb,
         &[
             "adopt-spike",
@@ -515,7 +504,7 @@ fn adopt_holds_the_lock_for_the_whole_run() {
         ],
     );
     assert_the_daemon_is_kept_out(&tb);
-    finish(run, writer);
+    finish(run);
     assert_eq!(sessions(&into), 9);
 }
 
@@ -524,7 +513,7 @@ fn export_holds_the_lock_too() {
     let tb = TempBrain::new(None);
     tb.adopt_typical("default");
     let into = tb.root().join("spike-out.db");
-    let (run, writer) = paused(
+    let run = paused(
         &tb,
         &[
             "export-spike",
@@ -537,6 +526,79 @@ fn export_holds_the_lock_too() {
         ],
     );
     assert_the_daemon_is_kept_out(&tb);
-    finish(run, writer);
+    finish(run);
     assert!(into.is_file());
+}
+
+/// A run killed while paused leaves its marks; the next run gets a base of its own, and its
+/// release reaches it.
+#[test]
+fn a_run_killed_while_paused_shifts_no_later_one() {
+    let tb = TempBrain::new(None);
+    let home = tb.root().join("spike-home");
+    fs::create_dir_all(&home).unwrap();
+    let spike = tb.root().join("spike.db");
+    SpikeFixture::write(&spike, Scenario::Typical, &home).unwrap();
+    let into = tb.db("default");
+    let args = |into: &Path| {
+        vec![
+            "adopt-spike".to_string(),
+            "--from".into(),
+            s(&spike).into(),
+            "--into".into(),
+            s(into).into(),
+            "--tz".into(),
+            TZ.into(),
+        ]
+    };
+    let first = args(&into);
+    let first: Vec<&str> = first.iter().map(String::as_str).collect();
+    let killed = paused(&tb, &first);
+    drop(killed);
+    let _ = fs::remove_file(&into);
+    let again = args(&into);
+    let again: Vec<&str> = again.iter().map(String::as_str).collect();
+    let run = paused(&tb, &again);
+    finish(run);
+    assert_eq!(sessions(&into), 9);
+}
+
+/// A paused run whose test is gone (its parent ended) stops with an error, and never goes on
+/// past its pause.
+#[test]
+fn a_pause_whose_test_is_gone_stops_the_run() {
+    let tb = TempBrain::new(None);
+    let home = tb.root().join("spike-home");
+    fs::create_dir_all(&home).unwrap();
+    let spike = tb.root().join("spike.db");
+    SpikeFixture::write(&spike, Scenario::Typical, &home).unwrap();
+    let into = tb.db("default");
+    let base = pause::fresh(tb.root());
+    let said = tb.root().join("orphan.err");
+    // A shell starts the run and ends: the run's parent is gone while it waits.
+    let script = r#"MOA_TEST_OFFLINE_PAUSE="$1" "$2" adopt-spike --from "$3" --into "$4" --tz "$5" 2>"$6" >/dev/null </dev/null & echo $!"#;
+    let o = std::process::Command::new("sh")
+        .args(["-c", script, "sh"])
+        .arg(&base)
+        .arg(MOA)
+        .arg(&spike)
+        .arg(&into)
+        .arg(TZ)
+        .arg(&said)
+        .env_clear()
+        .envs(tb.env())
+        .output()
+        .unwrap();
+    let pid: u32 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap();
+    let gone = wait_for(switch_rig::LOADED, || {
+        (!moa_platform::pid_alive(pid)).then_some(())
+    });
+    assert!(gone.is_some(), "the orphaned run {pid} still waits");
+    assert_eq!(pause::lines(&pause::paused_file(&base)), 1);
+    assert!(
+        fs::read_to_string(&said)
+            .unwrap()
+            .contains("the test pause has no test any more"),
+    );
+    assert!(!into.exists(), "the run went on past its pause");
 }

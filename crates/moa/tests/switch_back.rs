@@ -34,13 +34,6 @@ fn stamp_dir(r: &Rig) -> PathBuf {
     r.tb.paths().data_dir().join("switch").join(stamp(r))
 }
 
-/// `<db>` with `end` after its name.
-fn with_end(db: &Path, end: &str) -> PathBuf {
-    let mut s = db.as_os_str().to_owned();
-    s.push(end);
-    PathBuf::from(s)
-}
-
 /// The agents of brain `b`'s server: untagged panes, and the one in the spot (`agent`).
 fn agents(r: &Rig, b: &str) -> Vec<Pane> {
     r.panes(b)
@@ -127,9 +120,9 @@ fn frozen_files(r: &Rig) -> Vec<PathBuf> {
 /// A switch paused at its first import (the default brain's), with the flag set and the
 /// spike's consoles stopped.
 fn paused_switch(r: &Rig) -> (Owned, PathBuf) {
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.command(&[]);
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
@@ -142,7 +135,7 @@ fn paused_switch(r: &Rig) -> (Owned, PathBuf) {
     // At step 5, past the consoles' stop: the import waits for the test.
     let importing = wait_for(LIMIT, || (r.progress()["step"] == 5).then_some(()));
     assert!(importing.is_some(), "{}", r.progress());
-    (switch, fifo)
+    (switch, pause)
 }
 
 /// What a Ctrl-C does to a switch: it ends where it is, and no undo runs.
@@ -285,9 +278,9 @@ fn switch_back_stops_on_a_leftover_file() {
     let r = rig();
     r.spike_servers();
     switched(&r);
-    let fifo = r.root().join("pause");
+    let pause = pause::fresh(r.root());
     let mut cmd = r.back_command();
-    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &pause);
     let mut back = Owned::spawn(&mut cmd);
     // Both spike DBs frozen: the next thing is the default brain's export, which waits.
     let frozen = wait_for(LOADED, || {
@@ -300,7 +293,7 @@ fn switch_back_stops_on_a_leftover_file() {
     assert_eq!(frozen, Some(true), "the spike's DBs were never frozen");
     let stray = with_end(&r.dbs()[0], "-shm");
     fs::write(&stray, b"").unwrap();
-    assert!(release(&fifo, &mut back), "the export never paused");
+    assert!(release(&pause, &mut back), "the export never paused");
     let o = ended(back);
     let stdout = out(&o);
     assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
@@ -392,7 +385,7 @@ fn switch_back_from_the_flag_before_any_import() {
     let old = "# an earlier moa.toml\n";
     fs::write(r.moa_toml(), old).unwrap();
     let spike = spike_files(&r);
-    let (switch, _fifo) = paused_switch(&r);
+    let (switch, _pause) = paused_switch(&r);
     forwarded_stop(&r, &r.dbs()[1], ids::S1_WORKING);
     let spool = r.tb.paths().spool("work");
     let held = fs::read(&spool).expect("the work brain's spool");
@@ -466,9 +459,9 @@ fn switch_back_from_the_middle_of_the_import() {
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
     let spike = spike_files(&r);
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     // The work brain's old DB is set aside: the switch is at its import.
@@ -743,9 +736,9 @@ fn a_second_run_leaves_the_old_brain_it_gave_back() {
     r.spike_servers();
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
@@ -864,9 +857,9 @@ fn start_moa(r: &Rig, b: &str) {
 fn a_moa_found_running_counts_as_ran() {
     let r = rig();
     r.spike_servers();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let imported = wait_for(LOADED, || {
@@ -946,7 +939,7 @@ fn an_older_brain_a_moa_ran_on_stays() {
     .unwrap();
     drop(c);
     // Cut short in the default brain's import, before the work brain's set-aside.
-    let (switch, _fifo) = paused_switch(&r);
+    let (switch, _pause) = paused_switch(&r);
     cut_short(switch);
     assert!(r.progress()["set_aside"].as_array().unwrap().is_empty());
     start_moa(&r, "work");
@@ -973,9 +966,9 @@ fn a_give_back_cut_short_is_finished() {
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
     fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let aside = wait_for(LOADED, || {
@@ -1010,9 +1003,9 @@ fn the_old_moa_toml_comes_back_with_the_old_brains() {
     fs::write(r.moa_toml(), old).unwrap();
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
@@ -1036,9 +1029,9 @@ fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
     r.spike_servers();
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
@@ -1080,9 +1073,9 @@ fn a_cut_set_aside_rejoins() {
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
     fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let pre = || pre_switch(&r, "work");
@@ -1117,9 +1110,9 @@ fn a_failed_undo_leaves_the_switch_for_switch_back() {
     let work = r.tb.paths().brain_dir("work");
     fs::set_permissions(&work, fs::Permissions::from_mode(0o500)).unwrap();
     let config = r.tb.paths().config_dir();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let second = wait_for(LOADED, || {
@@ -1127,7 +1120,7 @@ fn a_failed_undo_leaves_the_switch_for_switch_back() {
     });
     assert!(second.is_some(), "{}", r.progress());
     fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
-    assert!(release(&fifo, &mut switch), "the work import never paused");
+    assert!(release(&pause, &mut switch), "the work import never paused");
     let o = ended(switch);
     fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1169,7 +1162,7 @@ fn a_failed_undo_leaves_the_switch_for_switch_back() {
 /// A switch cut short in its import, with progress saying step 5 copied the spike's scope
 /// file to `default.md` where there was none, and `default.md` as given.
 fn cut_with_a_scope_copy(r: &Rig, text: Option<&str>) -> PathBuf {
-    let (switch, _fifo) = paused_switch(r);
+    let (switch, _pause) = paused_switch(r);
     cut_short(switch);
     let scope = r.root().join(".config/moa/default.md");
     let spike_scope = fs::read_to_string(r.spike.join("master-chat/private-scope.md")).unwrap();
@@ -1262,9 +1255,9 @@ fn a_touched_file_is_not_proven() {
     let work_db = r.tb.paths().db("work");
     fs::write(&work_db, b"an older v1 brain").unwrap();
     fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let pre = || pre_switch(&r, "work");
@@ -1310,9 +1303,9 @@ fn one_stray_file_stops_one_brain() {
     fs::create_dir_all(default_db.parent().unwrap()).unwrap();
     fs::write(&default_db, b"an older default brain").unwrap();
     fs::write(&work_db, b"an older work brain").unwrap();
-    let (mut switch, fifo) = paused_switch(&r);
+    let (mut switch, pause) = paused_switch(&r);
     assert!(
-        release(&fifo, &mut switch),
+        release(&pause, &mut switch),
         "the default import never paused"
     );
     let pre = |b: &str| pre_switch(&r, b);
@@ -1405,7 +1398,7 @@ fn a_test_that_panics_leaves_no_switch_behind() {
     let (tx, rx) = std::sync::mpsc::channel();
     let failed = std::thread::scope(|s| {
         s.spawn(|| {
-            let (switch, _fifo) = paused_switch(&r);
+            let (switch, _pause) = paused_switch(&r);
             tx.send(switch.id()).unwrap();
             panic!("a test failing while its switch waits");
         })
@@ -1413,7 +1406,14 @@ fn a_test_that_panics_leaves_no_switch_behind() {
     });
     assert!(failed.is_err());
     let pid = rx.recv().unwrap();
-    assert!(!moa_platform::pid_alive(pid), "the switch {pid} still runs");
+    // Alive only if the pid is still this test's switch (a pid can be given out again).
+    let o = Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let command = out(&o);
+    let ours = command.contains("moa") && command.contains(&*r.root().to_string_lossy());
+    assert!(!ours, "the switch {pid} still runs: {command}");
 }
 
 /// The test pause can't be missed or taken by the wrong pause: both of a switch's pauses let
@@ -1424,7 +1424,7 @@ fn a_test_that_panics_leaves_no_switch_behind() {
 fn a_release_is_never_missed() {
     let r = rig();
     r.spike_servers();
-    let base = r.root().join("pause");
+    let base = pause::fresh(r.root());
     fs::write(with_end(&base, ".released"), "released\nreleased\n").unwrap();
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &base);

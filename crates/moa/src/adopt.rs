@@ -221,12 +221,15 @@ pub fn refuse_running(paths: &Paths, brain: &BrainName) -> Result<(), String> {
 /// tests; never the package): with `MOA_TEST_OFFLINE_PAUSE=<base>`, a run stops here, once
 /// the brain's lock is held, until the test lets it go, so the test can act meanwhile.
 ///
-/// The handshake is two files that only grow: pause N adds a line to `<base>.paused`, then
-/// waits until `<base>.released` has N lines; a test adds one there to let a pause go, once
-/// it sees that pause's line. No end blocks in the kernel waiting for the other (as a FIFO's
-/// open and read do, where a writer that opened and closed around a slow reader could leave
-/// the reader waiting for good): a line once written is seen by every later look, so a
-/// release is never missed and never taken by the wrong pause.
+/// The protocol (its test side is `tests/switch_rig/pause.rs`): two files that only grow.
+/// This pause appends its own line, `<pid>`, to `<base>.paused` in one write, then reads the
+/// file back: its number N is the place of its latest line, so no two pauses share one. It
+/// goes once `<base>.released` has N lines. Nothing waits in the kernel on the other side,
+/// so a release is never missed or taken by the wrong pause.
+///
+/// It never carries on past the pause without its release: with its test gone (its parent is
+/// init, or changed since the pause began) or after ten minutes, it stops the run with an error, since going on
+/// would act on a dead test's root.
 pub(crate) fn pause_for_tests() {
     #[cfg(any(debug_assertions, feature = "test-pause"))]
     if let Some(base) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
@@ -236,17 +239,38 @@ pub(crate) fn pause_for_tests() {
             p.push(end);
             std::path::PathBuf::from(p)
         };
-        let lines = |p: &Path| std::fs::read_to_string(p).map_or(0, |t| t.lines().count());
         let (paused, released) = (at(".paused"), at(".released"));
-        let n = lines(&paused) + 1;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+        let stop = |why: &str| -> ! {
+            eprintln!("moa: the test pause {why}; stopping");
+            std::process::exit(70)
+        };
+        let me = std::process::id().to_string();
+        let parent = std::os::unix::process::parent_id();
+        let line = format!("{me}\n");
+        let wrote = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&paused)
-        {
-            let _ = writeln!(f, "paused");
+            .and_then(|mut f| f.write(line.as_bytes()));
+        if !matches!(wrote, Ok(n) if n == line.len()) {
+            stop("couldn't be marked");
         }
+        let text = std::fs::read_to_string(&paused).unwrap_or_default();
+        let mine = text.lines().enumerate().filter(|(_, l)| *l == me).last();
+        let Some(n) = mine.map(|(i, _)| i + 1) else {
+            stop("lost its own line");
+        };
+        let lines = |p: &Path| std::fs::read_to_string(p).map_or(0, |t| t.lines().count());
+        let start = std::time::Instant::now();
         while lines(&released) < n {
+            // Gone: handed to init (pid 1), or to any other reaper since the pause began.
+            let now = std::os::unix::process::parent_id();
+            if now == 1 || now != parent {
+                stop("has no test any more");
+            }
+            if start.elapsed() >= std::time::Duration::from_secs(600) {
+                stop("waited ten minutes");
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

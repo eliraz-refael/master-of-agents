@@ -9,9 +9,13 @@
 //! fake (`sleep`).
 #![allow(dead_code)]
 
+pub mod pause;
+#[allow(unused_imports)]
+pub use pause::{release, with_end};
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -572,35 +576,4 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
-}
-
-/// Lets the run's next pause go (a switch pauses in each brain's import, with the flag set),
-/// once it is there. `MOA_TEST_OFFLINE_PAUSE` names `base`: pause N adds a line to
-/// `<base>.paused` and waits for `<base>.released` to have N; this waits for the next pause's
-/// line, then adds the release's. `false` when the run ended first.
-pub fn release(base: &Path, run: &mut Child) -> bool {
-    let at = |end: &str| {
-        let mut p = base.as_os_str().to_owned();
-        p.push(end);
-        PathBuf::from(p)
-    };
-    let lines = |p: &Path| fs::read_to_string(p).map_or(0, |t| t.lines().count());
-    let next = lines(&at(".released")) + 1;
-    let there = wait_for(LOADED, || {
-        if lines(&at(".paused")) >= next {
-            Some(true)
-        } else {
-            run.try_wait().unwrap().map(|_| false)
-        }
-    });
-    if there != Some(true) {
-        return false;
-    }
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(at(".released"))
-        .unwrap();
-    writeln!(f, "released").unwrap();
-    true
 }
