@@ -251,6 +251,9 @@ pub fn switch(args: &SwitchArgs) -> Result<(), String> {
     let plan = preflight(args, &paths).map_err(|lines| refuse(&lines))?;
     let tmux = moa_platform::which("tmux", std::env::var_os("PATH").as_deref())
         .ok_or_else(|| refuse(&["there's no tmux on your PATH".to_string()]))?;
+    if let Some(line) = progress::note(&paths) {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
     confirm(args, &plan)?;
     let mut ctx = steps::SwitchCtx {
         log: log::SwitchLog::open(&paths),

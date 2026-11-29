@@ -315,8 +315,12 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
                 say_undone(ctx, *earlier, &line);
             }
         }
-        // Unsaved, it reads "running": the next switch refuses, the safe side.
+        // Unsaved past step 2, it reads "running": the next switch refuses, the safe side.
         let _ = ctx.save(State::Undone, n);
+        if n <= 2 {
+            // Nothing was changed but the backups: no switch to remember.
+            progress::clear(&ctx.paths, &ctx.stamp);
+        }
         let closing = "the switch was undone; the spike runs as before";
         ctx.log.file_only(closing);
         return Err(closing.into());
@@ -599,7 +603,11 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
             // Kept before the stop, on disk and on the pane, for a switch back that this
             // run's memory doesn't reach (a Ctrl-C, a failure at step 6 or later).
             let dir = ctx.record.backups.clone().unwrap_or_default();
-            let file = dir.join(format!("console-{}.cmd", snap.brain));
+            let file = dir.join(format!(
+                "console-{}-{}.cmd",
+                snap.brain,
+                console.pane.trim_start_matches('%')
+            ));
             write_if_changed(&file, &start).map_err(|_| failed())?;
             server
                 .run(&["set", "-p", "-t", &console.pane, START_OPTION, &start])
@@ -627,6 +635,24 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
 }
 
 fn undo_stop_console(ctx: &SwitchCtx) -> String {
+    // A console whose command was kept but whose stop failed: still running its own
+    // command, so nothing of the switch's is left on it.
+    for c in &ctx.record.consoles {
+        let stopped = ctx
+            .record
+            .stopped
+            .iter()
+            .any(|(b, pane, _)| b.as_str() == c.brain && *pane == c.pane);
+        if stopped {
+            continue;
+        }
+        if let Ok(brain) = BrainName::parse(&c.brain)
+            && let Ok(server) = Server::of(&ctx.paths, &brain, &ctx.tmux)
+        {
+            let _ = server.run(&["set", "-pu", "-t", &c.pane, START_OPTION]);
+        }
+        let _ = fs::remove_file(&c.file);
+    }
     let mut failed = Vec::new();
     for (brain, pane, start) in &ctx.record.stopped {
         let again = Server::of(&ctx.paths, brain, &ctx.tmux).and_then(|s| {
@@ -908,9 +934,6 @@ fn spike_spellings(spike: &Path, home: &Path) -> Vec<PathBuf> {
 /// brain's service and starts its daemon, then asks it to link its terminal server: the
 /// daemon drains its spool, adopts the spike's server and reconciles.
 fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
-    // From here moa runs: its daemons take their brains (a moa an agent's `moactl` tried to
-    // start meanwhile found it held and stopped).
-    ctx.let_go();
     let spellings = spike_spellings(&ctx.plan.home.spike, ctx.paths.home());
     for snap in ctx.snapshots.iter().filter(|s| s.running()) {
         let b = &snap.brain;
@@ -924,6 +947,9 @@ fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
             server.run(&args).map_err(|_| failed())?;
         }
     }
+    // From here moa runs: its daemons take their brains (a moa an agent's `moactl` tried to
+    // start meanwhile found it held and stopped).
+    ctx.let_go();
     let mut registered = Vec::new();
     for at in &ctx.plan.brains {
         let b = at.name.as_str();

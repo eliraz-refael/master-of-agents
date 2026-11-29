@@ -76,20 +76,35 @@ pub fn point(paths: &Paths, stamp: &str) -> std::io::Result<()> {
     write_if_changed(&current_file(paths), &format!("{stamp}\n")).map(drop)
 }
 
-/// The last switch's progress, if `switch/current` names one. `Err` when it names one that
-/// can't be read.
+/// The last switch's progress, if `switch/current` names one whose folder still holds it. A
+/// folder or progress file that's gone (its backups removed) is no earlier switch; `Err` when
+/// one is there but can't be read.
 pub fn current(paths: &Paths) -> Result<Option<Progress>, ()> {
     let Ok(stamp) = std::fs::read_to_string(current_file(paths)) else {
         return Ok(None);
     };
     let file = switch_dir(paths).join(stamp.trim()).join("progress");
-    let text = std::fs::read_to_string(file).map_err(drop)?;
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
     serde_json::from_str(&text).map(Some).map_err(drop)
 }
 
-/// What the preflight says when the last switch stopped part-way: neither done nor undone.
+/// Whether `p` stopped before it changed anything but its backups: in step 1 or 2 (a
+/// Ctrl-C, or an `undone` that couldn't be saved), with no flag.
+fn changed_nothing(p: &Progress, paths: &Paths) -> bool {
+    matches!(p.state, State::Running | State::Stopped)
+        && p.step <= 2
+        && paths.live_flag().symlink_metadata().is_err()
+}
+
+/// What the preflight says when the last switch stopped part-way: neither done nor undone,
+/// and past changing nothing. Never for a home that was never switched.
 pub fn refusal(paths: &Paths) -> Option<String> {
     match current(paths) {
+        Ok(Some(p)) if changed_nothing(&p, paths) => None,
         Ok(Some(p)) if matches!(p.state, State::Running | State::Stopped) => Some(format!(
             "an earlier switch stopped at step {}/9; run moa switch back first",
             p.step
@@ -99,6 +114,30 @@ pub fn refusal(paths: &Paths) -> Option<String> {
             "an earlier switch left a progress file moa can't read; run moa switch back first"
                 .into(),
         ),
+    }
+}
+
+/// What the switch says about an earlier one that stopped before it changed anything: that
+/// it isn't in the way, and where its backups are.
+pub fn note(paths: &Paths) -> Option<String> {
+    let p = current(paths).ok().flatten()?;
+    changed_nothing(&p, paths).then(|| {
+        let dir = switch_dir(paths).join(&p.stamp);
+        format!(
+            "an earlier switch stopped at step {}/9 before it changed anything; its backups \
+             are in {}/",
+            p.step,
+            moa_core::folders::tilde(&dir.to_string_lossy(), paths.home())
+        )
+    })
+}
+
+/// Forgets the switch `stamp` as the last one (it changed nothing): `switch/current` goes
+/// when it names that stamp.
+pub fn clear(paths: &Paths, stamp: &str) {
+    let file = current_file(paths);
+    if std::fs::read_to_string(&file).is_ok_and(|s| s.trim() == stamp) {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -141,7 +180,68 @@ mod tests {
         }
         std::fs::write(dir.join("progress"), "{").unwrap();
         assert!(refusal(&paths).unwrap().contains("can't read"));
+        // The stamp's folder gone (its backups removed, as a refusal says they may be): no
+        // earlier switch.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(refusal(&paths), None);
         let text = std::fs::read_to_string(current_file(&paths)).unwrap();
         assert_eq!(text, "20261129T000000Z\n");
+    }
+
+    fn running_at(paths: &Paths, step: u8) {
+        let p = Progress {
+            stamp: "20261129T000000Z".into(),
+            state: State::Running,
+            step,
+            imported: vec![],
+            set_aside: vec![],
+            toml_bak: None,
+            scope_bak: None,
+            consoles: vec![],
+        };
+        let dir = switch_dir(paths).join(&p.stamp);
+        std::fs::create_dir_all(&dir).unwrap();
+        save(&dir, &p).unwrap();
+        point(paths, &p.stamp).unwrap();
+    }
+
+    /// A switch stopped before step 3 changed nothing but its backups: with no flag, no
+    /// switch back is asked for. One stopped later, or with the flag, still is.
+    #[test]
+    fn a_switch_stopped_before_it_changed_anything_isnt_sent_to_switch_back() {
+        let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let paths = Paths::with_root(root.path());
+        running_at(&paths, 2);
+        assert_eq!(refusal(&paths), None);
+        let said = note(&paths).expect("a note");
+        assert!(
+            said.contains("stopped at step 2/9 before it changed anything"),
+            "{said}"
+        );
+        assert!(
+            said.contains("~/.local/share/moa/switch/20261129T000000Z/"),
+            "{said}"
+        );
+        running_at(&paths, 1);
+        assert_eq!(refusal(&paths), None);
+        clear(&paths, "another");
+        assert!(current_file(&paths).exists());
+        clear(&paths, "20261129T000000Z");
+        assert!(!current_file(&paths).exists());
+        assert_eq!(note(&paths), None);
+
+        running_at(&paths, 3);
+        assert!(refusal(&paths).is_some());
+        assert_eq!(note(&paths), None);
+        running_at(&paths, 4);
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        std::fs::write(paths.live_flag(), "/tmp/nowhere/moa\n").unwrap();
+        assert_eq!(
+            refusal(&paths).as_deref(),
+            Some("an earlier switch stopped at step 4/9; run moa switch back first")
+        );
+        // The flag up, even an early stop is switch back's.
+        running_at(&paths, 2);
+        assert!(refusal(&paths).is_some());
     }
 }

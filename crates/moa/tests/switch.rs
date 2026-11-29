@@ -514,7 +514,19 @@ fn a_thinking_console_stops_at_step_2() {
     assert!(!r.flag().exists());
     assert!(!r.moa_toml().exists());
     assert!(out(&o).contains("you can remove them"), "{}", out(&o));
-    assert_eq!(r.progress()["state"], "undone");
+    // Nothing was changed: the switch isn't remembered as the last one; its own progress
+    // says it was undone.
+    let switch = r.tb.paths().data_dir().join("switch");
+    assert!(!switch.join("current").exists());
+    let stamp = fs::read_dir(&switch)
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .unwrap()
+        .path();
+    let progress: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(stamp.join("progress")).unwrap()).unwrap();
+    assert_eq!(progress["state"], "undone");
     assert_eq!(r.console("default"), console, "the console was touched");
     assert!(r.v1_dbs().is_empty());
 }
@@ -579,7 +591,8 @@ fn assert_undone(r: &Rig, o: &Output, consoles: &[(&str, Pane)], old_toml: Optio
         assert_eq!(now.id, before.id);
         assert_ne!(now.pid, before.pid, "the console wasn't stopped");
         // Its command was kept before the stop; the pane's copy goes once it runs again.
-        let kept = fs::read_to_string(dir.join(format!("console-{b}.cmd"))).unwrap();
+        let name = format!("console-{b}-{}.cmd", now.id.trim_start_matches('%'));
+        let kept = fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!(kept, before.start);
         let option = r.spike_tmux(
             b,
@@ -1128,6 +1141,8 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
         let entry = listed.iter().find(|c| c["brain"] == *b).unwrap();
         assert_eq!(entry["pane"], before.id.as_str());
         let file = PathBuf::from(entry["file"].as_str().unwrap());
+        let name = format!("console-{b}-{}.cmd", before.id.trim_start_matches('%'));
+        assert_eq!(file.file_name().unwrap(), name.as_str(), "{progress}");
         assert_eq!(fs::read_to_string(&file).unwrap(), before.start);
         let mode = fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -1192,4 +1207,27 @@ fn an_unsaved_progress_before_the_flag_stops_the_switch() {
     for (b, before) in &consoles {
         assert_eq!(&r.console(b), before, "{b}: the console was touched");
     }
+}
+
+/// A step-2 refusal says its backups may be removed. Once they are, a later switch still
+/// starts: a home that was never switched is never sent to `moa switch back`.
+#[test]
+fn a_refused_switch_with_its_backups_removed_doesnt_block_the_next() {
+    let r = rig_with_asks();
+    settle_asks(&r.dbs()[1]);
+    r.spike_servers();
+    let o = r.switch(&[]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains("you can remove them"), "{}", out(&o));
+    let switch = r.tb.paths().data_dir().join("switch");
+    for e in fs::read_dir(&switch).unwrap().flatten() {
+        if e.path().is_dir() {
+            fs::remove_dir_all(e.path()).unwrap();
+        }
+    }
+
+    settle_asks(&r.dbs()[0]);
+    let o = r.switch(&[]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(step_lines(&out(&o)).len(), 9, "{}", out(&o));
 }
