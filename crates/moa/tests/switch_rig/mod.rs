@@ -75,7 +75,16 @@ pub fn copy_spike(from: &Path, to: &Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_spike(&src, &dst);
         } else {
-            fs::copy(&src, &dst).unwrap();
+            // The flake's Linux build sandbox has no /bin/bash: the copy's scripts name the
+            // bash on PATH instead, as spike_forwarders.rs's copy does.
+            let mut bytes = fs::read(&src).unwrap();
+            if bytes.starts_with(b"#!/bin/bash\n") && !Path::new("/bin/bash").exists() {
+                let bash = moa_platform::which("bash", std::env::var_os("PATH").as_deref())
+                    .expect("bash on PATH (or run inside `nix develop`)");
+                let line = format!("#!{}\n", bash.display());
+                bytes.splice(..b"#!/bin/bash\n".len(), line.into_bytes());
+            }
+            fs::write(&dst, bytes).unwrap();
             let mode = fs::metadata(&src).unwrap().permissions().mode() | 0o600;
             fs::set_permissions(&dst, fs::Permissions::from_mode(mode)).unwrap();
         }
