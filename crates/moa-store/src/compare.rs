@@ -8,7 +8,7 @@
 //! path or a name.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
 use jiff::tz::TimeZone;
@@ -101,28 +101,84 @@ impl CompareReport {
     }
 }
 
-type Row = BTreeMap<String, Value>;
-
-fn open_ro(path: &Path) -> Connection {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .expect("the comparison could not open a database")
+/// Why a comparison couldn't run. It names the side and the table, never a path or the
+/// database's own error text (which can hold one).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompareError {
+    /// The spike's brain is missing, isn't a database, or can't be opened.
+    OpenSpike,
+    /// The export is missing, isn't a database, or can't be opened.
+    OpenExport,
+    /// A table of the spike's brain couldn't be read.
+    ReadSpike { table: &'static str },
+    /// A table of the export couldn't be read.
+    ReadExport { table: &'static str },
 }
 
-fn has_table(c: &Connection, table: &str) -> bool {
+impl fmt::Display for CompareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenSpike => f.write_str("couldn't open the spike's brain"),
+            Self::OpenExport => f.write_str("couldn't open the export"),
+            Self::ReadSpike { table } => write!(f, "couldn't read the spike's brain ({table})"),
+            Self::ReadExport { table } => write!(f, "couldn't read the export ({table})"),
+        }
+    }
+}
+
+impl std::error::Error for CompareError {}
+
+type Row = BTreeMap<String, Value>;
+
+/// Which database a read is from, for [`CompareError`].
+#[derive(Clone, Copy)]
+enum Side {
+    Spike,
+    Export,
+}
+
+impl Side {
+    fn read_error(self, table: &'static str) -> CompareError {
+        match self {
+            Self::Spike => CompareError::ReadSpike { table },
+            Self::Export => CompareError::ReadExport { table },
+        }
+    }
+}
+
+/// Opens a database read-only and reads its schema once, so a file that is missing, is a
+/// folder or isn't a database fails here, as an open error.
+fn open_ro(path: &Path, side: Side) -> Result<(Connection, Side), CompareError> {
+    let err = match side {
+        Side::Spike => CompareError::OpenSpike,
+        Side::Export => CompareError::OpenExport,
+    };
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| err)?;
+    c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|_| err)?;
+    Ok((c, side))
+}
+
+type Db = (Connection, Side);
+
+fn has_table((c, side): &Db, table: &'static str) -> Result<bool, CompareError> {
     c.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
         [table],
         |r| r.get::<_, i64>(0),
     )
-    .expect("the comparison could not read a database")
-        > 0
+    .map(|n| n > 0)
+    .map_err(|_| side.read_error(table))
 }
 
 /// Every row of a table (empty when an older spike DB lacks it), with `rowid` as `__rowid`.
-fn dump(c: &Connection, table: &str) -> Vec<Row> {
-    if !has_table(c, table) {
-        return Vec::new();
+fn dump(db: &Db, table: &'static str) -> Result<Vec<Row>, CompareError> {
+    if !has_table(db, table)? {
+        return Ok(Vec::new());
     }
+    let (c, side) = db;
     let read = || -> rusqlite::Result<Vec<Row>> {
         let mut stmt = c.prepare(&format!(
             "SELECT rowid AS __rowid, * FROM {table} ORDER BY rowid"
@@ -146,7 +202,7 @@ fn dump(c: &Connection, table: &str) -> Vec<Row> {
         })?
         .collect()
     };
-    read().expect("the comparison could not read a table")
+    read().map_err(|_| side.read_error(table))
 }
 
 fn text_of(v: Option<&Value>) -> Option<&str> {
@@ -344,7 +400,7 @@ fn expected(table: &Table, src: &Row, events: &[Row]) -> Row {
     row
 }
 
-fn json(c: &Connection, key: &str) -> Option<serde_json::Value> {
+fn json((c, _): &Db, key: &str) -> Option<serde_json::Value> {
     c.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
         r.get::<_, String>(0)
     })
@@ -365,22 +421,22 @@ fn json(c: &Connection, key: &str) -> Option<serde_json::Value> {
 /// absolute path equal to the store path of the source account; without it, an absolute path
 /// is accepted as it stands.
 ///
-/// Both files are opened read-only. A database it can't read is a bug in the caller (the
-/// import and the export have just read and written them), and panics with a fixed message.
+/// Both files are opened read-only. A file it can't open or read is a [`CompareError`].
 pub fn compare_spike(
     spike: &Path,
     out: &Path,
     notes: &[RecordNote],
     mode: &TimeMode,
     accounts: Option<&AccountMap>,
-) -> CompareReport {
-    let (a, b) = (open_ro(spike), open_ro(out));
+) -> Result<CompareReport, CompareError> {
+    let a = open_ro(spike, Side::Spike)?;
+    let b = open_ro(out, Side::Export)?;
     let warned: BTreeSet<(&str, &str)> = notes
         .iter()
         .filter(|n| n.level == Level::Warn)
         .map(|n| (n.table, n.key.as_str()))
         .collect();
-    let events = dump(&a, "events");
+    let events = dump(&a, "events")?;
     let mut excluded = 0;
     let mut differences = Vec::new();
     let mut differ = |table: &'static str, key: String, what: DiffWhat| {
@@ -388,8 +444,8 @@ pub fn compare_spike(
     };
 
     for table in &TABLES {
-        let src_rows = dump(&a, table.name);
-        let out_rows = dump(&b, table.name);
+        let src_rows = dump(&a, table.name)?;
+        let out_rows = dump(&b, table.name)?;
         if let (Some(s), Some(o)) = (src_rows.first(), out_rows.first()) {
             let names = |r: &Row| -> Vec<String> {
                 r.keys().filter(|k| *k != "__rowid").cloned().collect()
@@ -443,20 +499,20 @@ pub fn compare_spike(
 
     // groups: a superset of the normalised source (a session's grp adds its own group).
     let mut want: BTreeMap<String, String> = BTreeMap::new();
-    for r in dump(&a, "groups") {
+    for r in dump(&a, "groups")? {
         if let Some(p) = text_of(r.get("path")) {
             want.entry(group_path(p).0)
                 .or_insert_with(|| key("groups", &r));
         }
     }
-    for r in dump(&a, "sessions") {
+    for r in dump(&a, "sessions")? {
         if let Some(p) = text_of(r.get("grp")) {
             want.entry(group_path(p).0)
                 .or_insert_with(|| key("sessions", &r));
         }
     }
     want.remove("");
-    let got: BTreeSet<String> = dump(&b, "groups")
+    let got: BTreeSet<String> = dump(&b, "groups")?
         .iter()
         .filter_map(|r| text_of(r.get("path")).map(str::to_string))
         .collect();
@@ -467,18 +523,21 @@ pub fn compare_spike(
     }
 
     // meta: the cursor is the newest exported event; the other keys are the same JSON.
-    let max_event: Option<i64> = b
-        .query_row("SELECT max(id) FROM events", [], |r| r.get(0))
-        .expect("the comparison could not read a table");
-    let cursor: Option<String> = b
-        .query_row("SELECT value FROM meta WHERE key = 'cursor'", [], |r| {
+    let max_event: Option<i64> = if has_table(&b, "events")? {
+        b.0.query_row("SELECT max(id) FROM events", [], |r| r.get(0))
+            .map_err(|_| Side::Export.read_error("events"))?
+    } else {
+        None
+    };
+    let cursor: Option<String> =
+        b.0.query_row("SELECT value FROM meta WHERE key = 'cursor'", [], |r| {
             r.get(0)
         })
         .ok();
     if cursor != max_event.map(|m| m.to_string()) {
         differ("meta", "cursor".into(), DiffWhat::Column("value".into()));
     }
-    let src_meta = dump(&a, "meta");
+    let src_meta = dump(&a, "meta")?;
     let meta_warned = |k: &str| {
         src_meta.iter().any(|r| {
             text_of(r.get("key")) == Some(k) && warned.contains(&("meta", key("meta", r).as_str()))
@@ -498,6 +557,8 @@ pub fn compare_spike(
             && matches!(mode, TimeMode::Instant(_))
             && want != got
             && let (Some(w), Some(g)) = (want.as_mut(), got.as_mut())
+            && w.is_object()
+            && g.is_object()
         {
             // A real brain may name the account by name; the export gives its store path.
             let exported = g["account"].as_str().unwrap_or_default().to_string();
@@ -517,15 +578,15 @@ pub fn compare_spike(
         }
     }
     let allowed = ["cursor", "console_thread", "setup_skipped"];
-    for r in dump(&b, "meta") {
+    for r in dump(&b, "meta")? {
         if let Some(k) = text_of(r.get("key"))
             && !allowed.contains(&k)
         {
             differ("meta", key("meta", &r), DiffWhat::Extra);
         }
     }
-    CompareReport {
+    Ok(CompareReport {
         excluded,
         differences,
-    }
+    })
 }

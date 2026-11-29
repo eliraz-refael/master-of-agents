@@ -17,7 +17,8 @@ pub fn assert_round_trip_with(
     mode: &TimeMode,
     accounts: Option<&AccountMap>,
 ) -> usize {
-    let report = compare_spike(spike, out, import_notes, mode, accounts);
+    let report = compare_spike(spike, out, import_notes, mode, accounts)
+        .unwrap_or_else(|e| panic!("the comparison couldn't run: {e}"));
     assert!(report.differences.is_empty(), "{}", report.render_text());
     report.excluded
 }

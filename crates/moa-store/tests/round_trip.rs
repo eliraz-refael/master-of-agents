@@ -14,7 +14,9 @@ use moa_core::change::Change;
 use moa_core::model::{OpenedBy, TermId, Terminal};
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
-use moa_store::compare::{CompareReport, DiffWhat, Difference, TimeMode, compare_spike};
+use moa_store::compare::{
+    CompareError, CompareReport, DiffWhat, Difference, TimeMode, compare_spike,
+};
 use moa_store::export::{ExportEnv, ExportError, ExportReport, export_spike};
 use moa_store::import::report::ASK_SWITCHED_REPLY;
 use moa_store::import::{IdSource, ImportEnv, Level, RecordNote, import_spike};
@@ -794,7 +796,7 @@ fn mismatch_message(rig: &Rig, mode: &TimeMode) -> String {
 }
 
 fn compare(rig: &Rig, notes: &[RecordNote]) -> CompareReport {
-    compare_spike(&rig.spike, &rig.out, notes, &TimeMode::Text, None)
+    compare_spike(&rig.spike, &rig.out, notes, &TimeMode::Text, None).unwrap()
 }
 
 fn diff(table: &'static str, key: &str, what: DiffWhat) -> Difference {
@@ -913,6 +915,66 @@ fn compare_skips_what_the_import_warned_about() {
     assert!(text.contains("tasks #1: column title differs"), "{text}");
 }
 
+#[test]
+fn compare_refuses_a_brain_it_cannot_read() {
+    let rig = typical();
+    rig.export().unwrap();
+    let run = |spike: &Path, out: &Path| {
+        compare_spike(spike, out, &rig.notes, &TimeMode::Text, None).map(|_| ())
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("PLANTED-DIR-")
+        .tempdir()
+        .unwrap();
+    let missing = dir.path().join("PLANTED-MISSING.db");
+    let garbage = dir.path().join("PLANTED-GARBAGE.db");
+    fs::write(&garbage, "not a database, not even close").unwrap();
+    for bad in [dir.path(), &missing, &garbage] {
+        assert_eq!(run(bad, &rig.out), Err(CompareError::OpenSpike), "{bad:?}");
+        assert_eq!(
+            run(&rig.spike, bad),
+            Err(CompareError::OpenExport),
+            "{bad:?}"
+        );
+    }
+    for e in [CompareError::OpenSpike, CompareError::OpenExport] {
+        let text = e.to_string();
+        assert!(!text.contains("PLANTED") && !text.contains('/'), "{text}");
+    }
+    // Nothing was created where a file was missing.
+    assert!(!missing.exists());
+}
+
+/// A console thread that isn't a JSON object differs; it doesn't stop the comparison.
+#[test]
+fn a_console_thread_that_is_not_an_object_differs() {
+    let rig = typical();
+    rig.export().unwrap();
+    let c = Connection::open(&rig.spike).unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('console_thread', '[1, 2]')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let report = compare_spike(
+        &rig.spike,
+        &rig.out,
+        &rig.notes,
+        &TimeMode::Instant(tz()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        report.differences,
+        [diff(
+            "meta",
+            "console_thread",
+            DiffWhat::Column("value".into())
+        )]
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
     /// Every text value in the export changed: the comparison finds differences and names
@@ -920,6 +982,8 @@ proptest! {
     #[test]
     fn compare_reports_are_contents_free(b in brain_valid()) {
         let b: SpikeBrain = b;
+        // The leak check below means nothing for a brain with no generated strings.
+        prop_assume!(!b.tokens().is_empty());
         let rig = rig_with(|spike, home| b.write(spike, home));
         rig.export().unwrap();
         let out = Connection::open(&rig.out).unwrap();
