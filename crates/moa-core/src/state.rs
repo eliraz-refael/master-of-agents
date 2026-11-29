@@ -986,8 +986,11 @@ impl State {
         match c {
             Change::Project(r) => {
                 Self::bump(&mut self.next_ids.project, r.id.0);
-                // A folder the core writes is already canonical (`projects::add`'s), so a new
-                // or changed one is kept as written; an unchanged one keeps its own.
+                // The core writes a project in two places: `ops::projects::add`, which stores
+                // the canonical folder's display form, and `hooks::applied_changes`, which
+                // bumps `last_activity_on` and leaves the path as it was. So a new or changed
+                // path is kept as written, and an unchanged one (a spike spelling) keeps its
+                // canonical folder.
                 let before = self.projects.insert(r.id, r.clone());
                 if before.is_none_or(|b| b.path != r.path) {
                     match &r.path {

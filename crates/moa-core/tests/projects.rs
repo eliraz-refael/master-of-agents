@@ -10,6 +10,7 @@ use moa_core::Now;
 use moa_core::change::Change;
 use moa_core::config::{BrainConfig, BrainName, Config};
 use moa_core::effect::{Effect, Input, Publish, handle_checked, reply_of};
+use moa_core::hook::HookKind;
 use moa_core::model::{ProjectId, ProjectStatus, SessionId};
 use moa_core::op::{ConnId, Done, Op, ReqId};
 use moa_core::publish::CoreEvent;
@@ -17,7 +18,7 @@ use moa_core::state::{CallerInfo, Deps, Snapshot, State};
 use moa_testkit::brain::{TypicalBrain, run};
 use moa_testkit::ids::*;
 
-use common::{PLUGIN, changes, link_up, send};
+use common::{PLUGIN, changes, envelope, link_up, send};
 
 fn typical() -> (TypicalBrain, State) {
     let b = TypicalBrain::new();
@@ -550,6 +551,8 @@ fn third_spelling() -> (TypicalBrain, State, Vec<Effect>, PathBuf, ProjectId) {
         .find(|p| p.name == "Lantern")
         .unwrap();
     lantern.path = Some(linked.display().to_string());
+    // Last active before today, so today's first hook in it saves the project's row again.
+    lantern.last_activity_on = Some(date(2026, 11, 1));
     let id = lantern.id;
     let (st, fx) = counted_state(&b, snapshot);
     (b, st, fx, linked, id)
@@ -589,6 +592,48 @@ fn the_third_spelling_links_its_session() {
             .as_deref(),
         linked.to_str()
     );
+}
+
+/// The day's first hook in a project saves its row with a new `last_activity_on` and the
+/// same path: the canonical folder is kept, not replaced by the row's spike spelling.
+#[test]
+fn a_projects_folder_survives_its_daily_hook() {
+    let (b, mut st, _, linked, lantern_id) = third_spelling();
+    let real = std::fs::canonicalize(b.home.join("private/real/lantern")).unwrap();
+    let hook = envelope(
+        "",
+        S1_WORKING,
+        b.now().wall,
+        1,
+        HookKind::TurnStarted {
+            prompt: "one".into(),
+        },
+    );
+    let hook = moa_core::hook::HookEnvelope { slot: None, ..hook };
+    let fx = handle_checked(
+        &mut st,
+        Input::Hook {
+            reply: None,
+            envelope: hook,
+        },
+        b.now(),
+    );
+    let bumped: Vec<_> = changes(&fx)
+        .into_iter()
+        .filter_map(|c| match c {
+            Change::Project(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bumped.len(), 1, "{fx:?}");
+    assert_eq!(bumped[0].id, lantern_id);
+    assert_eq!(bumped[0].path.as_deref(), linked.to_str());
+    assert_eq!(bumped[0].last_activity_on, Some(b.now().local_day));
+
+    assert_eq!(st.project_dir(lantern_id), Some(real.as_path()));
+    link_up(&b, &mut st);
+    let fx = send(&b, &mut st, 1, open_op(&real.join("src")));
+    assert_eq!(opened_project(&fx), Some(lantern_id));
 }
 
 #[test]
