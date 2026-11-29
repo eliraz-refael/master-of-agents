@@ -62,10 +62,8 @@ pub fn take_inherited() -> io::Result<Option<Inherited>> {
 /// close-on-exec only after the pipe exists). A daemon that kept such a pipe would hold it
 /// for its whole life, and whoever reads the other end would never see it end.
 ///
-/// # Safety
-///
-/// A safe function with one rule, as [`take_inherited`]'s: call it first thing in `main`,
-/// after `take_inherited` and before any thread starts or anything else opens a
+/// It is safe to call, with one rule, as [`take_inherited`] has: call it first thing in
+/// `main`, after `take_inherited` and before any thread starts or anything else opens a
 /// descriptor. It closes descriptors by number, so nothing but what `keep` names may own
 /// one yet.
 pub fn close_inherited_except(keep: &[RawFd]) -> io::Result<()> {
@@ -162,6 +160,7 @@ mod tests {
     const CHILD: &str = "inherit::tests::handoff_child";
     const CHILD_ARGS: [&str; 4] = ["--exact", CHILD, "--nocapture", "--test-threads=1"];
     const CLOSE_CHILD: &str = "inherit::tests::close_child";
+    const LISTED_CHILD: &str = "inherit::tests::listed_close_child";
 
     #[test]
     fn nothing_is_inherited_without_the_variables() {
@@ -247,19 +246,24 @@ mod tests {
         assert!(text.contains("close ok"), "{text}");
     }
 
+    /// The same, by the `/dev/fd` listing alone: on Linux, the way taken when `close_range`
+    /// fails.
+    #[test]
+    fn the_listing_keeps_only_the_kept_descriptors() {
+        let tmp = temp_dir();
+        let text = run_child(LISTED_CHILD, tmp.path());
+        assert!(text.contains("close ok"), "{text}");
+    }
+
     /// Whether descriptor `fd` is open in this process.
     fn is_open(fd: RawFd) -> bool {
         Path::new(&format!("/dev/fd/{fd}")).exists()
     }
 
-    /// The close's child: it opens four files, the second and fourth left open across an
-    /// exec as an inherited one would be, keeps the second, and closes the rest. Without
-    /// `CHILD_DIR` (any ordinary run) it does nothing.
-    #[test]
-    fn close_child() {
-        let Some(dir) = std::env::var_os(CHILD_DIR).map(PathBuf::from) else {
-            return;
-        };
+    /// A close's child: it opens four files in `dir`, the second and fourth left open
+    /// across an exec as an inherited one would be, keeps the second, and closes the rest
+    /// with `close`.
+    fn close_check(dir: &Path, close: fn(&[RawFd]) -> io::Result<()>) {
         let files: Vec<File> = (0..4)
             .map(|i| File::create(dir.join(format!("f{i}"))).unwrap())
             .collect();
@@ -271,12 +275,29 @@ mod tests {
             .map(std::os::fd::IntoRawFd::into_raw_fd)
             .collect();
         assert!(fds.iter().all(|&fd| is_open(fd)), "{fds:?}");
-        close_inherited_except(&[fds[1]]).unwrap();
+        close(&[fds[1]]).unwrap();
         for (i, &fd) in fds.iter().enumerate() {
             assert_eq!(is_open(fd), i == 1, "descriptor {i} ({fd})");
         }
         // The standard streams stay: this line still reaches the parent.
         println!("close ok");
+    }
+
+    /// [`close_check`] of `close_inherited_except`. Without `CHILD_DIR` (any ordinary run)
+    /// it does nothing.
+    #[test]
+    fn close_child() {
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            close_check(Path::new(&dir), close_inherited_except);
+        }
+    }
+
+    /// [`close_check`] of the listing alone. Without `CHILD_DIR` it does nothing.
+    #[test]
+    fn listed_close_child() {
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            close_check(Path::new(&dir), sys::close_listed_except);
+        }
     }
 
     /// Whether a process this one starts now inherits descriptor `fd`.

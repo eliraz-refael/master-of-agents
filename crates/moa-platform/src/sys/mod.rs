@@ -205,9 +205,15 @@ pub(crate) fn adopt_inherited(raw: RawFd) -> io::Result<OwnedFd> {
 /// process has one thread and nothing but `keep` owns a descriptor.
 pub(crate) fn close_all_except(keep: &[RawFd]) -> io::Result<()> {
     #[cfg(target_os = "linux")]
-    if linux::close_ranges_except(keep)? {
+    if linux::close_ranges_except(keep) {
         return Ok(());
     }
+    close_listed_except(keep)
+}
+
+/// [`close_all_except`] by listing `/dev/fd`: macOS's way, and Linux's when `close_range`
+/// fails. The same rule applies.
+pub(crate) fn close_listed_except(keep: &[RawFd]) -> io::Result<()> {
     // Every number first, then the closes: the listing's own descriptor is closed (and on
     // the list, where its close fails harmlessly) before any other is.
     let mut open = Vec::new();

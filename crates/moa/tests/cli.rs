@@ -294,6 +294,8 @@ fn an_autostarted_daemon_holds_no_pipe_of_its_caller() {
         .output()
         .unwrap();
     assert!(caller.status.success(), "{caller:?}");
+    // Taken now, from the daemon the caller started: a later `status` could start another.
+    let pid = u32::try_from(daemon_pid(&tb, Path::new(MOA))).unwrap();
     // The command, and with it this process's copy of the write end, is gone.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -305,7 +307,6 @@ fn an_autostarted_daemon_holds_no_pipe_of_its_caller() {
         matches!(ended, Some(Ok(()))),
         "the pipe never ended: {ended:?}"
     );
-    // Still running: the end came from the caller's exit, not the daemon's.
-    let pid = daemon_pid(&tb, Path::new(MOA));
-    assert!(moa_platform::pid_alive(u32::try_from(pid).unwrap()));
+    // That same daemon still runs: the end came from the caller's exit, not the daemon's.
+    assert!(moa_platform::pid_alive(pid), "the daemon {pid} is gone");
 }

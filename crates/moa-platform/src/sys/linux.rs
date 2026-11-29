@@ -32,8 +32,9 @@ pub(super) fn peer_uid_of(fd: RawFd) -> io::Result<u32> {
 }
 
 /// Closes every descriptor above stderr but `keep`, with `close_range` over the gaps
-/// between them. `Ok(false)` when the kernel hasn't `close_range` (before 5.9).
-pub(super) fn close_ranges_except(keep: &[RawFd]) -> io::Result<bool> {
+/// between them. `false` when a `close_range` failed: the kernel hasn't it (before 5.9), or
+/// a filter denies it. Some ranges may be closed by then; the caller's listing redoes it all.
+pub(super) fn close_ranges_except(keep: &[RawFd]) -> bool {
     let mut kept: Vec<libc::c_uint> = keep
         .iter()
         .filter(|&&fd| fd > libc::STDERR_FILENO)
@@ -56,14 +57,10 @@ pub(super) fn close_ranges_except(keep: &[RawFd]) -> io::Result<bool> {
         // which `keep` names; the caller's rule is that nothing else owns a descriptor yet.
         let r = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0 as libc::c_uint) };
         if r < 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::ENOSYS) {
-                return Ok(false);
-            }
-            return Err(e);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 /// A disarmed timerfd on the wall clock, non-blocking and close-on-exec.
