@@ -1,6 +1,6 @@
 //! `moa adopt-spike` and `moa export-spike`, run as the real binary against a made-up brain.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::time::Duration;
@@ -410,45 +410,49 @@ fn export_reads_the_zone_the_import_recorded() {
     assert_ne!(event_times(&other), event_times(&r.spike));
 }
 
-/// A `moa` run against `tb`'s root, stopped part-way: `MOA_TEST_OFFLINE_PAUSE` names a FIFO
-/// that the offline tools read to its end once they hold the brain's lock. Returns the run
-/// once it is reading it, with the FIFO's writing end: dropping that lets the run go on.
-fn paused(tb: &TempBrain, args: &[&str]) -> (Child, File) {
-    let fifo = tb.root().join("pause");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success());
+/// A `moa` run against `tb`'s root, stopped part-way: with `MOA_TEST_OFFLINE_PAUSE=<base>`
+/// the offline tools add a line to `<base>.paused` once they hold the brain's lock, then wait
+/// for one in `<base>.released`. Returns the run once it is paused there, with what lets it
+/// go: dropping it adds that line.
+fn paused(tb: &TempBrain, args: &[&str]) -> (Child, Release) {
+    let base = tb.root().join("pause");
     let mut run = std::process::Command::new(MOA)
         .args(args)
         .env_clear()
         .envs(tb.env())
-        .env("MOA_TEST_OFFLINE_PAUSE", &fifo)
+        .env("MOA_TEST_OFFLINE_PAUSE", &base)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Opening a FIFO to write waits for its reader: the run, holding the lock.
-    let writer = {
-        let fifo = fifo.clone();
-        std::thread::spawn(move || OpenOptions::new().write(true).open(fifo).unwrap())
-    };
-    let reading = wait_for(LIMIT, || {
-        if writer.is_finished() {
+    let release = Release(base.with_file_name("pause.released"));
+    let paused = base.with_file_name("pause.paused");
+    let there = wait_for(LIMIT, || {
+        if paused.exists() {
             Some(true)
         } else {
             run.try_wait().unwrap().map(|_| false)
         }
     });
-    if reading != Some(true) {
-        // Let the writer's open go through, so its thread ends.
-        let _ = File::open(&fifo);
+    if there != Some(true) {
+        drop(release);
         let _ = run.kill();
         let o = run.wait_with_output().unwrap();
         panic!("the run never paused holding the lock: {}", text(&o));
     }
-    (run, writer.join().unwrap())
+    (run, release)
+}
+
+/// What lets a paused run go, when dropped.
+struct Release(PathBuf);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.0) {
+            let _ = writeln!(f, "released");
+        }
+    }
 }
 
 /// `cmd` run to its end, or killed when it hasn't ended within the limit.
@@ -478,7 +482,7 @@ fn assert_the_daemon_is_kept_out(tb: &TempBrain) {
 }
 
 /// The paused run, let go: it ends well.
-fn finish(run: Child, writer: File) -> Output {
+fn finish(run: Child, writer: Release) -> Output {
     drop(writer);
     let mut run = run;
     if wait_for(LIMIT, || run.try_wait().unwrap()).is_none() {

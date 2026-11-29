@@ -255,13 +255,6 @@ fn a_failed_second_import_removes_the_first() {
     ];
 
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut switch = Owned::spawn(&mut cmd);
@@ -302,13 +295,6 @@ fn a_hook_between_the_flag_and_the_daemon_lands_once() {
     let r = rig();
     r.spike_servers();
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut switch = Owned::spawn(&mut cmd);
@@ -556,13 +542,6 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     let r = rig();
     r.spike_servers();
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut switch = Owned::spawn(&mut cmd);
@@ -630,13 +609,6 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
         ("work", r.console("work")),
     ];
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut switch = Owned::spawn(&mut cmd);

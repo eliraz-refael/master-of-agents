@@ -128,13 +128,6 @@ fn frozen_files(r: &Rig) -> Vec<PathBuf> {
 /// spike's consoles stopped.
 fn paused_switch(r: &Rig) -> (Owned, PathBuf) {
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut switch = Owned::spawn(&mut cmd);
@@ -293,18 +286,11 @@ fn switch_back_stops_on_a_leftover_file() {
     r.spike_servers();
     switched(&r);
     let fifo = r.root().join("pause");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = r.back_command();
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
     let mut back = Owned::spawn(&mut cmd);
     // Both spike DBs frozen: the next thing is the default brain's export, which waits.
-    let frozen = wait_for(LIMIT, || {
+    let frozen = wait_for(LOADED, || {
         if frozen_files(&r).len() >= 2 {
             Some(true)
         } else {
@@ -1428,4 +1414,23 @@ fn a_test_that_panics_leaves_no_switch_behind() {
     assert!(failed.is_err());
     let pid = rx.recv().unwrap();
     assert!(!moa_platform::pid_alive(pid), "the switch {pid} still runs");
+}
+
+/// The test pause can't be missed or taken by the wrong pause: both of a switch's pauses let
+/// go before the switch even starts (the release seen before the pause is reached, the
+/// interleaving that hung a FIFO's reader), and then two releases back to back; each switch
+/// goes through its nine steps.
+#[test]
+fn a_release_is_never_missed() {
+    let r = rig();
+    r.spike_servers();
+    let base = r.root().join("pause");
+    fs::write(with_end(&base, ".released"), "released\nreleased\n").unwrap();
+    let mut cmd = r.command(&[]);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &base);
+    let o = ended_within(Owned::spawn(&mut cmd), LOADED);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(step_lines(&out(&o)).len(), 9, "{}", out(&o));
+    let paused = fs::read_to_string(with_end(&base, ".paused")).unwrap();
+    assert_eq!(paused.lines().count(), 2, "{paused}");
 }

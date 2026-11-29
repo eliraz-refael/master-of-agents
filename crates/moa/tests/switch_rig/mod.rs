@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -574,24 +574,33 @@ pub fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// Opens `fifo` to write, once the switch reads it (it pauses in each brain's import, with
-/// the flag set), and closes it: the switch goes on. `false` when the switch ended first.
-pub fn release(fifo: &Path, switch: &mut Child) -> bool {
-    let writer = {
-        let fifo = fifo.to_path_buf();
-        std::thread::spawn(move || OpenOptions::new().write(true).open(fifo).map(drop))
+/// Lets the run's next pause go (a switch pauses in each brain's import, with the flag set),
+/// once it is there. `MOA_TEST_OFFLINE_PAUSE` names `base`: pause N adds a line to
+/// `<base>.paused` and waits for `<base>.released` to have N; this waits for the next pause's
+/// line, then adds the release's. `false` when the run ended first.
+pub fn release(base: &Path, run: &mut Child) -> bool {
+    let at = |end: &str| {
+        let mut p = base.as_os_str().to_owned();
+        p.push(end);
+        PathBuf::from(p)
     };
-    let reading = wait_for(LIMIT, || {
-        if writer.is_finished() {
+    let lines = |p: &Path| fs::read_to_string(p).map_or(0, |t| t.lines().count());
+    let next = lines(&at(".released")) + 1;
+    let there = wait_for(LOADED, || {
+        if lines(&at(".paused")) >= next {
             Some(true)
         } else {
-            switch.try_wait().unwrap().map(|_| false)
+            run.try_wait().unwrap().map(|_| false)
         }
     });
-    if reading != Some(true) {
-        // Let the writer's open go through, so its thread ends.
-        let _ = File::open(fifo);
+    if there != Some(true) {
         return false;
     }
-    writer.join().unwrap().is_ok()
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(at(".released"))
+        .unwrap();
+    writeln!(f, "released").unwrap();
+    true
 }

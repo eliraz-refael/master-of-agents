@@ -218,12 +218,37 @@ pub fn refuse_running(paths: &Paths, brain: &BrainName) -> Result<(), String> {
 }
 
 /// Tests only (debug builds, or the `test-pause` feature for the flake's release-profile
-/// tests; never the package): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
-/// once the brain's lock is held, so a test can act while a run is under way.
+/// tests; never the package): with `MOA_TEST_OFFLINE_PAUSE=<base>`, a run stops here, once
+/// the brain's lock is held, until the test lets it go, so the test can act meanwhile.
+///
+/// The handshake is two files that only grow: pause N adds a line to `<base>.paused`, then
+/// waits until `<base>.released` has N lines; a test adds one there to let a pause go, once
+/// it sees that pause's line. No end blocks in the kernel waiting for the other (as a FIFO's
+/// open and read do, where a writer that opened and closed around a slow reader could leave
+/// the reader waiting for good): a line once written is seen by every later look, so a
+/// release is never missed and never taken by the wrong pause.
 pub(crate) fn pause_for_tests() {
     #[cfg(any(debug_assertions, feature = "test-pause"))]
-    if let Some(fifo) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
-        let _ = std::fs::read(fifo);
+    if let Some(base) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
+        use std::io::Write as _;
+        let at = |end: &str| {
+            let mut p = base.clone();
+            p.push(end);
+            std::path::PathBuf::from(p)
+        };
+        let lines = |p: &Path| std::fs::read_to_string(p).map_or(0, |t| t.lines().count());
+        let (paused, released) = (at(".paused"), at(".released"));
+        let n = lines(&paused) + 1;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&paused)
+        {
+            let _ = writeln!(f, "paused");
+        }
+        while lines(&released) < n {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
