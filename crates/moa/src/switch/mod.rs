@@ -6,6 +6,7 @@
 pub mod back;
 mod dry;
 mod log;
+mod marks;
 mod overrides;
 pub mod progress;
 pub mod spike;

@@ -41,6 +41,7 @@ use tokio::time::timeout;
 
 use super::SwitchArgs;
 use super::log::SwitchLog;
+use super::marks;
 use super::progress::{self, Progress, State};
 use super::spike::SpikeHome;
 use super::spike_tmux::{Server, no_server};
@@ -678,7 +679,7 @@ impl Back {
     /// The mark that brain `b`'s set-aside v1 brain was given back: what is at its place now
     /// is the user's, not this switch's.
     fn given_back_mark(&self, b: &BrainName) -> PathBuf {
-        self.dir.join(format!("{b}.given-back"))
+        marks::given_back(&self.dir, b.as_str())
     }
 
     /// Whether `db`, a brain the switch's progress doesn't list as imported, was made by this
@@ -687,7 +688,7 @@ impl Back {
     /// goes to the switch's folder, where nothing is lost.
     fn made_by_this_switch(&self, b: &BrainName, db: &Path) -> bool {
         // The very file the set-aside marked (never moved, or given back): the old brain.
-        if self.proven(b, db, "") {
+        if Back::proven(&self.marks_of(b), db, "") {
             return false;
         }
         // Set aside and not given back yet: what is at its place came after.
@@ -730,31 +731,19 @@ impl Back {
         !matches!((at, began), (Some(at), Some(began)) if at < began)
     }
 
-    /// The mark the switch's set-aside wrote before it moved anything (`<b>.set-aside`), or
-    /// the give-back's own (`<b>.given-back`): the brain's files, by end, with their inodes.
-    fn marked(&self, mark: &Path, key: &str) -> serde_json::Map<String, serde_json::Value> {
-        fs::read_to_string(mark)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get(key)?.as_object().cloned())
-            .unwrap_or_default()
-    }
-
-    fn set_aside_mark(&self, b: &BrainName) -> PathBuf {
-        self.dir.join(format!("{b}.set-aside"))
+    /// Brain `b`'s two marks, read once: the set-aside's (written before anything moved)
+    /// and the give-back's (written before anything came back).
+    fn marks_of(&self, b: &BrainName) -> [marks::Marked; 2] {
+        [
+            marks::read(&marks::set_aside(&self.dir, b.as_str())),
+            marks::read(&marks::given_back(&self.dir, b.as_str())),
+        ]
     }
 
     /// Whether the file at `place` (the brain's DB, or one beside it, by `end`) is one of the
-    /// brain's own the set-aside or the give-back recorded: the same inode.
-    fn proven(&self, b: &BrainName, place: &Path, end: &str) -> bool {
-        let Ok(meta) = fs::symlink_metadata(place) else {
-            return false;
-        };
-        let ino = Some(meta.ino());
-        let aside = self.marked(&self.set_aside_mark(b), "files");
-        let back = self.marked(&self.given_back_mark(b), "sidecars");
-        aside.get(end).and_then(serde_json::Value::as_u64) == ino
-            || back.get(end).and_then(serde_json::Value::as_u64) == ino
+    /// brain's own that either mark holds: the same device, inode, length and time.
+    fn proven(found: &[marks::Marked; 2], place: &Path, end: &str) -> bool {
+        found.iter().any(|m| marks::proves(m, end, place))
     }
 
     /// The old v1 files the switch set aside (`backups/pre-switch-<stamp>.db*`), put back
@@ -764,7 +753,10 @@ impl Back {
     /// aside. The files beside the DB move first.
     fn give_back_set_aside(&self) -> Result<usize, String> {
         let mut back = 0;
-        for at in &self.brains {
+        // A brain whose place holds something unproven stays aside; the others go on, and
+        // the step then fails with every one of them named.
+        let mut refused = Vec::new();
+        'brains: for at in &self.brains {
             let b = at.name.as_str();
             let db = self.paths.db(b);
             let aside = self
@@ -787,29 +779,23 @@ impl Back {
                     moa_store::file_name_of(p)
                 )
             };
+            let found = self.marks_of(&at.name);
             for end in &ends {
                 let place = with_end(&db, end);
                 if !there(&place) {
                     continue;
                 }
                 // Both at the place and aside, or not the brain's own: never mixed.
-                if there(&with_end(&aside, end)) || !self.proven(&at.name, &place, end) {
-                    return Err(in_way(&place));
+                if there(&with_end(&aside, end)) || !Back::proven(&found, &place, end) {
+                    refused.push(in_way(&place));
+                    continue 'brains;
                 }
             }
             let mark = self.given_back_mark(&at.name);
             if !there(&mark) {
-                // Marked first, with the files as they are aside (a rename keeps an inode):
-                // from here what is at its place is the user's own.
-                let held: serde_json::Map<String, serde_json::Value> = ends
-                    .iter()
-                    .filter_map(|end| {
-                        let ino = fs::symlink_metadata(with_end(&aside, end)).ok()?.ino();
-                        Some((end.to_string(), serde_json::Value::from(ino)))
-                    })
-                    .collect();
-                let text = serde_json::json!({ "sidecars": held }).to_string();
-                write_if_changed(&mark, &text)
+                // Marked first, with the files as they are aside (a rename keeps what tells
+                // them): from here what is at its place is the user's own.
+                marks::write(&mark, &marks::ids(&aside, &ends))
                     .map_err(|_| format!("the {b} brain's old moa.db couldn't be put back"))?;
             }
             // The files beside it first, the DB last: a DB never comes back before its log.
@@ -819,6 +805,9 @@ impl Back {
                     .map_err(|_| format!("the {b} brain's old moa.db couldn't be put back"))?;
             }
             back += 1;
+        }
+        if !refused.is_empty() {
+            return Err(refused.join("; "));
         }
         Ok(back)
     }
@@ -948,6 +937,8 @@ impl Back {
         // moa.toml comes back with them: the two belong together.
         if !self.ran && matches!(self.switch_state, State::Running | State::Stopped) {
             details.extend(self.put_back_config()?);
+        } else if self.ran {
+            details.extend(self.take_back_scope_copy(false)?);
         }
         let flag = self.paths.live_flag();
         let line = match fs::remove_file(&flag) {
@@ -1004,6 +995,33 @@ impl Back {
         Ok(hooks)
     }
 
+    /// The `default.md` step 5 copied where there was none (`scope_copy`, no `.bak`), moved to
+    /// the switch's folder: always (`any`, before moa ran), or else only while it is still
+    /// the spike's scope text (an edited one is the user's now, and stays).
+    fn take_back_scope_copy(&self, any: bool) -> Result<Option<String>, String> {
+        let cfg = self.paths.config_dir();
+        let scope = cfg.join("default.md");
+        let bak = cfg.join(format!("default.md.bak-{}", self.p.stamp));
+        let kept = self.dir.join("default.md.switch");
+        if self.p.scope_copy.is_none() || there(&bak) || there(&kept) || !there(&scope) {
+            return Ok(None);
+        }
+        if !any {
+            let spike_scope = self
+                .spike
+                .as_ref()
+                .and_then(|s| fs::read(s.join("master-chat/private-scope.md")).ok());
+            if spike_scope.is_none() || fs::read(&scope).ok() != spike_scope {
+                return Ok(None);
+            }
+        }
+        move_to(&scope, &kept).map_err(|_| "the switch's default.md couldn't be put away")?;
+        Ok(Some(format!(
+            "the switch's default.md is {}",
+            self.shown(&kept)
+        )))
+    }
+
     /// moa.toml and `default.md` as they were before the switch: what the switch wrote goes
     /// to its folder (`*.switch`), and what it moved aside (`*.bak-<stamp>`) comes back. The
     /// moa.toml moa finds is the switch's when the flag is up or the old one was moved
@@ -1027,25 +1045,9 @@ impl Back {
         let scope = cfg.join("default.md");
         let scope_bak = cfg.join(format!("default.md.bak-{}", self.p.stamp));
         let scope_kept = self.dir.join("default.md.switch");
-        // A copy made where there was none: it goes while it is still the spike's text (an
-        // edited one is the user's now, and stays).
-        let spike_scope = self
-            .spike
-            .as_ref()
-            .and_then(|s| fs::read(s.join("master-chat/private-scope.md")).ok());
-        if self.p.scope_copy.is_some()
-            && !there(&scope_bak)
-            && !there(&scope_kept)
-            && spike_scope.is_some()
-            && fs::read(&scope).ok() == spike_scope
-        {
-            move_to(&scope, &scope_kept)
-                .map_err(|_| "the switch's default.md couldn't be put away")?;
-            said.push(format!(
-                "the switch's default.md is {}",
-                self.shown(&scope_kept)
-            ));
-        }
+        // A copy made where there was none, before moa ever ran: the switch's, whatever it
+        // holds (a copy cut short too). It is moved to the switch's folder, never deleted.
+        said.extend(self.take_back_scope_copy(true)?);
         if there(&scope_bak) {
             if there(&scope) && !there(&scope_kept) {
                 move_to(&scope, &scope_kept)

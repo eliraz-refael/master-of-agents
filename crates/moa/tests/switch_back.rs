@@ -1012,10 +1012,10 @@ fn a_give_back_cut_short_is_finished() {
         r.tb.paths()
             .backups("work")
             .join(format!("pre-switch-{}.db", stamp(&r)));
-    let ino = fs::metadata(with_end(&pre, "-wal")).unwrap().ino();
+    let id = file_id(&with_end(&pre, "-wal"));
     fs::write(
         stamp_dir(&r).join("work.given-back"),
-        json!({ "sidecars": { "-wal": ino } }).to_string(),
+        json!({ "files": { "-wal": id } }).to_string(),
     )
     .unwrap();
     fs::rename(with_end(&pre, "-wal"), with_end(&work_db, "-wal")).unwrap();
@@ -1085,7 +1085,7 @@ fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
     // the place.
     fs::write(
         stamp_dir(&r).join("work.given-back"),
-        json!({ "sidecars": {} }).to_string(),
+        json!({ "files": {} }).to_string(),
     )
     .unwrap();
     fs::write(with_end(&work_db, "-wal"), b"not its log").unwrap();
@@ -1236,13 +1236,155 @@ fn the_scope_copy_the_switch_made_is_taken_back() {
     assert!(stamp_dir(&r).join("default.md.switch").exists());
 }
 
-/// F4: a `default.md` edited since the copy is the user's: it stays.
+/// A scope copy cut short before step 6 (not the spike's text) is the switch's still: it
+/// goes to the switch's folder as it is, never deleted.
 #[test]
-fn an_edited_scope_copy_stays() {
+fn a_cut_scope_copy_is_moved_away() {
     let r = rig();
     r.spike_servers();
-    let scope = cut_with_a_scope_copy(&r, Some("what I wrote since\n"));
+    let scope = cut_with_a_scope_copy(&r, Some("half a co"));
     let o = r.back();
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
-    assert_eq!(fs::read_to_string(&scope).unwrap(), "what I wrote since\n");
+    assert!(!scope.exists(), "{}", out(&o));
+    assert_eq!(
+        fs::read_to_string(stamp_dir(&r).join("default.md.switch")).unwrap(),
+        "half a co"
+    );
+}
+
+/// After a full switch, the `default.md` step 5 copied goes while it is the spike's text;
+/// one edited since is the user's, and stays.
+#[test]
+fn after_a_full_switch_only_an_unedited_scope_copy_goes() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    let scope = r.root().join(".config/moa/default.md");
+    assert!(scope.exists());
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(!scope.exists(), "{}", out(&o));
+    assert!(stamp_dir(&r).join("default.md.switch").exists());
+
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    fs::write(scope_of(&r), "what I wrote since\n").unwrap();
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(
+        fs::read_to_string(scope_of(&r)).unwrap(),
+        "what I wrote since\n"
+    );
+}
+
+fn scope_of(r: &Rig) -> PathBuf {
+    r.root().join(".config/moa/default.md")
+}
+
+/// A file's id as the marks record it.
+fn file_id(p: &Path) -> serde_json::Value {
+    let m = fs::symlink_metadata(p).unwrap();
+    json!({
+        "dev": m.dev(),
+        "ino": m.ino(),
+        "len": m.len(),
+        "mtime_ns": m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+    })
+}
+
+/// A mark proves a file by more than its inode: the `-wal` at the place, the very inode the
+/// set-aside marked but touched since, is in the way; put back as it was, the brain rejoins.
+#[test]
+fn a_touched_file_is_not_proven() {
+    let r = rig();
+    r.spike_servers();
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let pre = || {
+        r.tb.paths()
+            .backups("work")
+            .join(format!("pre-switch-{}.db", stamp(&r)))
+    };
+    let aside = wait_for(LIMIT, || {
+        (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    let wal = with_end(&work_db, "-wal");
+    fs::rename(with_end(&pre(), "-wal"), &wal).unwrap();
+    let was = fs::metadata(&wal).unwrap().modified().unwrap();
+    let f = fs::File::options().write(true).open(&wal).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains("the work brain's old moa.db can't be put back: moa.db-wal is in the way"),
+        "{stdout}"
+    );
+    assert!(!work_db.exists());
+    assert!(pre().exists());
+
+    f.set_modified(was).unwrap();
+    drop(f);
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
+    assert_eq!(fs::read(&wal).unwrap(), b"its log");
+}
+
+/// One brain's stray file stops that brain only: the default brain's place holds a file no
+/// mark proves, so its old DB stays aside; the work brain's is still given back, and the
+/// step fails, naming the default brain's.
+#[test]
+fn one_stray_file_stops_one_brain() {
+    let r = rig();
+    r.spike_servers();
+    let default_db = r.tb.paths().db("default");
+    let work_db = r.tb.paths().db("work");
+    fs::create_dir_all(default_db.parent().unwrap()).unwrap();
+    fs::write(&default_db, b"an older default brain").unwrap();
+    fs::write(&work_db, b"an older work brain").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let pre = |b: &str| {
+        r.tb.paths()
+            .backups(b)
+            .join(format!("pre-switch-{}.db", stamp(&r)))
+    };
+    let aside = wait_for(LIMIT, || pre("work").exists().then_some(()));
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    assert!(pre("default").exists());
+    // The default brain's place: its import gone (so nothing of this switch's is put away
+    // there), and a file of no one's.
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(with_end(&default_db, end));
+    }
+    fs::write(with_end(&default_db, "-shm"), b"").unwrap();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout
+            .contains("the default brain's old moa.db can't be put back: moa.db-shm is in the way"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older work brain");
+    assert!(!pre("work").exists());
+    assert_eq!(fs::read(pre("default")).unwrap(), b"an older default brain");
+    assert!(r.flag().exists());
 }

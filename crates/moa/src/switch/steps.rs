@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 use std::fs;
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,12 +26,13 @@ use moa_platform::fs::write_if_changed;
 use moa_platform::{Paths, build_id, ensure_private_dir, service};
 use moa_store::accounts::AccountMap;
 use moa_store::import::{IdSource, ImportEnv, ImportReport, immutable_uri, snapshot_spike};
-use moa_store::{Store, sidecars};
+use moa_store::{Store, file_name_of, sidecars};
 use rusqlite::{Connection, OpenFlags};
 use tokio::time::timeout;
 
 use super::Plan;
 use super::log::SwitchLog;
+use super::marks;
 use super::progress::{self, Console, Moved, Panel, Progress, State};
 use super::spike_tmux::{self, PanesSnapshot, Server, busy_console, cleanup_cmds, spike_panels};
 use crate::adopt;
@@ -618,15 +618,17 @@ fn keep_spools(ctx: &SwitchCtx) -> Option<(String, bool)> {
             Err(_) => left.push(tilde(&spool.to_string_lossy(), ctx.paths.home())),
         }
     }
+    let kept_in = tilde(&dir.to_string_lossy(), ctx.paths.home());
     match (kept, left.is_empty()) {
         (0, true) => None,
         (_, true) => Some((
-            "kept the hooks that came meanwhile with the backups".into(),
+            format!("the hooks that came meanwhile are kept in {kept_in}/"),
             true,
         )),
         (_, false) => Some((
             format!(
-                "remove {} before you switch again: it holds hooks from this try",
+                "the hooks that came meanwhile are kept in {kept_in}/, but {} couldn't be \
+                 moved there; moa switch back puts back the rest",
                 left.join(" and ")
             ),
             false,
@@ -874,15 +876,8 @@ fn set_aside(ctx: &mut SwitchCtx, b: &BrainName, db: &Path) -> Result<(), String
         .backups
         .clone()
         .ok_or_else(|| format!("the {b} brain's old moa.db can't be moved aside"))?;
-    let held: serde_json::Map<String, serde_json::Value> = moves
-        .iter()
-        .filter_map(|(from, _, end)| {
-            let ino = fs::symlink_metadata(from).ok()?.ino();
-            Some((end.to_string(), serde_json::Value::from(ino)))
-        })
-        .collect();
-    let mark = dir.join(format!("{b}.set-aside"));
-    write_if_changed(&mark, &serde_json::json!({ "files": held }).to_string())
+    let ends: Vec<&str> = moves.iter().map(|(_, _, end)| *end).collect();
+    marks::write(&marks::set_aside(&dir, b.as_str()), &marks::ids(db, &ends))
         .map_err(|_| format!("the {b} brain's old moa.db couldn't be moved aside"))?;
     for (from, target, _) in &moves {
         ctx.record.set_aside.push((from.clone(), target.clone()));
@@ -932,11 +927,28 @@ fn undo_import(ctx: &SwitchCtx) -> (String, bool) {
         }
     }
     let mut removed = 0;
-    // Every brain is held from step 3 to here (step 3's undo lets them go after this one),
-    // so no moa can be on one.
-    for (_, db, _) in r.imported.iter().rev() {
-        adopt::remove_brain(db);
-        removed += 1;
+    // Every brain is held from step 3 to here (step 3's undo lets them go after this one):
+    // an imported DB is removed only under its brain's lock.
+    for (brain, db, _) in r.imported.iter().rev() {
+        let locks = r.locks.borrow();
+        let Some((_, held)) = locks.iter().find(|(b, _)| b == brain) else {
+            said.push(format!(
+                "the {brain} brain's new moa.db stays, as its lock isn't held; it is {}",
+                tilde(&db.to_string_lossy(), ctx.paths.home())
+            ));
+            ok = false;
+            continue;
+        };
+        match remove_held(db, held) {
+            Ok(()) => removed += 1,
+            Err(left) => {
+                said.push(format!(
+                    "the {brain} brain's new moa.db couldn't be removed: {} is left",
+                    tilde(&left.to_string_lossy(), ctx.paths.home())
+                ));
+                ok = false;
+            }
+        }
     }
     for dir in r.made_dirs.iter().rev() {
         // Only what the import left in it, and only if that's all: never a file of anyone's.
@@ -950,18 +962,25 @@ fn undo_import(ctx: &SwitchCtx) -> (String, bool) {
         if to.symlink_metadata().is_err() {
             continue;
         }
-        if from.symlink_metadata().is_err() && fs::rename(to, from).is_ok() {
+        let in_way = from.symlink_metadata().is_ok();
+        if !in_way && fs::rename(to, from).is_ok() {
             back += 1;
-        } else {
-            ok = false;
+            continue;
         }
-    }
-    if !ok
-        && r.set_aside
-            .iter()
-            .any(|(_, to)| to.symlink_metadata().is_ok())
-    {
-        said.push("the old moa.db couldn't be put back".into());
+        ok = false;
+        let at = tilde(&to.to_string_lossy(), ctx.paths.home());
+        said.push(if in_way {
+            format!(
+                "the old {} couldn't be put back: {} is in the way; it is {at}",
+                file_name_of(from),
+                tilde(&from.to_string_lossy(), ctx.paths.home())
+            )
+        } else {
+            format!(
+                "the old {} couldn't be put back; it is {at}",
+                file_name_of(from)
+            )
+        });
     }
     if removed > 0 {
         said.insert(0, "removed the imported brains".into());
@@ -970,6 +989,19 @@ fn undo_import(ctx: &SwitchCtx) -> (String, bool) {
         said.push("put the old moa.db back".into());
     }
     (said.join("; "), ok)
+}
+
+/// Removes an imported brain's DB and the files SQLite keeps beside it, under its brain's
+/// lock (`_held`). `Err`: the first file that couldn't be removed.
+fn remove_held(db: &Path, _held: &File) -> Result<(), PathBuf> {
+    for p in std::iter::once(db.to_path_buf()).chain(sidecars(db)) {
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(p),
+        }
+    }
+    Ok(())
 }
 
 // --- steps 6 to 9: moa's daemons ------------------------------------------------------
