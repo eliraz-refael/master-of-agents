@@ -418,10 +418,14 @@ pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceEr
     };
     run_steps(&before)?;
     fs::remove_file(&file)?;
-    run_steps(&after)?;
+    // The unit is already disabled and its file gone: a failed reload only leaves systemd
+    // remembering it until its next one, so it doesn't fail the uninstall (which, run
+    // again, would find nothing to remove).
+    let reload = run_steps(&after).err();
     let message = if real {
+        let note = reload.map_or_else(String::new, |e| format!(" ({e})"));
         format!(
-            "removed {}; unregistered from {}",
+            "removed {}; unregistered from {}{note}",
             file.display(),
             manager(mac)
         )
