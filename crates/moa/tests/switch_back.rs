@@ -486,12 +486,7 @@ fn switch_back_from_the_middle_of_the_import() {
         "the default import never paused"
     );
     // The work brain's old DB is set aside: the switch is at its import.
-    let aside = wait_for(LIMIT, || {
-        let p = r.progress();
-        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())
-            && p["imported"] == json!(["default"]))
-        .then_some(())
-    });
+    let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     // What the import had made of the work brain when it was cut short.
@@ -767,12 +762,7 @@ fn a_second_run_leaves_the_old_brain_it_gave_back() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let aside = wait_for(LIMIT, || {
-        let p = r.progress();
-        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())
-            && p["imported"] == json!(["default"]))
-        .then_some(())
-    });
+    let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     fs::write(&work_db, b"half an import").unwrap();
@@ -862,7 +852,7 @@ fn no_tmux_stops_switch_back_before_the_freeze() {
 
 /// `moa ls` on brain `b`, which starts its moa (the flag is up).
 fn start_moa(r: &Rig, b: &str) {
-    let o = ended(
+    let o = ended_within(
         Command::new(MOA)
             .env_clear()
             .envs(r.tb.env())
@@ -874,6 +864,7 @@ fn start_moa(r: &Rig, b: &str) {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
+        LOADED,
     );
     assert!(o.status.success(), "{b}: {}{}", out(&o), err(&o));
     assert!(r.tb.paths().socket(b).unwrap().exists(), "{b}: no moa");
@@ -892,7 +883,7 @@ fn a_moa_found_running_counts_as_ran() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let imported = wait_for(LIMIT, || {
+    let imported = wait_for(LOADED, || {
         (r.progress()["imported"] == json!(["default"])).then_some(())
     });
     assert!(imported.is_some(), "{}", r.progress());
@@ -1001,9 +992,8 @@ fn a_give_back_cut_short_is_finished() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let aside = wait_for(LIMIT, || {
-        let p = r.progress();
-        (p["set_aside"].as_array().is_some_and(|a| a.len() >= 2)).then_some(())
+    let aside = wait_for(LOADED, || {
+        set_aside_done(&r, "work", &["", "-wal"]).then_some(())
     });
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
@@ -1042,10 +1032,7 @@ fn the_old_moa_toml_comes_back_with_the_old_brains() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let aside = wait_for(LIMIT, || {
-        let p = r.progress();
-        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())).then_some(())
-    });
+    let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     start_moa(&r, "default");
@@ -1071,10 +1058,7 @@ fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let aside = wait_for(LIMIT, || {
-        let p = r.progress();
-        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())).then_some(())
-    });
+    let aside = wait_for(LOADED, || set_aside_done(&r, "work", &[""]).then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     let pre =
@@ -1126,7 +1110,7 @@ fn a_cut_set_aside_rejoins() {
             .backups("work")
             .join(format!("pre-switch-{}.db", stamp(&r)))
     };
-    let aside = wait_for(LIMIT, || {
+    let aside = wait_for(LOADED, || {
         (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
     });
     assert!(aside.is_some(), "{}", r.progress());
@@ -1162,7 +1146,7 @@ fn a_failed_undo_leaves_the_switch_for_switch_back() {
         release(&fifo, &mut switch),
         "the default import never paused"
     );
-    let second = wait_for(LIMIT, || {
+    let second = wait_for(LOADED, || {
         (r.progress()["imported"] == json!(["default"])).then_some(())
     });
     assert!(second.is_some(), "{}", r.progress());
@@ -1312,7 +1296,7 @@ fn a_touched_file_is_not_proven() {
             .backups("work")
             .join(format!("pre-switch-{}.db", stamp(&r)))
     };
-    let aside = wait_for(LIMIT, || {
+    let aside = wait_for(LOADED, || {
         (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
     });
     assert!(aside.is_some(), "{}", r.progress());
@@ -1364,7 +1348,7 @@ fn one_stray_file_stops_one_brain() {
             .backups(b)
             .join(format!("pre-switch-{}.db", stamp(&r)))
     };
-    let aside = wait_for(LIMIT, || pre("work").exists().then_some(()));
+    let aside = wait_for(LOADED, || pre("work").exists().then_some(()));
     assert!(aside.is_some(), "{}", r.progress());
     cut_short(switch);
     assert!(pre("default").exists());
@@ -1387,4 +1371,19 @@ fn one_stray_file_stops_one_brain() {
     assert!(!pre("work").exists());
     assert_eq!(fs::read(pre("default")).unwrap(), b"an older default brain");
     assert!(r.flag().exists());
+}
+
+/// Whether the switch has moved brain `b`'s old v1 files (`ends` of its `moa.db`) aside: the
+/// moves are in its progress before they happen, so the files themselves are what tells.
+fn set_aside_done(r: &Rig, b: &str, ends: &[&str]) -> bool {
+    let Some(stamp) = r.progress()["stamp"].as_str().map(str::to_string) else {
+        return false;
+    };
+    let pre =
+        r.tb.paths()
+            .backups(b)
+            .join(format!("pre-switch-{stamp}.db"));
+    let db = r.tb.paths().db(b);
+    ends.iter()
+        .all(|end| with_end(&pre, end).exists() && !with_end(&db, end).exists())
 }

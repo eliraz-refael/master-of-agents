@@ -335,8 +335,10 @@ impl Rig {
         cmd
     }
 
+    /// `moa switch back` run to its end: it stops moa's daemons and runs the spike's own
+    /// `layout apply`, a loaded runner's time.
     pub fn back(&self) -> Output {
-        ended(self.back_command().spawn().unwrap())
+        ended_within(self.back_command().spawn().unwrap(), LOADED)
     }
 
     /// The fake ACP adapter a spike console the spike's own `layout apply` starts runs
@@ -386,8 +388,9 @@ impl Rig {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// `moa switch` run to its end: it starts moa's daemons, a loaded runner's time.
     pub fn switch(&self, more: &[&OsStr]) -> Output {
-        ended(self.command(more).spawn().unwrap())
+        ended_within(self.command(more).spawn().unwrap(), LOADED)
     }
 
     pub fn flag(&self) -> PathBuf {
@@ -455,12 +458,21 @@ impl Rig {
 }
 
 /// `child` run to its end, or killed when it hasn't ended within the limit.
-pub fn ended(mut child: Child) -> Output {
-    let done = wait_for(LIMIT, || child.try_wait().unwrap());
+pub fn ended(child: Child) -> Output {
+    ended_within(child, LIMIT)
+}
+
+/// How long a run that starts moa's daemons and waits out their starts may take on a loaded
+/// runner: it ends as soon as it is done, so this only lengthens a failure.
+pub const LOADED: Duration = Duration::from_secs(60);
+
+/// [`ended`], with its own deadline.
+pub fn ended_within(mut child: Child, limit: Duration) -> Output {
+    let done = wait_for(limit, || child.try_wait().unwrap());
     if done.is_none() {
         let _ = child.kill();
         let o = child.wait_with_output().unwrap();
-        panic!("still running after {LIMIT:?}: {}{}", out(&o), err(&o));
+        panic!("still running after {limit:?}: {}{}", out(&o), err(&o));
     }
     child.wait_with_output().unwrap()
 }

@@ -581,7 +581,8 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     // out its moa's start.)
     {
         let b = "work";
-        let o = ended(
+        // It waits out its moa's start (which finds the brain held): a loaded runner's time.
+        let o = ended_within(
             Command::new(r.spike.join("moa-proto/moactl"))
                 .env_clear()
                 .envs(r.tb.env())
@@ -592,6 +593,7 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
+            LOADED,
         );
         assert!(!o.status.success(), "{b}: {}{}", out(&o), err(&o));
         // moa's own refusal, past the forwarder and the command line.
@@ -609,7 +611,8 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
         "the default import never paused"
     );
     assert!(release(&fifo, &mut switch), "the work import never paused");
-    let o = ended(switch);
+    // The rest of the switch starts both brains' daemons: a loaded runner's time.
+    let o = ended_within(switch, LOADED);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(step_lines(&out(&o)).len(), 9, "{}", out(&o));
 }

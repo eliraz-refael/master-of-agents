@@ -1250,8 +1250,15 @@ impl Back {
             .ok_or("the spike's folder can't be found")?;
         let conf = spike.join("moa-proto/tmux.conf");
         let conf_text = conf.to_string_lossy().into_owned();
+        if !conf.is_file() {
+            return Err(format!(
+                "the spike's setup isn't where it was: there's no {}",
+                self.shown(&conf)
+            ));
+        }
         let servers = self.servers()?;
         let mut built = 0;
+        let mut details = Vec::new();
         for (b, server) in &servers {
             // A brain the spike has no DB for (one made under moa) gets no spike cockpit: its
             // panels would make an empty brain.db beside moa's.
@@ -1265,16 +1272,30 @@ impl Back {
                 continue;
             }
             let _ = server.run(&["unbind-key", "-a", "-T", "moa"]);
-            server.run(&["source-file", &conf_text]).map_err(|_| {
-                format!("the spike's setup couldn't be put back on the {b} brain's terminal server")
-            })?;
+            // tmux runs every line of the file and reports the ones it refused (an option an
+            // older tmux doesn't know, as the spike's own launcher would hit too): the setup is
+            // in when the spike's hooks are.
+            if let Err(said) = server.run(&["source-file", &conf_text]) {
+                let hooks = server.run(&["show-hooks", "-g"]).unwrap_or_default();
+                if !hooks.contains("@moa_wake") {
+                    return Err(format!(
+                        "the spike's setup couldn't be put back on the {b} brain's terminal \
+                         server: {said}"
+                    ));
+                }
+                details.push(format!(
+                    "the {b} brain's terminal server refused a line of the spike's tmux.conf \
+                     ({said}); the rest of it is in"
+                ));
+            }
             self.layout_apply(&spike, b)?;
             built += 1;
         }
         Ok(Said::new(format!(
             "the spike's cockpit is up again in {}",
             plural(built, "brain", "brains")
-        )))
+        ))
+        .with(details))
     }
 
     /// The spike's `moactl layout apply` for brain `b`, with the brain's settings as the
@@ -1317,13 +1338,25 @@ impl Back {
         if let Some(dir) = self.paths.tmux_tmpdir() {
             cmd.env("TMUX_TMPDIR", dir);
         }
+        // What it says goes to a file in the switch's folder, for the line a failure gives.
+        let said_to = self.dir.join(format!("{b}.layout-apply.err"));
+        let stderr = File::create(&said_to)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr);
         let failed = || {
+            let said = fs::read_to_string(&said_to).ok().and_then(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(str::to_string)
+            });
             format!(
-                "the spike's cockpit couldn't be built for the {b} brain; run moa{} in a new \
+                "the spike's cockpit couldn't be built for the {b} brain{}; run moa{} in a new \
                  terminal tab",
+                said.map(|l| format!(" ({l})")).unwrap_or_default(),
                 if default {
                     String::new()
                 } else {
