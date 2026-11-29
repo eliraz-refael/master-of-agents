@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -68,11 +69,12 @@ pub enum Step {
     Verify,
 }
 
-/// What a step's undo did: a line to say (empty: nothing to say), or nothing it can undo
+/// What a step's undo did: a line to say (empty: nothing to say) and whether all of it was
+/// put back (`false`: something is left for `moa switch back`), or nothing it can undo
 /// itself, so `moa switch back` does it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undo {
-    Done(String),
+    Done(String, bool),
     SwitchBack,
 }
 
@@ -158,6 +160,7 @@ impl SwitchCtx {
                 })
                 .collect(),
             back: None,
+            scope_copy: r.scope.clone(),
         };
         match progress::save(dir, &p) {
             Ok(()) => Ok(()),
@@ -262,22 +265,34 @@ impl Step {
     /// switch wrote.)
     pub fn undo(&self, ctx: &SwitchCtx) -> Undo {
         match self {
-            Step::Backups => Undo::Done(match &ctx.record.backups {
-                Some(dir) if ctx.record.refused => format!(
-                    "the backups in {}/ are only copies, and nothing else was changed: you can \
+            Step::Backups => Undo::Done(
+                match &ctx.record.backups {
+                    Some(dir) if ctx.record.refused => format!(
+                        "the backups in {}/ are only copies, and nothing else was changed: you can \
                      remove them",
-                    tilde(&dir.to_string_lossy(), ctx.paths.home())
-                ),
-                Some(dir) => format!(
-                    "the backups stay in {}/",
-                    tilde(&dir.to_string_lossy(), ctx.paths.home())
-                ),
-                None => String::new(),
-            }),
-            Step::Quiesce => Undo::Done(String::new()),
-            Step::Flag => Undo::Done(undo_flag(ctx)),
-            Step::StopConsole => Undo::Done(undo_stop_console(ctx)),
-            Step::Import => Undo::Done(undo_import(ctx)),
+                        tilde(&dir.to_string_lossy(), ctx.paths.home())
+                    ),
+                    Some(dir) => format!(
+                        "the backups stay in {}/",
+                        tilde(&dir.to_string_lossy(), ctx.paths.home())
+                    ),
+                    None => String::new(),
+                },
+                true,
+            ),
+            Step::Quiesce => Undo::Done(String::new(), true),
+            Step::Flag => {
+                let (line, ok) = undo_flag(ctx);
+                Undo::Done(line, ok)
+            }
+            Step::StopConsole => {
+                let (line, ok) = undo_stop_console(ctx);
+                Undo::Done(line, ok)
+            }
+            Step::Import => {
+                let (line, ok) = undo_import(ctx);
+                Undo::Done(line, ok)
+            }
             Step::Daemons | Step::Layout | Step::Thread | Step::Verify => Undo::SwitchBack,
         }
     }
@@ -313,7 +328,7 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
         }
         // Each undo runs once: the failed step's first (it may have got part-way), then the
         // ones before it, last to first.
-        let Undo::Done(line) = step.undo(ctx) else {
+        let Undo::Done(line, ok) = step.undo(ctx) else {
             ctx.log.line("moa switch back undoes it");
             let _ = ctx.save(State::Stopped, n);
             let closing = format!("the switch stopped at step {n}/9; moa switch back undoes it");
@@ -321,10 +336,23 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
             return Err(closing);
         };
         say_undone(ctx, *step, &line);
+        let mut all = ok;
         for earlier in Step::ALL[..i].iter().rev() {
-            if let Undo::Done(line) = earlier.undo(ctx) {
+            if let Undo::Done(line, ok) = earlier.undo(ctx) {
                 say_undone(ctx, *earlier, &line);
+                all &= ok;
             }
+        }
+        if !all {
+            // Something couldn't be put back: the switch is `moa switch back`'s to finish, and
+            // a new switch refuses until it has.
+            let _ = ctx.save(State::Stopped, n);
+            let closing = format!(
+                "the switch stopped at step {n}/9 and couldn't put everything back; moa switch \
+                 back puts back the rest"
+            );
+            ctx.log.file_only(&closing);
+            return Err(closing);
         }
         // Unsaved past step 2, it reads "running": the next switch refuses, the safe side.
         let _ = ctx.save(State::Undone, n);
@@ -510,9 +538,10 @@ fn flag(ctx: &mut SwitchCtx) -> Result<Said, String> {
     Ok(Said::new("wrote moa.toml and the switch flag").with(details))
 }
 
-fn undo_flag(ctx: &SwitchCtx) -> String {
+fn undo_flag(ctx: &SwitchCtx) -> (String, bool) {
     let r = &ctx.record;
     let mut said = Vec::new();
+    let mut ok = true;
     let gone = |p: &Path| match fs::remove_file(p) {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -526,8 +555,12 @@ fn undo_flag(ctx: &SwitchCtx) -> String {
                 "the switch flag couldn't be removed: remove {} yourself",
                 tilde(&flag.to_string_lossy(), ctx.paths.home())
             ));
+            ok = false;
         }
-        said.extend(keep_spools(ctx));
+        if let Some((line, kept)) = keep_spools(ctx) {
+            said.push(line);
+            ok &= kept;
+        }
     }
     if r.toml_written {
         let file = ctx.paths.config_file();
@@ -537,30 +570,41 @@ fn undo_flag(ctx: &SwitchCtx) -> String {
             said.push("moa.toml was changed meanwhile, so it stays".into());
         } else if !gone(&file) {
             said.push("moa.toml couldn't be removed".into());
+            ok = false;
         } else if let Some(bak) = &r.toml_bak {
             match fs::rename(bak, &file) {
                 Ok(()) => said.push("put the old moa.toml back".into()),
-                Err(_) => said.push(format!(
-                    "the old moa.toml couldn't be put back; it is {}",
-                    tilde(&bak.to_string_lossy(), ctx.paths.home())
-                )),
+                Err(_) => {
+                    said.push(format!(
+                        "the old moa.toml couldn't be put back; it is {}",
+                        tilde(&bak.to_string_lossy(), ctx.paths.home())
+                    ));
+                    ok = false;
+                }
             }
         } else {
             said.push("removed moa.toml".into());
         }
     } else if let Some(bak) = &r.toml_bak {
         // Moved aside, the new one never written.
-        let _ = fs::rename(bak, ctx.paths.config_file());
-        said.push("put the old moa.toml back".into());
+        if fs::rename(bak, ctx.paths.config_file()).is_ok() {
+            said.push("put the old moa.toml back".into());
+        } else {
+            said.push(format!(
+                "the old moa.toml couldn't be put back; it is {}",
+                tilde(&bak.to_string_lossy(), ctx.paths.home())
+            ));
+            ok = false;
+        }
     }
     // Once the flag is gone: no v1 moa may start in the real home from here.
     ctx.let_go();
-    said.join("; ")
+    (said.join("; "), ok)
 }
 
 /// What the spike's hooks spooled for v1 while the flag was up: kept with the backups, so no
 /// later switch drains these stale events into its brains.
-fn keep_spools(ctx: &SwitchCtx) -> Option<String> {
+fn keep_spools(ctx: &SwitchCtx) -> Option<(String, bool)> {
     let dir = ctx.record.backups.as_ref()?;
     let mut kept = 0;
     let mut left = Vec::new();
@@ -576,10 +620,16 @@ fn keep_spools(ctx: &SwitchCtx) -> Option<String> {
     }
     match (kept, left.is_empty()) {
         (0, true) => None,
-        (_, true) => Some("kept the hooks that came meanwhile with the backups".into()),
-        (_, false) => Some(format!(
-            "remove {} before you switch again: it holds hooks from this try",
-            left.join(" and ")
+        (_, true) => Some((
+            "kept the hooks that came meanwhile with the backups".into(),
+            true,
+        )),
+        (_, false) => Some((
+            format!(
+                "remove {} before you switch again: it holds hooks from this try",
+                left.join(" and ")
+            ),
+            false,
         )),
     }
 }
@@ -647,7 +697,7 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
     }))
 }
 
-fn undo_stop_console(ctx: &SwitchCtx) -> String {
+fn undo_stop_console(ctx: &SwitchCtx) -> (String, bool) {
     // A console whose command was kept but whose stop failed: still running its own
     // command, so nothing of the switch's is left on it.
     for c in &ctx.record.consoles {
@@ -687,9 +737,9 @@ fn undo_stop_console(ctx: &SwitchCtx) -> String {
         }
     }
     match (ctx.record.stopped.is_empty(), failed.is_empty()) {
-        (true, _) => String::new(),
-        (false, true) => "started the spike's moa again".into(),
-        (false, false) => failed.join("; "),
+        (true, _) => (String::new(), true),
+        (false, true) => ("started the spike's moa again".into(), true),
+        (false, false) => (failed.join("; "), false),
     }
 }
 
@@ -764,6 +814,8 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
                 ctx.save(State::Running, 5)?;
             }
             ctx.record.scope = Some(to.clone());
+            // Recorded before it's made, for a switch back this run's memory doesn't reach.
+            ctx.save(State::Running, 5)?;
             copy(&to).map_err(|_| "the default brain's scope file couldn't be copied")?;
             ctx.record.scope_copied = true;
             details.push(
@@ -798,23 +850,47 @@ fn set_aside(ctx: &mut SwitchCtx, b: &BrainName, db: &Path) -> Result<(), String
         .map_err(|e| format!("the {b} brain's backup folder couldn't be made: {e}"))?;
     let to = backups.join(format!("pre-switch-{}.db", ctx.stamp));
     let ends = ["", "-wal", "-shm", "-journal"];
-    for (from, end) in std::iter::once(db.to_path_buf())
+    let moves: Vec<(PathBuf, PathBuf, &str)> = std::iter::once(db.to_path_buf())
         .chain(sidecars(db))
         .zip(ends)
+        .filter(|(from, _)| from.symlink_metadata().is_ok())
+        .map(|(from, end)| {
+            let mut target = to.clone().into_os_string();
+            target.push(end);
+            (from, PathBuf::from(target), end)
+        })
+        .collect();
+    if moves
+        .iter()
+        .any(|(_, target, _)| target.symlink_metadata().is_ok())
     {
-        if from.symlink_metadata().is_err() {
-            continue;
-        }
-        let mut target = to.clone().into_os_string();
-        target.push(end);
-        let target = PathBuf::from(target);
-        if target.symlink_metadata().is_ok() {
-            return Err(format!("the {b} brain's old moa.db can't be moved aside"));
-        }
-        fs::rename(&from, &target)
+        return Err(format!("the {b} brain's old moa.db can't be moved aside"));
+    }
+    // Before anything moves: which files are this brain's, by inode (a rename keeps it), so
+    // a switch back after a cut here knows them, wherever each one is; and every move in the
+    // progress.
+    let dir = ctx
+        .record
+        .backups
+        .clone()
+        .ok_or_else(|| format!("the {b} brain's old moa.db can't be moved aside"))?;
+    let held: serde_json::Map<String, serde_json::Value> = moves
+        .iter()
+        .filter_map(|(from, _, end)| {
+            let ino = fs::symlink_metadata(from).ok()?.ino();
+            Some((end.to_string(), serde_json::Value::from(ino)))
+        })
+        .collect();
+    let mark = dir.join(format!("{b}.set-aside"));
+    write_if_changed(&mark, &serde_json::json!({ "files": held }).to_string())
+        .map_err(|_| format!("the {b} brain's old moa.db couldn't be moved aside"))?;
+    for (from, target, _) in &moves {
+        ctx.record.set_aside.push((from.clone(), target.clone()));
+    }
+    ctx.save(State::Running, 5)?;
+    for (from, target, _) in &moves {
+        fs::rename(from, target)
             .map_err(|_| format!("the {b} brain's old moa.db couldn't be moved aside"))?;
-        ctx.record.set_aside.push((from, target));
-        ctx.save(State::Running, 5)?;
     }
     Ok(())
 }
@@ -827,9 +903,10 @@ fn sessions_imported(report: &ImportReport) -> usize {
         .map_or(0, |t| t.imported)
 }
 
-fn undo_import(ctx: &SwitchCtx) -> String {
+fn undo_import(ctx: &SwitchCtx) -> (String, bool) {
     let r = &ctx.record;
     let mut said = Vec::new();
+    let mut ok = true;
     if let Some(copy) = &r.scope {
         // Only the switch's own copy goes, and the one it replaced comes back in its place.
         let spike_scope = ctx
@@ -845,40 +922,46 @@ fn undo_import(ctx: &SwitchCtx) -> String {
         }
         if let Some(bak) = &r.scope_bak
             && copy.symlink_metadata().is_err()
+            && fs::rename(bak, copy).is_err()
         {
-            let _ = fs::rename(bak, copy);
+            said.push(format!(
+                "the old default.md couldn't be put back; it is {}",
+                tilde(&bak.to_string_lossy(), ctx.paths.home())
+            ));
+            ok = false;
         }
     }
     let mut removed = 0;
-    for (brain, db, _) in r.imported.iter().rev() {
-        // Held since step 3, no moa can be on it. (Were it not held, a moa started on it
-        // meanwhile keeps its brain.)
-        let lock = if ctx.held(brain) {
-            Ok(None)
-        } else {
-            adopt::hold_brain(db)
-        };
-        match lock {
-            Ok(_lock) => {
-                adopt::remove_brain(db);
-                removed += 1;
-            }
-            Err(_) => said.push(format!(
-                "the {brain} brain's moa is running, so its new brain stays; stop it with: moa \
-                 shutdown --brain {brain}, then run moa switch back"
-            )),
-        }
+    // Every brain is held from step 3 to here (step 3's undo lets them go after this one),
+    // so no moa can be on one.
+    for (_, db, _) in r.imported.iter().rev() {
+        adopt::remove_brain(db);
+        removed += 1;
     }
     for dir in r.made_dirs.iter().rev() {
         // Only what the import left in it, and only if that's all: never a file of anyone's.
         let _ = fs::remove_dir(dir.join("backups"));
         let _ = fs::remove_dir(dir);
     }
+    // The files beside the DB first (they were recorded after it), the DB last. One whose
+    // move never happened (recorded before it) has nothing aside.
     let mut back = 0;
     for (from, to) in r.set_aside.iter().rev() {
+        if to.symlink_metadata().is_err() {
+            continue;
+        }
         if from.symlink_metadata().is_err() && fs::rename(to, from).is_ok() {
             back += 1;
+        } else {
+            ok = false;
         }
+    }
+    if !ok
+        && r.set_aside
+            .iter()
+            .any(|(_, to)| to.symlink_metadata().is_ok())
+    {
+        said.push("the old moa.db couldn't be put back".into());
     }
     if removed > 0 {
         said.insert(0, "removed the imported brains".into());
@@ -886,7 +969,7 @@ fn undo_import(ctx: &SwitchCtx) -> String {
     if back > 0 {
         said.push("put the old moa.db back".into());
     }
-    said.join("; ")
+    (said.join("; "), ok)
 }
 
 // --- steps 6 to 9: moa's daemons ------------------------------------------------------

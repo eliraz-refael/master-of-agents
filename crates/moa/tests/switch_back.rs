@@ -1105,3 +1105,144 @@ fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
     );
     assert!(r.flag().exists());
 }
+
+/// F1: a set-aside cut after the old `moa.db` moved and before its `-wal` did leaves the
+/// brain split. Its mark, written before anything moved, proves the `-wal` at the place the
+/// brain's own: switch back puts the brain back whole.
+#[test]
+fn a_cut_set_aside_rejoins() {
+    let r = rig();
+    r.spike_servers();
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let pre = || {
+        r.tb.paths()
+            .backups("work")
+            .join(format!("pre-switch-{}.db", stamp(&r)))
+    };
+    let aside = wait_for(LIMIT, || {
+        (pre().exists() && with_end(&pre(), "-wal").exists()).then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    // As a cut between the two moves leaves it: the DB aside, its log still at its place.
+    fs::rename(with_end(&pre(), "-wal"), with_end(&work_db, "-wal")).unwrap();
+
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
+    assert_eq!(fs::read(with_end(&work_db, "-wal")).unwrap(), b"its log");
+    assert!(!pre().exists());
+}
+
+/// F2: an undo that couldn't put something back (here moa.toml, in a folder made read-only
+/// while the switch ran) leaves the switch `stopped`: the next switch refuses, and switch
+/// back puts back the rest.
+#[test]
+fn a_failed_undo_leaves_the_switch_for_switch_back() {
+    let r = rig();
+    r.spike_servers();
+    let old = "# an earlier moa.toml\n";
+    fs::write(r.moa_toml(), old).unwrap();
+    let consoles = [
+        ("default", r.console("default")),
+        ("work", r.console("work")),
+    ];
+    let work = r.tb.paths().brain_dir("work");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o500)).unwrap();
+    let config = r.tb.paths().config_dir();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let second = wait_for(LIMIT, || {
+        (r.progress()["imported"] == json!(["default"])).then_some(())
+    });
+    assert!(second.is_some(), "{}", r.progress());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(release(&fifo, &mut switch), "the work import never paused");
+    let o = ended(switch);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(stdout.contains("moa.toml couldn't be removed"), "{stdout}");
+    assert!(
+        err(&o).contains("moa switch back puts back the rest"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(r.progress()["state"], "stopped", "{}", r.progress());
+
+    let again = r.switch(&[]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        err(&again).contains("an earlier switch stopped at step 5/9; run moa switch back first"),
+        "{}",
+        err(&again)
+    );
+
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read_to_string(r.moa_toml()).unwrap(), old);
+    let baks: Vec<_> = fs::read_dir(&config)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
+        .collect();
+    assert!(baks.is_empty(), "{baks:?}");
+    assert!(r.v1_dbs().is_empty(), "{:?}", r.v1_dbs());
+    for (b, before) in &consoles {
+        assert_eq!(r.console(b).start, before.start, "{b}");
+    }
+    assert!(!r.flag().exists());
+    assert_eq!(r.progress()["state"], "undone");
+}
+
+/// A switch cut short in its import, with progress saying step 5 copied the spike's scope
+/// file to `default.md` where there was none, and `default.md` as given.
+fn cut_with_a_scope_copy(r: &Rig, text: Option<&str>) -> PathBuf {
+    let (switch, _fifo) = paused_switch(r);
+    cut_short(switch);
+    let scope = r.root().join(".config/moa/default.md");
+    let spike_scope = fs::read_to_string(r.spike.join("master-chat/private-scope.md")).unwrap();
+    fs::write(&scope, text.unwrap_or(&spike_scope)).unwrap();
+    let switch_dir = r.tb.paths().data_dir().join("switch");
+    let file = switch_dir.join(stamp(r)).join("progress");
+    let mut p: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    p["scope_copy"] = json!(scope);
+    fs::write(&file, p.to_string()).unwrap();
+    scope
+}
+
+/// F4: the `default.md` the switch copied where none was goes again, while it is the spike's
+/// scope text still.
+#[test]
+fn the_scope_copy_the_switch_made_is_taken_back() {
+    let r = rig();
+    r.spike_servers();
+    let scope = cut_with_a_scope_copy(&r, None);
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(!scope.exists(), "{}", out(&o));
+    assert!(stamp_dir(&r).join("default.md.switch").exists());
+}
+
+/// F4: a `default.md` edited since the copy is the user's: it stays.
+#[test]
+fn an_edited_scope_copy_stays() {
+    let r = rig();
+    r.spike_servers();
+    let scope = cut_with_a_scope_copy(&r, Some("what I wrote since\n"));
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read_to_string(&scope).unwrap(), "what I wrote since\n");
+}

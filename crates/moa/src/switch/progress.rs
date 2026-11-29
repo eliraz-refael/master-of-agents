@@ -75,6 +75,9 @@ pub struct Progress {
     /// A switch back's own progress, once one began.
     #[serde(default)]
     pub back: Option<BackRun>,
+    /// The scope file step 5 copies to `~/.config/moa/default.md`, recorded before the copy.
+    #[serde(default)]
+    pub scope_copy: Option<PathBuf>,
 }
 
 /// A spike panel step 1 saw: its brain and its pane.
@@ -206,6 +209,7 @@ mod tests {
             consoles: vec![],
             panels: vec![],
             back: None,
+            scope_copy: None,
         };
         save(&dir, &p).unwrap();
         point(&paths, &p.stamp).unwrap();
@@ -246,6 +250,7 @@ mod tests {
             consoles: vec![],
             panels: vec![],
             back: None,
+            scope_copy: None,
         };
         let dir = switch_dir(paths).join(&p.stamp);
         std::fs::create_dir_all(&dir).unwrap();
