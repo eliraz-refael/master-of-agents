@@ -39,9 +39,6 @@ impl SwitchLog {
     /// the switch half-way.
     pub fn line(&self, text: &str) {
         let _ = writeln!(std::io::stdout(), "{text}");
-        if let Some(mut f) = self.file.as_ref() {
-            let at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ");
-            let _ = writeln!(f, "{at} {text}");
-        }
+        self.file_only(text);
     }
 }

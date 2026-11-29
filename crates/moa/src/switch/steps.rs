@@ -697,10 +697,8 @@ fn undo_stop_console(ctx: &SwitchCtx) -> String {
 
 /// The accounts the import resolves the spike's strings with: the moa.toml's, numbered as
 /// the proposal numbers them.
-fn account_map(plan: &Plan, home: &Path) -> Result<AccountMap, String> {
-    let config = Config::parse(&plan.proposal.to_toml(), home)
-        .map_err(|e| format!("the moa.toml it would write doesn't load: {e}"))?;
-    Ok(AccountMap::from_config(&config, home).with_numbering(plan.proposal.numbered()))
+fn account_map(plan: &Plan, config: &Config, home: &Path) -> AccountMap {
+    AccountMap::from_config(config, home).with_numbering(plan.proposal.numbered())
 }
 
 /// Imports each brain while holding its lock (adopt's import), an old v1 DB moved aside
@@ -708,6 +706,8 @@ fn account_map(plan: &Plan, home: &Path) -> Result<AccountMap, String> {
 fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
     let home = ctx.paths.home().to_path_buf();
     let mut details = Vec::new();
+    let config = Config::parse(&ctx.plan.proposal.to_toml(), &home)
+        .map_err(|e| format!("the moa.toml it would write doesn't load: {e}"))?;
     for at in ctx.plan.brains.clone() {
         let b = at.name.as_str();
         let db = ctx.paths.db(b);
@@ -720,7 +720,7 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
             tz_spec,
             now: adopt::now(),
             brain: b.to_string(),
-            accounts: account_map(&ctx.plan, &home)?,
+            accounts: account_map(&ctx.plan, &config, &home),
             ids: IdSource::Derived,
             transcript: find_transcript,
         };
@@ -1143,7 +1143,11 @@ fn verify(ctx: &mut SwitchCtx) -> Result<Said, String> {
             let mut client = connect(ctx, b, false).await?;
             let ls = call(&mut client, b, Op::SessionLs { all: true }).await?;
             let running = crate::front::ensure(&mut client, &tmux, &log).await?;
-            Ok::<_, String>((ls.as_array().map_or(0, Vec::len), running))
+            // Only sessions count: an untracked tab's row is no imported session.
+            let sessions = ls.as_array().map_or(0, |rows| {
+                rows.iter().filter(|r| r.get("untracked").is_none()).count()
+            });
+            Ok::<_, String>((sessions, running))
         })?;
         let want = sessions_imported(report);
         if listed < want {
