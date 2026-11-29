@@ -211,11 +211,52 @@ fn gather<'a>(home: &SpikeHome, brains: &'a [SpikeBrainAt], overrides: &Override
     }
 }
 
+impl Gathered<'_> {
+    /// The accounts in `account #n` order, with the stores they were found at.
+    fn numbering(&self) -> Vec<ResolvedAccount> {
+        self.accounts
+            .found
+            .iter()
+            .map(|f| ResolvedAccount {
+                name: f.name.clone(),
+                store: f.store.clone(),
+                kind: f.kind,
+            })
+            .collect()
+    }
+}
+
+/// What [`Proposal::build`] found: the proposal, or every reason the switch can't carry the
+/// spike's config over; and the accounts in `account #n` order either way.
+pub struct Built {
+    pub proposal: Result<Proposal, Vec<String>>,
+    /// The accounts the spike mentions, in `account #n` order, each with the store it was
+    /// found at (if any): the numbers the refusals use, known even when the proposal is
+    /// refused. A proposal's accounts are these, in this order.
+    pub numbering: Vec<ResolvedAccount>,
+}
+
 impl Proposal {
     /// The moa.toml for the spike at `home` with these `brains`, or every reason the switch
-    /// can't carry the spike's config over. `path_env` is where launchers are looked for;
-    /// `names` shows account names in the refusals.
+    /// can't carry the spike's config over, with the accounts' numbering. `path_env` is where
+    /// launchers are looked for; `names` shows account names in the refusals.
     pub fn build(
+        home: &SpikeHome,
+        brains: &[SpikeBrainAt],
+        overrides: &Overrides,
+        path_env: Option<&OsStr>,
+        names: bool,
+    ) -> Built {
+        let gathered = gather(home, brains, overrides);
+        let numbering = gathered.numbering();
+        Built {
+            proposal: Self::from_gathered(gathered, home, brains, overrides, path_env, names),
+            numbering,
+        }
+    }
+
+    fn from_gathered(
+        gathered: Gathered<'_>,
         home: &SpikeHome,
         brains: &[SpikeBrainAt],
         overrides: &Overrides,
@@ -248,7 +289,7 @@ impl Proposal {
             seen,
             skipped,
             refusals: more,
-        } = gather(home, brains, overrides);
+        } = gathered;
         refusals.extend(more);
 
         for &(i, j) in &accounts.clashes {
@@ -390,26 +431,6 @@ impl Proposal {
                     .chain(&a.except)
                     .chain(&a.only)
             }))
-    }
-
-    /// The accounts the spike mentions, in `account #n` order, each with the store it was
-    /// found at (if any): the numbers the refusals use, known even when the proposal is
-    /// refused. A proposal's accounts are these, in this order.
-    pub fn numbering(
-        home: &SpikeHome,
-        brains: &[SpikeBrainAt],
-        overrides: &Overrides,
-    ) -> Vec<ResolvedAccount> {
-        gather(home, brains, overrides)
-            .accounts
-            .found
-            .into_iter()
-            .map(|f| ResolvedAccount {
-                name: f.name,
-                store: f.store,
-                kind: f.kind,
-            })
-            .collect()
     }
 
     /// The account names in `account #n` order: `accounts`, then the `skipped` names that

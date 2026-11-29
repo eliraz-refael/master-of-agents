@@ -192,7 +192,19 @@ impl Home {
     fn build(&self, o: &Overrides, names: bool) -> Result<Proposal, Vec<String>> {
         let home = self.home();
         let path = self.path_env();
-        Proposal::build(&home, &home.brains(), o, Some(&path), names)
+        Proposal::build(&home, &home.brains(), o, Some(&path), names).proposal
+    }
+
+    /// The accounts in `account #n` order, as `build` numbers them, refused or not.
+    fn numbering(&self) -> Vec<(String, Option<PathBuf>)> {
+        let home = self.home();
+        let path = self.path_env();
+        let built = Proposal::build(&home, &home.brains(), &no_overrides(), Some(&path), false);
+        built
+            .numbering
+            .into_iter()
+            .map(|a| (a.name, a.store))
+            .collect()
     }
 }
 
@@ -412,25 +424,20 @@ fn an_account_with_no_store_is_unresolved() {
 fn the_numbering_is_the_proposals_refused_or_not() {
     let h = Home::new();
     h.typical();
-    let home = h.home();
-    let numbering = || {
-        let n = Proposal::numbering(&home, &home.brains(), &no_overrides());
-        n.into_iter().map(|a| (a.name, a.store)).collect::<Vec<_>>()
-    };
     let p = h.build(&no_overrides(), true).unwrap();
     let proposed: Vec<_> = p
         .accounts
         .iter()
         .map(|a| (a.name.to_string(), Some(a.store.clone())))
         .collect();
-    assert_eq!(numbering(), proposed);
+    assert_eq!(h.numbering(), proposed);
     assert_eq!(
         p.numbered(),
         ["claude-acct-a", "claude-acct-b", "claude-x", "claude-y"]
     );
 
     h.default_db(&["claude-ghost", "claude-acct-a"], None);
-    let n = numbering();
+    let n = h.numbering();
     assert_eq!(n[0], ("claude-ghost".to_string(), None));
     assert_eq!(n[1].0, "claude-acct-a");
     let all = h.build(&no_overrides(), false).unwrap_err().join("\n");

@@ -67,6 +67,23 @@ fn store_for_and_index_of() {
     assert_eq!(m.seen(), ["acct-b", "acct-a"]);
 }
 
+/// Numbers given in advance hold however a map's own mentions run; only a mention is seen.
+#[test]
+fn a_numbering_given_in_advance_holds_and_only_mentions_are_seen() {
+    let t = home();
+    let m = map(t.path()).with_numbering(["acct-b", "acct-a", "codex"]);
+    assert_eq!(m.index_of("acct-a"), 2);
+    assert_eq!(m.index_of("ghost"), 4);
+    assert_eq!(m.index_of("codex"), 3);
+    assert_eq!(m.index_of("acct-a"), 2);
+    assert_eq!(m.index_of("other"), 5);
+    assert_eq!(m.seen(), ["acct-a", "ghost", "codex", "other"]);
+    let numbered: Vec<(usize, String)> = [(2, "acct-a"), (3, "codex"), (4, "ghost"), (5, "other")]
+        .map(|(n, a)| (n, a.to_string()))
+        .to_vec();
+    assert_eq!(m.seen_numbered(), numbered);
+}
+
 #[test]
 fn parse_flag_splits_and_expands_the_tilde() {
     let home = PathBuf::from("/h/me");

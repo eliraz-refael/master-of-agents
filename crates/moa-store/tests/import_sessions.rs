@@ -309,7 +309,12 @@ fn typical_brain_imports_cleanly() {
         ),
     );
     assert_eq!(acct, "acct-a");
-    assert_eq!(report.accounts, ["acct-a", "acct-b", "codex"]);
+    let named: Vec<(usize, &str)> = report
+        .accounts
+        .iter()
+        .map(|(n, a)| (*n, a.as_str()))
+        .collect();
+    assert_eq!(named, [(1, "acct-a"), (2, "acct-b"), (3, "codex")]);
 
     // Conversations.
     assert_eq!(col::<i64>(c, "SELECT count(*) FROM conversations"), 9);

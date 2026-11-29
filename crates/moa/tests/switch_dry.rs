@@ -7,8 +7,13 @@
 //! Typical fixtures: the default brain in the spike's own folder and `work` under
 //! `~/.local/share/moa`. Their accounts are the stores `<root>/.acct-a`, `<root>/.acct-b`
 //! and `<root>/.codex`.
+//!
+//! Every run is hermetic: `PATH` is `<root>/bin` alone (the stable `moa`, its `moactl`, and a
+//! `codex` that is never run), and `TMPDIR` is `<root>/tmp`, which must be empty again after
+//! each run.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -80,6 +85,11 @@ fn rig() -> Rig {
     fs::create_dir_all(&bin).unwrap();
     symlink(MOA, bin.join("moa")).unwrap();
     symlink(MOA, bin.join("moactl")).unwrap();
+    // The codex account's launcher, found on PATH; never run.
+    let codex = bin.join("codex");
+    fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(root.join("tmp")).unwrap();
     rig
 }
 
@@ -104,17 +114,43 @@ impl Rig {
     /// `moa switch --dry-run` with the spike and the stable `moa` given, and `more`.
     fn dry_run(&self, more: &[&str]) -> Output {
         let exe = self.root().join("bin/moa");
-        let mut cmd = Command::new(MOA);
-        cmd.env_clear().envs(self.tb.env());
-        cmd.args(["switch", "--dry-run", "--tz", TYPICAL_TZ])
+        let mut args: Vec<&OsStr> = ["--dry-run", "--exe"].map(OsStr::new).to_vec();
+        args.push(exe.as_os_str());
+        args.extend(more.iter().map(OsStr::new));
+        self.switch(&args)
+    }
+
+    /// `moa switch --tz … --spike <the copy> args…`, with the root's environment, `PATH` the
+    /// root's `bin` alone and `TMPDIR` the root's `tmp`, which is checked to be empty after.
+    fn switch(&self, args: &[&OsStr]) -> Output {
+        let o = Command::new(MOA)
+            .env_clear()
+            .envs(self.tb.env())
+            .env("PATH", self.root().join("bin"))
+            .env("TMPDIR", self.root().join("tmp"))
+            .args(["switch", "--tz", TYPICAL_TZ])
             .arg("--spike")
             .arg(&self.spike)
-            .arg("--exe")
-            .arg(&exe)
-            .args(more);
-        cmd.timeout(std::time::Duration::from_secs(30))
+            .args(args)
+            .timeout(std::time::Duration::from_secs(30))
             .output()
-            .unwrap()
+            .unwrap();
+        let left: Vec<_> = fs::read_dir(self.root().join("tmp")).unwrap().collect();
+        assert!(left.is_empty(), "temp files left behind: {left:?}");
+        o
+    }
+
+    /// What no output without `--names` may hold: any fixture text, an account's name, or a
+    /// path of the root's (the exe's folder among them).
+    fn assert_hidden(&self, all: &str, more: &[&str]) {
+        for token in SpikeFixture::brain(Scenario::Typical).tokens() {
+            assert!(!all.contains(&token), "{token:?} in:\n{all}");
+        }
+        let base = self.root().file_name().unwrap().to_str().unwrap();
+        let bin = self.root().join("bin").display().to_string();
+        for hidden in ["acct-a", "acct-b", base, &bin, "~/bin"].iter().chain(more) {
+            assert!(!all.contains(hidden), "{hidden:?} in:\n{all}");
+        }
     }
 
     /// Every file, folder and link under the root: its kind and, for a file, a hash of its
@@ -147,9 +183,13 @@ impl Rig {
     }
 }
 
-/// Every row of every table of a spike DB, read through a read-only connection.
+/// Every row of every table of a spike DB, opened `immutable` (the fixtures are closed), so
+/// the dump itself leaves no `-wal` or `-shm` beside it.
 fn dump(db: &Path) -> String {
-    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(no_sidecars(db), "{} has a sidecar file", db.display());
+    let uri = format!("file:{}?mode=ro&immutable=1", db.display());
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    let c = Connection::open_with_flags(uri, flags).unwrap();
     let tables: Vec<String> = c
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .unwrap()
@@ -178,6 +218,15 @@ fn dump(db: &Path) -> String {
     out
 }
 
+/// Whether SQLite keeps no file beside `db`: no `-wal`, `-shm` or `-journal`.
+fn no_sidecars(db: &Path) -> bool {
+    ["-wal", "-shm", "-journal"].iter().all(|x| {
+        let mut p = db.as_os_str().to_owned();
+        p.push(x);
+        fs::symlink_metadata(PathBuf::from(p)).is_err()
+    })
+}
+
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
@@ -199,8 +248,9 @@ fn section<'a>(text: &'a str, from: &str) -> &'a str {
 #[test]
 fn a_dry_run_reports_and_changes_nothing() {
     let r = rig();
-    let dumps: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
+    // The tree first: a dump taken before it could hide a file the run leaves.
     let before = r.tree();
+    let dumps: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
 
     let o = r.dry_run(&[]);
     let (stdout, stderr) = (out(&o), err(&o));
@@ -231,17 +281,34 @@ fn a_dry_run_reports_and_changes_nothing() {
     assert!(toml.contains("[brains.work]"), "{toml}");
     assert!(!stdout.contains(REFUSE), "{stdout}");
 
-    // Contents: no fixture's text, no account's name, no path of the root's.
-    let all = format!("{stdout}{stderr}");
-    for token in SpikeFixture::brain(Scenario::Typical).tokens() {
-        assert!(!all.contains(&token), "{token:?} in:\n{all}");
-    }
-    let base = r.root().file_name().unwrap().to_str().unwrap();
-    for hidden in ["acct-a", "acct-b", base] {
-        assert!(!all.contains(hidden), "{hidden:?} in:\n{all}");
-    }
+    // The codex launcher is on PATH, its path hidden; the default brain lists only the
+    // accounts it mentions (not the skipped `account #4`).
+    assert!(toml.contains("launcher = \"(on PATH, hidden)\""), "{toml}");
+    let default = section(&stdout, "== the default brain ==\n");
+    assert!(default.contains("  account #3\n"), "{default}");
+    assert!(!default.contains("account #4"), "{default}");
 
-    // Nothing changed: the root's files, and the spike's DBs row by row.
+    // Contents: no fixture's text, no account's name, no path of the root's; as JSON too.
+    r.assert_hidden(&format!("{stdout}{stderr}"), &[]);
+    let o = r.dry_run(&["--json"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["refusals"], serde_json::json!([]), "{v}");
+    assert_eq!(v["way_back"], serde_json::json!([]), "{v}");
+    assert!(
+        v["moa_toml"].as_str().unwrap().contains("account #1"),
+        "{v}"
+    );
+    r.assert_hidden(&format!("{}{}", out(&o), err(&o)), &[]);
+
+    // Nothing changed: the root's files, and the spike's DBs row by row. The DBs are in WAL
+    // mode and closed, and reading them left no `-wal` or `-shm` beside them.
+    for db in r.dbs() {
+        assert!(no_sidecars(&db), "{} has a sidecar file", db.display());
+        // The header's read and write versions are 2 in WAL mode.
+        let header = fs::read(&db).unwrap();
+        assert_eq!(header[18..20], [2, 2], "{} isn't in WAL mode", db.display());
+    }
     assert_eq!(r.tree(), before);
     let after: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
     assert_eq!(after, dumps);
@@ -275,6 +342,8 @@ fn a_dry_run_with_names_shows_the_accounts() {
     );
     assert!(toml.contains("moa_account = \"acct-b\""), "{toml}");
     assert!(!toml.contains("account #"), "{toml}");
+    let launcher = format!("launcher = \"{}\"", r.root().join("bin/codex").display());
+    assert!(toml.contains(&launcher), "{toml}");
 
     // As JSON: one entry per brain, the moa.toml and no refusals.
     let o = r.dry_run(&["--names", "--json"]);
@@ -285,7 +354,10 @@ fn a_dry_run_with_names_shows_the_accounts() {
     assert_eq!(brains[1]["brain"], "work");
     assert!(brains[0]["import"]["tables"].is_array(), "{v}");
     assert_eq!(brains[0]["compare"]["differences"], serde_json::json!([]));
-    assert_eq!(brains[0]["import"]["accounts"][0], "acct-a");
+    assert_eq!(
+        brains[0]["import"]["accounts"][0],
+        serde_json::json!([1, "acct-a"])
+    );
     assert!(
         v["moa_toml"]
             .as_str()
@@ -325,6 +397,12 @@ fn every_part_of_the_dry_run_numbers_an_account_the_same() {
         "account #3 is codex",
     ] {
         assert!(work.contains(line), "{line:?} in:\n{work}");
+    }
+    // A brain lists only the accounts it mentions, under the shared numbers.
+    let default = section(&stdout, "== the default brain ==\n");
+    assert!(default.contains("account #1 is acct-b"), "{default}");
+    for never in ["account #2", "account #3", "acct-a", "codex"] {
+        assert!(!default.contains(never), "{never:?} in:\n{default}");
     }
     let toml = &stdout[stdout.find("# moa.toml").expect(&stdout)..];
     let at = |t: &str| toml.find(t).unwrap_or_else(|| panic!("no {t} in:\n{toml}"));
@@ -367,8 +445,9 @@ fn a_dry_run_says_what_the_switch_would_refuse() {
     let lock = moa_platform::try_hold(paths.open_lock("default", true).unwrap())
         .unwrap()
         .expect("the lock is free");
-    let dumps: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
+    // The tree first: a dump taken before it could hide a file the run leaves.
     let before = r.tree();
+    let dumps: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
 
     let o = r.dry_run(&[]);
     let (stdout, stderr) = (out(&o), err(&o));
@@ -380,7 +459,7 @@ fn a_dry_run_says_what_the_switch_would_refuse() {
     for want in [
         "account #3 has no folder moa can find; pass --account NAME=STORE (--names shows the name)",
         "the work brain's work.env has no MOA_ACCOUNT; pass --moa-account work=NAME",
-        "put a moactl link beside ~/bin/moa first",
+        "put a moactl link beside the moa --exe names first",
         "moa is already switched over; moa switch back first",
         "the default brain's moa is running; stop it first with: moa shutdown --brain default",
     ] {
@@ -388,22 +467,15 @@ fn a_dry_run_says_what_the_switch_would_refuse() {
     }
     // The rest of the rehearsal still ran.
     assert_eq!(stdout.matches(MATCHES).count(), 2, "{stdout}");
-    let all = format!("{stdout}{stderr}");
-    let base = r.root().file_name().unwrap().to_str().unwrap();
-    for hidden in ["acct-a", "acct-b", "codex", base] {
-        assert!(!all.contains(hidden), "{hidden:?} in:\n{all}");
-    }
+    r.assert_hidden(&format!("{stdout}{stderr}"), &["codex"]);
+
+    // With names, the exe's path is shown.
+    let o = r.dry_run(&["--names"]);
+    let named = "the switch would refuse: put a moactl link beside ~/bin/moa first";
+    assert!(out(&o).contains(named), "{}", out(&o));
 
     // The switch itself stops at its preflight, with the same lines.
-    let o = Command::new(MOA)
-        .env_clear()
-        .envs(r.tb.env())
-        .args(["switch", "--yes", "--tz", TYPICAL_TZ])
-        .arg("--spike")
-        .arg(&r.spike)
-        .timeout(std::time::Duration::from_secs(30))
-        .output()
-        .unwrap();
+    let o = r.switch(&[OsStr::new("--yes")]);
     assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
     assert!(
         err(&o).contains("the switch can't start: moa is already switched over"),
@@ -415,4 +487,40 @@ fn a_dry_run_says_what_the_switch_would_refuse() {
     let after: Vec<String> = r.dbs().iter().map(|d| dump(d)).collect();
     assert_eq!(after, dumps);
     drop(lock);
+}
+
+/// A spike DB that can't be read stops that brain's rehearsal, says so, and the switch would
+/// refuse it; the other brain is still rehearsed, and nothing is left behind.
+#[test]
+fn a_brain_that_cant_be_read_stops_its_rehearsal_and_changes_nothing() {
+    let r = rig();
+    let [_, work] = r.dbs();
+    fs::write(
+        &work,
+        b"this is not a database, just some bytes to fill a page",
+    )
+    .unwrap();
+    let before = r.tree();
+
+    let o = r.dry_run(&[]);
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(o.status.success(), "{stdout}{stderr}");
+    let work = section(&stdout, "== the work brain ==\n");
+    assert!(
+        work.contains("the rehearsal stopped here: the work brain couldn't be read"),
+        "{work}"
+    );
+    assert!(!work.contains(MATCHES), "{work}");
+    let default = section(&stdout, "== the default brain ==\n");
+    assert!(default.contains(MATCHES), "{default}");
+    assert!(
+        stdout.contains(&format!("{REFUSE}the work brain couldn't be read")),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("nothing would stop the switch"),
+        "{stdout}"
+    );
+    r.assert_hidden(&format!("{stdout}{stderr}"), &[]);
+    assert_eq!(r.tree(), before);
 }

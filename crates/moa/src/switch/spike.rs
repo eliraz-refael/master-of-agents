@@ -10,7 +10,7 @@ use std::str::Chars;
 
 use moa_core::config::BrainName;
 use moa_store::file_name_of;
-use moa_store::import::open_spike_read_only;
+use moa_store::import::{ImportError, read_spike};
 
 /// Where the spike is, and the home its brains and accounts live in.
 #[derive(Clone, Debug)]
@@ -279,31 +279,33 @@ pub struct DbAccounts {
     pub skipped: Vec<String>,
 }
 
-/// Reads [`DbAccounts`] from a spike DB, opened read-only.
+/// Reads [`DbAccounts`] from a spike DB, opened read-only through `read_spike`, which leaves
+/// no file beside it.
 pub fn read_db_accounts(db: &Path) -> Result<DbAccounts, String> {
-    let unreadable = || format!("{} couldn't be read", file_name_of(db));
-    let conn = open_spike_read_only(db).map_err(|_| unreadable())?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT account FROM sessions WHERE trim(coalesce(account, '')) <> '' \
-             GROUP BY account ORDER BY min(rowid)",
-        )
-        .map_err(|_| unreadable())?;
-    let sessions = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        .map_err(|_| unreadable())?;
-    // A brain from before the meta table, or with no setup yet, skipped nobody.
-    let skipped = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'setup_skipped'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-        .unwrap_or_default();
-    Ok(DbAccounts { sessions, skipped })
+    read_spike(db, |conn, _| {
+        let sessions = conn
+            .prepare(
+                "SELECT account FROM sessions WHERE trim(coalesce(account, '')) <> '' \
+                 GROUP BY account ORDER BY min(rowid)",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        // A brain from before the meta table, or with no setup yet, skipped nobody.
+        let skipped = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'setup_skipped'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default();
+        Ok(DbAccounts { sessions, skipped })
+    })
+    .map_err(|e| match e {
+        ImportError::Changed => e.to_string(),
+        _ => format!("{} couldn't be read", file_name_of(db)),
+    })
 }
 
 /// Reads a `<brain>.env` file as the spike's launcher wrote it (`printf 'K=%q\n'`, then

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use jiff::tz::TimeZone;
 use moa_core::config::{Config, ConfigError};
-use moa_platform::{Paths, service};
+use moa_platform::Paths;
+use moa_platform::service::{self, ServiceError};
 use moa_store::accounts::{AccountMap, ResolvedAccount};
 
 use crate::adopt;
@@ -124,8 +125,7 @@ fn survey(args: &SwitchArgs, paths: &Paths) -> Result<Survey, String> {
     let brains = spike.brains();
     // The real switch runs in your own terminal and shows names (call 10).
     let names = args.names || !args.dry_run;
-    let proposal = Proposal::build(&spike, &brains, &overrides, path_env.as_deref(), names);
-    let numbering = Proposal::numbering(&spike, &brains, &overrides);
+    let built = Proposal::build(&spike, &brains, &overrides, path_env.as_deref(), names);
 
     let mut blocked = Vec::new();
     if paths.live_flag().symlink_metadata().is_ok() {
@@ -137,11 +137,11 @@ fn survey(args: &SwitchArgs, paths: &Paths) -> Result<Survey, String> {
         }
     }
     Ok(Survey {
-        exe: stable_exe(args.exe.as_deref(), home),
+        exe: stable_exe(args.exe.as_deref(), home, names),
         home: spike,
         brains,
-        proposal,
-        numbering,
+        proposal: built.proposal,
+        numbering: built.numbering,
         tz,
         blocked,
     })
@@ -158,9 +158,9 @@ impl Survey {
         out
     }
 
-    /// The accounts as the import and the export see them, numbered as the proposal numbers
-    /// them, so a report never calls one account by two numbers: the proposal's moa.toml
-    /// (L5), else, when it's refused, the accounts as they were found.
+    /// The accounts as the import and the export see them, numbered in advance as the
+    /// proposal numbers them, so a report never calls one account by two numbers: the
+    /// proposal's moa.toml (L5), else, when it's refused, the accounts as they were found.
     fn account_map(&self) -> Result<AccountMap, String> {
         let home = &self.home.home;
         let (map, order) = match &self.proposal {
@@ -183,27 +183,38 @@ impl Survey {
                 )
             }
         };
-        for name in order {
-            map.index_of(name);
-        }
-        Ok(map)
+        Ok(map.with_numbering(order))
     }
 }
 
 /// The moa the flag will name (L2): `service::stable_exe`'s, with a `moactl` beside it that
-/// is the same file.
-fn stable_exe(given: Option<&Path>, home: &Path) -> Result<PathBuf, String> {
-    let exe = service::stable_exe(given, home).map_err(|e| e.to_string())?;
+/// is the same file. Its path is shown only with `names`: it can carry the login name.
+fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf, String> {
+    let exe = match service::stable_exe(given, home) {
+        Ok(exe) => exe,
+        Err(ServiceError::NotAbsolute(_)) if !names => {
+            return Err("--exe must be a full path".into());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let (at, beside) = match (names, given.is_some()) {
+        (true, _) => (format!("at {}", tilde(&exe, home)), tilde(&exe, home)),
+        (false, true) => (
+            "where --exe points".to_string(),
+            "the moa --exe names".to_string(),
+        ),
+        (false, false) => (
+            "where the switch looks (--names shows it)".to_string(),
+            "the moa the switch would use (--names shows it)".to_string(),
+        ),
+    };
     if !exe.is_file() {
-        return Err(format!("there's no moa at {}", tilde(&exe, home)));
+        return Err(format!("there's no moa {at}"));
     }
     let moactl = exe.with_file_name("moactl");
     match (std::fs::canonicalize(&exe), std::fs::canonicalize(&moactl)) {
         (Ok(a), Ok(b)) if a == b => Ok(exe),
-        _ => Err(format!(
-            "put a moactl link beside {} first",
-            tilde(&exe, home)
-        )),
+        _ => Err(format!("put a moactl link beside {beside} first")),
     }
 }
 
@@ -232,7 +243,8 @@ pub fn switch(args: &SwitchArgs) -> Result<(), String> {
             Err("nothing was changed".into())
         }
         Ok(plan) => {
-            print!("{}", plan.proposal.render(true));
+            // A closed pipe is no reason to fail.
+            let _ = write!(std::io::stdout(), "{}", plan.proposal.render(true));
             Err("the switch's own steps aren't in this build yet; nothing was changed".into())
         }
     }

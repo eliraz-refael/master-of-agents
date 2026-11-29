@@ -37,9 +37,10 @@ pub struct ImportReport {
     pub source_name: String,
     pub tables: Vec<TableCounts>,
     pub notes: Vec<RecordNote>,
-    /// Account names in first-seen order. Printed only with `--names`.
+    /// The accounts the import mentioned, with their report numbers, by number. Names are
+    /// printed only with `--names`.
     #[serde(skip)]
-    pub accounts: Vec<String>,
+    pub accounts: Vec<(usize, String)>,
     /// Accounts the spike's setup skipped. Printed only with `--names`.
     #[serde(skip)]
     pub setup_skipped: Vec<String>,
@@ -80,11 +81,11 @@ impl ImportReport {
             };
             let _ = writeln!(out, "  {label}: {} {}: {}", n.table, n.key, n.reason);
         }
-        for (i, a) in self.accounts.iter().enumerate() {
+        for (n, a) in &self.accounts {
             if names {
-                let _ = writeln!(out, "  account #{} is {a}", i + 1);
+                let _ = writeln!(out, "  account #{n} is {a}");
             } else {
-                let _ = writeln!(out, "  account #{}", i + 1);
+                let _ = writeln!(out, "  account #{n}");
             }
         }
         if !self.setup_skipped.is_empty() {

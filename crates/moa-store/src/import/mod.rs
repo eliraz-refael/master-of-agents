@@ -106,6 +106,8 @@ pub enum ImportError {
     Store(StoreError),
     Sqlite(rusqlite::Error),
     Io(io::Error),
+    /// The spike DB was opened and written while it was read, so the read can't be trusted.
+    Changed,
 }
 
 impl fmt::Display for ImportError {
@@ -122,6 +124,9 @@ impl fmt::Display for ImportError {
             Self::Store(e) => write!(f, "{e}"),
             Self::Sqlite(e) => write!(f, "the database failed: {e}"),
             Self::Io(e) => write!(f, "a file could not be used: {e}"),
+            Self::Changed => {
+                f.write_str("the spike's brain changed while it was read; run it again")
+            }
         }
     }
 }
@@ -129,7 +134,7 @@ impl fmt::Display for ImportError {
 impl std::error::Error for ImportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::SpikeMissing(_) | Self::NotEmpty => None,
+            Self::SpikeMissing(_) | Self::NotEmpty | Self::Changed => None,
             Self::Store(e) => Some(e),
             Self::Sqlite(e) => Some(e),
             Self::Io(e) => Some(e),
@@ -154,6 +159,9 @@ impl From<io::Error> for ImportError {
 }
 
 /// Opens a spike DB read-only, waiting up to 5 s for a writer.
+///
+/// Opened this way, a WAL database with no `-wal` and `-shm` beside it gets both, and they
+/// stay: read a spike's own DB through [`read_spike`] instead, which leaves no file behind.
 pub fn open_spike_read_only(path: &Path) -> Result<Connection, ImportError> {
     let conn = Connection::open_with_flags(
         path,
@@ -163,14 +171,86 @@ pub fn open_spike_read_only(path: &Path) -> Result<Connection, ImportError> {
     Ok(conn)
 }
 
-/// Copies the spike DB to `dest` with `VACUUM INTO`. The spike DB is opened read-only and is
-/// never created: a missing one is `SpikeMissing`. Rows that live only in its `-wal` are copied.
+/// Runs `read` on the spike DB at `path`, opened read-only, and leaves no file beside it.
+///
+/// With a `-wal` there (a connection has the DB open, or one ended without cleaning up) it is
+/// a plain read-only open, which makes nothing new. With no `-wal` and no `-journal`, no
+/// connection has it open and the main file holds every commit, so it is opened `immutable`
+/// (no locks, no `-shm` or `-wal` made). A spike that opens the DB meanwhile could checkpoint
+/// under that read and tear it, and it would leave a `-wal`: then the result is thrown away
+/// and the DB read once more, the same way. When that read can't be trusted either, it is
+/// [`ImportError::Changed`]. `read` is told which attempt it is (0, then 1).
+pub fn read_spike<T>(
+    path: &Path,
+    read: impl FnMut(&Connection, usize) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
+    read_spike_with(path, read, |wal| wal.symlink_metadata().is_ok())
+}
+
+/// [`read_spike`], with how to tell that a `-wal` is there given (a seam for tests).
+fn read_spike_with<T>(
+    path: &Path,
+    mut read: impl FnMut(&Connection, usize) -> Result<T, ImportError>,
+    wal_there: impl Fn(&Path) -> bool,
+) -> Result<T, ImportError> {
+    let [wal, _, journal] = crate::sidecars(path);
+    for attempt in 0..2 {
+        if wal_there(&wal) || journal.symlink_metadata().is_ok() || !path.is_file() {
+            let conn = open_spike_read_only(path)?;
+            return read(&conn, attempt);
+        }
+        let conn = Connection::open_with_flags(
+            immutable_uri(path),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        let out = read(&conn, attempt);
+        drop(conn);
+        if !wal_there(&wal) {
+            return out;
+        }
+    }
+    Err(ImportError::Changed)
+}
+
+/// `file:<path>?mode=ro&immutable=1`, with the bytes a URI gives meaning to escaped.
+fn immutable_uri(path: &Path) -> String {
+    let mut uri = String::from("file:");
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii() && !matches!(b, b'%' | b'?' | b'#') {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    uri
+}
+
+/// Copies the spike DB to `dest` with `VACUUM INTO`, through [`read_spike`], and checks the
+/// copy (`PRAGMA quick_check`): a copy that fails it is [`ImportError::Changed`]. The spike
+/// DB is never created or changed: a missing one is `SpikeMissing`. Rows that live only in
+/// its `-wal` are copied.
 pub fn snapshot_spike(src: &Path, dest: &Path) -> Result<(), ImportError> {
     if !src.exists() {
         return Err(ImportError::SpikeMissing(src.to_path_buf()));
     }
-    let conn = open_spike_read_only(src)?;
-    crate::backup::vacuum_into(&conn, dest)?;
+    read_spike(src, |conn, attempt| {
+        if attempt > 0 {
+            // The first attempt's copy, thrown away.
+            for p in std::iter::once(dest.to_path_buf()).chain(crate::sidecars(dest)) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        crate::backup::vacuum_into(conn, dest)?;
+        Ok(())
+    })?;
+    let copy = open_spike_read_only(dest)?;
+    let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(ImportError::Changed);
+    }
     Ok(())
 }
 
@@ -510,7 +590,7 @@ pub fn import_spike(
         source_name,
         tables: run.tables,
         notes: run.notes,
-        accounts: env.accounts.seen(),
+        accounts: env.accounts.seen_numbered(),
         setup_skipped: run.setup_skipped,
     })
 }
@@ -518,6 +598,102 @@ pub fn import_spike(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A WAL-mode DB with one row, closed, so no `-wal` or `-shm` is left beside it.
+    fn quiescent_wal_db(dir: &Path) -> PathBuf {
+        let db = dir.join("brain.db");
+        let c = Connection::open(&db).unwrap();
+        c.pragma_update(None, "journal_mode", "WAL").unwrap();
+        c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        drop(c);
+        db
+    }
+
+    fn sidecars_there(db: &Path) -> Vec<PathBuf> {
+        crate::sidecars(db)
+            .into_iter()
+            .filter(|p| p.symlink_metadata().is_ok())
+            .collect()
+    }
+
+    fn count(conn: &Connection) -> Result<i64, ImportError> {
+        Ok(conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0))?)
+    }
+
+    #[test]
+    fn reading_a_quiescent_spike_db_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = quiescent_wal_db(dir.path());
+        assert_eq!(sidecars_there(&db), Vec::<PathBuf>::new());
+        assert_eq!(read_spike(&db, |c, _| count(c)).unwrap(), 1);
+        assert_eq!(sidecars_there(&db), Vec::<PathBuf>::new());
+        let snap = dir.path().join("snap/brain.db");
+        snapshot_spike(&db, &snap).unwrap();
+        assert_eq!(sidecars_there(&db), Vec::<PathBuf>::new());
+        // The plain read-only open is what made them.
+        drop(
+            open_spike_read_only(&db)
+                .unwrap()
+                .query_row("SELECT 1", [], |_| Ok(())),
+        );
+        assert!(!sidecars_there(&db).is_empty());
+    }
+
+    /// The `-wal` seen at each check, in turn: before a read, then after it.
+    fn wal_answers(answers: &[bool]) -> impl Fn(&Path) -> bool + '_ {
+        let next = std::cell::Cell::new(0);
+        move |_| {
+            let i = next.get();
+            next.set(i + 1);
+            answers[i]
+        }
+    }
+
+    #[test]
+    fn a_wal_that_appears_during_the_read_means_one_more_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = quiescent_wal_db(dir.path());
+        let mut attempts = Vec::new();
+        // Before 0: none; after 0: one appeared; before 1: there, so a plain open, trusted.
+        let n = read_spike_with(
+            &db,
+            |c, attempt| {
+                attempts.push(attempt);
+                count(c)
+            },
+            wal_answers(&[false, true, true]),
+        )
+        .unwrap();
+        assert_eq!((n, attempts), (1, vec![0, 1]));
+
+        // A `-wal` that comes and goes around both reads: neither can be trusted.
+        let mut attempts = Vec::new();
+        let r = read_spike_with(
+            &db,
+            |c, attempt| {
+                attempts.push(attempt);
+                count(c)
+            },
+            wal_answers(&[false, true, false, true]),
+        );
+        assert!(matches!(r, Err(ImportError::Changed)), "{r:?}");
+        assert_eq!(attempts, [0, 1]);
+        assert_eq!(
+            ImportError::Changed.to_string(),
+            "the spike's brain changed while it was read; run it again"
+        );
+    }
+
+    #[test]
+    fn a_path_with_uri_characters_opens_immutable() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("a?b#c%d é");
+        std::fs::create_dir(&odd).unwrap();
+        let db = quiescent_wal_db(&odd);
+        assert_eq!(read_spike(&db, |c, _| count(c)).unwrap(), 1);
+        assert_eq!(sidecars_there(&db), Vec::<PathBuf>::new());
+    }
 
     #[test]
     fn sequential_ids_count_up_in_order() {

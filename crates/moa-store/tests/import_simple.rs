@@ -234,7 +234,12 @@ fn simple_tables_import() {
     );
 
     assert_eq!(report.setup_skipped, ["acct-c"]);
-    assert_eq!(report.accounts, ["acct-a", "acct-b", "codex"]);
+    let named: Vec<(usize, &str)> = report
+        .accounts
+        .iter()
+        .map(|(n, a)| (*n, a.as_str()))
+        .collect();
+    assert_eq!(named, [(1, "acct-a"), (2, "acct-b"), (3, "codex")]);
     assert!(report.notes.iter().any(|n| {
         n.table == "meta"
             && n.level == Level::Info
