@@ -309,7 +309,10 @@ pub fn tmux_conf(moa_tmux: &Path, brew: Option<&Path>) -> String {
 pub fn homebrew_conf(tmux: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(tmux).unwrap_or_else(|_| tmux.to_path_buf());
     let parts: Vec<Component> = real.components().collect();
-    let cellar = parts.iter().position(|c| c.as_os_str() == "Cellar")?;
+    // `<prefix>/Cellar/tmux/<version>/...`: a folder merely named `Cellar` isn't Homebrew's.
+    let cellar = parts
+        .windows(2)
+        .position(|w| w[0].as_os_str() == "Cellar" && w[1].as_os_str() == "tmux")?;
     let prefix: PathBuf = parts[..cellar].iter().collect();
     Some(prefix.join("etc/tmux.conf"))
 }

@@ -149,6 +149,8 @@ fn homebrews_config_is_found_from_its_cellar() {
         None
     );
     assert_eq!(homebrew_conf(Path::new("/usr/bin/tmux")), None);
+    // A folder merely named `Cellar` isn't Homebrew's.
+    assert_eq!(homebrew_conf(Path::new("/src/Cellar/bin/tmux")), None);
 
     // `<prefix>/bin/tmux` is a link into the Cellar: it's followed.
     let sb = Sandbox::without_server().unwrap();
