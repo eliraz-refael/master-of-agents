@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use moa_client::{Client, ClientError, ClientOptions, OnMismatch, UPGRADE_WAIT};
+use moa_client::{Client, ClientOptions, OnMismatch, UPGRADE_WAIT};
+use moa_core::cockpit::tab_name;
 use moa_core::config::{BrainName, Config};
 use moa_core::folders::tilde;
 use moa_core::panel::View;
@@ -42,12 +43,26 @@ use super::SwitchArgs;
 use super::log::SwitchLog;
 use super::progress::{self, Progress, State};
 use super::spike::SpikeHome;
-use super::spike_tmux::Server;
+use super::spike_tmux::{Server, no_server};
 use super::steps::{IDLE, START_OPTION};
 use crate::adopt::{self, ExportFailed};
 
-/// What every way back that went through ends with.
-pub const BACK: &str = "the spike is back: run moa (and moa <brain>) in a new terminal tab";
+/// What every way back that went through ends with, naming the brains: `the spike is
+/// back: run moa (and moa work) in a new terminal tab`.
+fn back_line(brains: &[BrainName]) -> String {
+    let others: Vec<String> = brains
+        .iter()
+        .filter(|b| **b != BrainName::default_brain())
+        .map(|b| format!("moa {b}"))
+        .collect();
+    match others.is_empty() {
+        true => "the spike is back: run moa in a new terminal tab".into(),
+        false => format!(
+            "the spike is back: run moa (and {}) in a new terminal tab",
+            others.join(", ")
+        ),
+    }
+}
 
 /// What a home with nothing to take back is told.
 const ALREADY_BACK: &str = "the spike is already back: there's nothing to undo";
@@ -92,8 +107,13 @@ struct Back {
     /// The switch's folder, `switch/<stamp>/`.
     dir: PathBuf,
     log: SwitchLog,
+    /// The switch's own state, before any switch back began.
+    switch_state: State,
     /// moa's daemons ran on the real brains: the switch got to step 6.
     ran: bool,
+    /// The brains a moa was found running on (step 1, kept in the progress): they ran,
+    /// whatever the switch's step says.
+    ran_brains: Vec<BrainName>,
     brains: Vec<BrainAt>,
     config: Option<Config>,
     spike: Option<PathBuf>,
@@ -170,11 +190,13 @@ impl Back {
         let p = match p {
             None if !flag => return Ok(None),
             None => {
-                return Err(
-                    "the switch flag is there but the switch's progress file isn't, \
-                            so moa can't tell what the switch changed; nothing was changed"
-                        .into(),
-                );
+                return Err(format!(
+                    "the switch flag ({}) is there but the switch's progress file isn't, so moa \
+                     can't tell what the switch changed; nothing was changed. If no brain was \
+                     imported (there's no moa.db under ~/.local/share/moa/), removing the flag \
+                     is safe",
+                    tilde(&paths.live_flag().to_string_lossy(), paths.home())
+                ));
             }
             Some(p)
                 if !flag && (p.state == State::Undone || progress::changed_nothing(&p, paths)) =>
@@ -230,10 +252,24 @@ impl Back {
                 BrainAt { name, spike_db }
             })
             .collect();
+        // A switch back cut short: the switch's own state is the one it began from.
+        let switch_state = match (&p.state, &p.back) {
+            (State::Backing, Some(run)) => run.from,
+            (State::Backing, None) => State::Stopped,
+            (state, _) => *state,
+        };
+        let ran_brains = p
+            .back
+            .iter()
+            .flat_map(|run| run.ran.iter())
+            .filter_map(|b| BrainName::parse(b).ok())
+            .collect();
         Ok(Some(Back {
             dir: progress::switch_dir(paths).join(&p.stamp),
             log: SwitchLog::open(paths),
-            ran: p.state == State::Done || p.step >= 6,
+            switch_state,
+            ran: switch_state == State::Done || p.step >= 6,
+            ran_brains,
             tmux: moa_platform::which("tmux", path_env.as_deref()),
             paths: paths.clone(),
             p,
@@ -248,11 +284,51 @@ impl Back {
         tilde(&p.to_string_lossy(), self.paths.home())
     }
 
+    /// Whether a moa ran on brain `b`'s v1 brain: the switch got to step 6, or one was found
+    /// running.
+    fn brain_ran(&self, b: &BrainName) -> bool {
+        self.ran || self.ran_brains.contains(b)
+    }
+
+    /// Whether a moa ran at all, and so may have taken the spike's terminal servers.
+    fn any_ran(&self) -> bool {
+        self.ran || !self.ran_brains.is_empty()
+    }
+
+    fn imported(&self, b: &BrainName) -> bool {
+        self.p.imported.iter().any(|n| n == b.as_str())
+    }
+
+    /// Saves where this switch back is. `Err` only when `first` (nothing changed yet): a
+    /// switch back the progress doesn't show would let a new switch start over it.
+    fn save_back(&mut self, step: u8, first: bool) -> Result<(), String> {
+        let run = self.p.back.get_or_insert(progress::BackRun {
+            from: self.switch_state,
+            step: 0,
+            ran: Vec::new(),
+        });
+        run.step = step;
+        run.ran = self.ran_brains.iter().map(|b| b.to_string()).collect();
+        self.p.state = State::Backing;
+        match progress::save(&self.dir, &self.p) {
+            Ok(()) => Ok(()),
+            Err(_) if first => {
+                Err("the switch's progress couldn't be saved; nothing was changed".into())
+            }
+            Err(_) => {
+                self.log
+                    .line("  the switch's progress couldn't be saved; it goes on");
+                Ok(())
+            }
+        }
+    }
+
     fn run_all(&mut self) -> Result<(), String> {
         self.log.line(&format!(
             "switching back from the switch of {}",
             self.p.stamp
         ));
+        self.save_back(0, true)?;
         let steps: [StepFn; STEPS as usize] = [
             Back::stop,
             Back::keep,
@@ -269,6 +345,7 @@ impl Back {
                     for d in &said.details {
                         self.log.line(&format!("  {d}"));
                     }
+                    self.save_back(n as u8, false)?;
                 }
                 Err(line) => {
                     self.log.line(&format!("step {n}/{STEPS} failed: {line}"));
@@ -281,6 +358,15 @@ impl Back {
                 }
             }
         }
+        // A hook that raced the flag's removal: kept too, so no spool is left stale.
+        let late = self.keep_spools()?;
+        if late > 0 {
+            self.log.line(&format!(
+                "  {} came while moa was stopped; they're kept in {}/",
+                plural(late, "hook", "hooks"),
+                self.shown(&self.dir)
+            ));
+        }
         // Taken back: no switch to take back again, and nothing in the next one's way.
         self.p.state = State::Undone;
         if progress::save(&self.dir, &self.p).is_err() {
@@ -289,18 +375,54 @@ impl Back {
                  left to do",
             );
         }
-        self.log.line(BACK);
+        let names: Vec<BrainName> = self.brains.iter().map(|at| at.name.clone()).collect();
+        self.log.line(&back_line(&names));
         Ok(())
     }
 
     // --- step 1 --------------------------------------------------------------------
 
-    /// Ends the spike's panels (once moa ran: a freeze follows), stops each brain's moa and
+    /// Ends the spike's panels when a moa ran (a freeze follows), stops each brain's moa and
     /// takes it off the login items; each brain is held from here to the flag's removal, so
-    /// no moa an agent's forwarded `moactl` starts can take one meanwhile.
+    /// no moa an agent's forwarded `moactl` starts can take one meanwhile. A moa found
+    /// running counts as one that ran on its brain, as the progress then keeps.
     fn stop(&mut self) -> Result<Said, String> {
         let mut details = Vec::new();
-        if self.ran {
+        let rt = crate::ctl::runtime()?;
+        // Who runs, first: a moa found running means the spike's panels go before its brain
+        // is frozen.
+        let mut clients = Vec::new();
+        for at in &self.brains {
+            let b = &at.name;
+            if self.locks.iter().any(|(n, _)| n == b) {
+                continue;
+            }
+            if let Some(client) = rt.block_on(running_daemon(&self.paths, b))? {
+                if !self.ran_brains.contains(b) {
+                    self.ran_brains.push(b.clone());
+                }
+                clients.push((b.clone(), client));
+            }
+        }
+        if !clients.is_empty() {
+            self.save_back(0, false)?;
+        }
+        for (b, _) in &clients {
+            if !self.ran && !self.imported(b) {
+                details.push(format!(
+                    "a moa ran on the {b} brain before its import finished; its moa.db is put \
+                     away next"
+                ));
+            }
+        }
+        if self.any_ran() && !self.p.panels.is_empty() {
+            if self.tmux.is_none() {
+                return Err(
+                    "there's no tmux on your PATH, so the spike's panels can't be closed before \
+                     its brains are kept; nothing was changed"
+                        .into(),
+                );
+            }
             let ended = self.end_spike_panels()?;
             if ended > 0 {
                 details.push(format!(
@@ -309,16 +431,17 @@ impl Back {
                 ));
             }
         }
-        let rt = crate::ctl::runtime()?;
         let mut stopped = 0;
+        for (b, mut client) in clients {
+            rt.block_on(client.shutdown())
+                .map_err(|e| format!("the {b} brain's moa didn't stop: {e}"))?;
+            stopped += 1;
+        }
         let mut unlisted = 0;
         for at in &self.brains {
             let b = &at.name;
             if self.locks.iter().any(|(n, _)| n == b) {
                 continue;
-            }
-            if rt.block_on(stop_daemon(&self.paths, b))? {
-                stopped += 1;
             }
             let lock = adopt::take_lock(&self.paths, b)?;
             self.locks.push((b.clone(), lock));
@@ -342,15 +465,16 @@ impl Back {
         .with(details))
     }
 
-    /// The spike's panels step 1 saw, ended and waited for: one may hold a spike DB open, and
-    /// a program holding the frozen file would later remove the new one's `-wal` as it
-    /// closes. Never an agent (`agent`), one bound to a session, or a console moa stopped
-    /// (it runs nothing); the same guards as step 7's.
+    /// The spike's panels step 1 saw, ended and waited for, until each pane is gone (or
+    /// dead) and its process has exited: one may hold a spike DB open, and a program holding
+    /// the frozen file would later remove the new one's `-wal` as it closes. Never an agent
+    /// (tagged, or bound in moa's brain), or a console moa stopped (it runs nothing); the
+    /// same guards as step 7's.
     fn end_spike_panels(&self) -> Result<usize, String> {
         let Some(tmux) = &self.tmux else {
-            return Ok(0);
+            return Err("there's no tmux on your PATH".into());
         };
-        let mut pids = Vec::new();
+        let mut ended: Vec<(Server, BrainName, String, u32)> = Vec::new();
         for at in &self.brains {
             let b = &at.name;
             let recorded: Vec<&str> = self
@@ -367,18 +491,31 @@ impl Back {
             let Some(rows) = list_panes(&server, b)? else {
                 continue;
             };
+            let bound = bound_panes(&self.paths.db(b.as_str()));
+            let mut ours = Vec::new();
             for row in rows.iter().filter(|r| recorded.contains(&r.pane.as_str())) {
-                let panel_still = !row.panel.is_empty() && row.panel != "agent";
                 let stopped_console = row.panel == "console" && is_idle(&row.start);
-                if panel_still && row.session.is_empty() && !stopped_console {
+                if row.is_spike_panel() && !row.is_agent(&bound) && !stopped_console {
                     // Gone meanwhile is as good.
                     let _ = server.run(&["kill-pane", "-t", &row.pane]);
-                    pids.push(row.pid);
+                    ours.push((row.pane.clone(), row.pid));
                 }
+            }
+            for (pane, pid) in ours {
+                ended.push((Server::of(&self.paths, b, tmux)?, b.clone(), pane, pid));
             }
         }
         let start = Instant::now();
-        while pids.iter().any(|&p| pid_alive(p)) {
+        loop {
+            let mut left = false;
+            for (server, b, pane, pid) in &ended {
+                let rows = list_panes(server, b)?.unwrap_or_default();
+                let shown = rows.iter().any(|r| &r.pane == pane && !r.dead);
+                left |= shown || pid_alive(*pid);
+            }
+            if !left {
+                break;
+            }
             if start.elapsed() >= WAIT {
                 return Err(format!(
                     "a spike panel didn't close within {} s; close it, then run moa switch back \
@@ -388,7 +525,7 @@ impl Back {
             }
             std::thread::sleep(POLL);
         }
-        Ok(pids.len())
+        Ok(ended.len())
     }
 
     // --- step 2 --------------------------------------------------------------------
@@ -398,16 +535,13 @@ impl Back {
     fn exported(&self) -> Vec<(BrainName, PathBuf)> {
         self.brains
             .iter()
-            .filter(|at| self.p.imported.iter().any(|b| b == at.name.as_str()))
+            .filter(|at| self.imported(&at.name) && self.brain_ran(&at.name))
             .filter(|at| there(&self.paths.db(at.name.as_str())))
             .filter_map(|at| Some((at.name.clone(), at.spike_db.clone()?)))
             .collect()
     }
 
     fn keep(&mut self) -> Result<Said, String> {
-        if !self.ran {
-            return self.put_away();
-        }
         let todo = self.exported();
         // Nothing is frozen that step 3 couldn't write back.
         if !todo.is_empty() && self.config.is_none() {
@@ -417,16 +551,24 @@ impl Back {
             );
         }
         let mut frozen = 0;
-        for (b, db) in todo {
-            frozen += usize::from(self.freeze(&b, &db)?);
+        for (b, db) in &todo {
+            frozen += usize::from(self.freeze(b, db)?);
+        }
+        let details = self.put_away()?;
+        if todo.is_empty() {
+            return Ok(Said::new(
+                "moa never ran on the spike's brains, so nothing of moa's is kept",
+            )
+            .with(details));
         }
         let mut said = Said::new(format!(
             "the spike's brains as they were are kept beside them, and backed up in {}/",
             self.shown(&self.dir)
         ));
         if frozen == 0 {
-            said = said.with(vec!["they were kept already".into()]);
+            said.details.push("they were kept already".into());
         }
+        said.details.extend(details);
         Ok(said)
     }
 
@@ -435,7 +577,8 @@ impl Back {
     /// short rename leaves the DB itself, and a run again finishes it). `false`: done already.
     fn freeze(&self, b: &BrainName, db: &Path) -> Result<bool, String> {
         let frozen = with_end(db, &format!(".frozen-{}", self.p.stamp));
-        if there(&frozen) {
+        // Written back already: what is at the spike's path is moa's export.
+        if there(&frozen) || there(&self.exported_mark(b)) {
             return Ok(false);
         }
         let name = moa_store::file_name_of(db);
@@ -476,20 +619,23 @@ impl Back {
         Ok(true)
     }
 
-    /// No moa ran, so the spike's DBs hold everything: none is frozen or written. This
-    /// switch's v1 brains go to its folder (imported, or half-made), and the old v1 brains it
-    /// set aside come back where their place is free.
-    fn put_away(&mut self) -> Result<Said, String> {
+    /// The brains no moa ran on: the spike's DBs hold everything, so none is frozen or
+    /// written. This switch's v1 brains go to its folder (imported, or half-made), and the
+    /// old v1 brains it set aside come back where their place is free. A brain a moa was
+    /// found running on before its import finished goes to the folder too.
+    fn put_away(&mut self) -> Result<Vec<String>, String> {
         let mut details = Vec::new();
         for at in &self.brains {
             let b = &at.name;
             let db = self.paths.db(b.as_str());
-            if !there(&db) {
+            if !there(&db) || (self.imported(b) && self.brain_ran(b)) {
                 continue;
             }
-            let what = if self.p.imported.iter().any(|n| n == b.as_str()) {
+            let what = if self.imported(b) {
                 "imported"
-            } else if self.p.step >= 5 && self.made_by_this_switch(b, &db) {
+            } else if self.ran_brains.contains(b) && !self.ran {
+                "ran-unfinished"
+            } else if !self.ran && self.p.step >= 5 && self.made_by_this_switch(b, &db) {
                 "unfinished"
             } else {
                 // An older brain the switch never reached: it stays.
@@ -504,28 +650,38 @@ impl Back {
                 }
             }
             move_to(&db, &to).map_err(|_| failed())?;
-            details.push(format!(
-                "the {b} brain's {} moa.db is {}",
-                if what == "imported" {
-                    "imported"
-                } else {
-                    "half-made"
-                },
-                self.shown(&to)
-            ));
+            details.push(match what {
+                "ran-unfinished" => format!(
+                    "a moa ran on the {b} brain before its import finished; its moa.db is kept \
+                     as {}",
+                    self.shown(&to)
+                ),
+                "imported" => format!("the {b} brain's imported moa.db is {}", self.shown(&to)),
+                _ => format!("the {b} brain's half-made moa.db is {}", self.shown(&to)),
+            });
         }
-        let back = self.give_back_set_aside()?;
-        if back > 0 {
-            details.push(format!(
-                "{} set aside by the switch {} back",
-                plural(back, "old moa.db", "old moa.dbs"),
-                if back == 1 { "is" } else { "are" }
-            ));
+        if !self.ran {
+            let back = self.give_back_set_aside()?;
+            if back > 0 {
+                details.push(format!(
+                    "{} set aside by the switch {} back",
+                    plural(back, "old moa.db", "old moa.dbs"),
+                    if back == 1 { "is" } else { "are" }
+                ));
+            }
         }
-        Ok(
-            Said::new("moa never ran on the spike's brains, so nothing of moa's is kept")
-                .with(details),
-        )
+        Ok(details)
+    }
+
+    /// The mark that brain `b` was written back for the spike.
+    fn exported_mark(&self, b: &BrainName) -> PathBuf {
+        self.dir.join(format!("{b}.exported"))
+    }
+
+    /// The mark that brain `b`'s set-aside v1 brain was given back: what is at its place now
+    /// is the user's, not this switch's.
+    fn given_back_mark(&self, b: &BrainName) -> PathBuf {
+        self.dir.join(format!("{b}.given-back"))
     }
 
     /// Whether `db`, a brain the switch's progress doesn't list as imported, was made by this
@@ -533,7 +689,12 @@ impl Back {
     /// is from after the switch began. One that can't be read is taken for this switch's: it
     /// goes to the switch's folder, where nothing is lost.
     fn made_by_this_switch(&self, b: &BrainName, db: &Path) -> bool {
-        let moved = self.p.set_aside.iter().any(|m| m.from == db)
+        // Set aside and not given back yet: what is at its place came after.
+        let moved = self
+            .p
+            .set_aside
+            .iter()
+            .any(|m| m.from == db && there(&m.to))
             || there(
                 &self
                     .paths
@@ -542,6 +703,9 @@ impl Back {
             );
         if moved {
             return true;
+        }
+        if there(&self.given_back_mark(b)) {
+            return false;
         }
         let began = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", &self.p.stamp)
             .ok()
@@ -599,6 +763,9 @@ impl Back {
             if !free {
                 continue;
             }
+            // Marked first: from here what is at its place is the user's own.
+            write_if_changed(&self.given_back_mark(&at.name), "")
+                .map_err(|_| format!("the {b} brain's old moa.db couldn't be put back"))?;
             // The files beside it first, the DB last: a DB never comes back before its log.
             moved.sort_by_key(|(from, _)| *from == db);
             for (from, to) in moved {
@@ -613,14 +780,13 @@ impl Back {
     // --- step 3 --------------------------------------------------------------------
 
     fn export(&mut self) -> Result<Said, String> {
-        if !self.ran {
-            return Ok(Said::new(
-                "the spike's own brains were never changed: no moa ran on them",
-            ));
-        }
         let todo = self.exported();
         if todo.is_empty() {
-            return Ok(Said::new("moa had no brain to write back for the spike"));
+            return Ok(Said::new(if self.any_ran() {
+                "moa had no brain to write back for the spike"
+            } else {
+                "the spike's own brains were never changed: no moa ran on them"
+            }));
         }
         let home = self.paths.home().to_path_buf();
         let config = self
@@ -655,7 +821,7 @@ impl Back {
         db: &Path,
         accounts: AccountMap,
     ) -> Result<Option<ExportReport>, String> {
-        let done = self.dir.join(format!("{b}.exported"));
+        let done = self.exported_mark(b);
         let tmp = with_end(db, &format!(".export-{}", self.p.stamp));
         let clear_tmp = || {
             for p in std::iter::once(tmp.clone()).chain(sidecars(&tmp)) {
@@ -666,8 +832,14 @@ impl Back {
             (Ok(x), Ok(y)) => x.ino() == y.ino() && x.dev() == y.dev(),
             _ => false,
         };
+        let mark = || {
+            write_if_changed(&done, "")
+                .map(drop)
+                .map_err(|_| format!("the {b} brain's export couldn't be marked done"))
+        };
         if there(&done) || same(&tmp, db) {
-            let _ = write_if_changed(&done, "");
+            // Marked before the file beside it goes: that file is what tells it was done.
+            mark()?;
             clear_tmp();
             return Ok(None);
         }
@@ -705,7 +877,15 @@ impl Back {
                 ),
             });
         }
-        let _ = write_if_changed(&done, "");
+        // A file beside it now is a spike program's that still had the old DB open: the export
+        // is taken back out of its place (the file beside it still holds it) and stops here.
+        if let Some(p) = sidecars(db).into_iter().find(|p| there(p)) {
+            if same(&tmp, db) {
+                let _ = fs::remove_file(db);
+            }
+            return Err(refused(ExportError::Exists(p)));
+        }
+        mark()?;
         clear_tmp();
         Ok(Some(report))
     }
@@ -718,7 +898,7 @@ impl Back {
     /// later switch drains them, and the spike never gets them twice.
     fn unflag(&mut self) -> Result<Said, String> {
         let mut details = Vec::new();
-        if !self.ran && matches!(self.p.state, State::Running | State::Stopped) {
+        if !self.any_ran() && matches!(self.switch_state, State::Running | State::Stopped) {
             details.extend(self.put_back_config()?);
         }
         let flag = self.paths.live_flag();
@@ -735,12 +915,29 @@ impl Back {
         };
         // No moa may start on the real brains from here.
         self.locks.clear();
-        let mut kept = 0;
+        let kept = self.keep_spools()?;
+        if kept > 0 {
+            details.push(format!(
+                "{} came while moa was stopped; they're kept in {}/",
+                plural(kept, "hook", "hooks"),
+                self.shown(&self.dir)
+            ));
+        }
+        Ok(Said::new(line).with(details))
+    }
+
+    /// The hooks the spike forwarded for moa that no moa took (each brain's spool), moved
+    /// to the switch's folder and never played into the spike: the number of them.
+    fn keep_spools(&self) -> Result<usize, String> {
+        let mut hooks = 0;
         for at in &self.brains {
             let spool = self.paths.spool(at.name.as_str());
             if !there(&spool) {
                 continue;
             }
+            let lines = fs::read_to_string(&spool)
+                .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+                .unwrap_or(0);
             let to = (1..)
                 .map(|i| match i {
                     1 => self.dir.join(format!("{}.spool-back.jsonl", at.name)),
@@ -754,15 +951,9 @@ impl Back {
                     at.name
                 )
             })?;
-            kept += 1;
+            hooks += lines;
         }
-        if kept > 0 {
-            details.push(format!(
-                "the hooks that came for moa meanwhile are kept in {}/",
-                self.shown(&self.dir)
-            ));
-        }
-        Ok(Said::new(line).with(details))
+        Ok(hooks)
     }
 
     /// moa.toml and `default.md` as they were before the switch: what the switch wrote goes
@@ -823,13 +1014,13 @@ impl Back {
     /// moa's panels and its hidden session go. And the spike consoles step 4 stopped run
     /// their own command again.
     fn cockpit(&mut self) -> Result<Said, String> {
-        if !self.ran && self.p.consoles.is_empty() {
+        if !self.any_ran() && self.p.consoles.is_empty() {
             return Ok(Said::new("the spike's terminal servers were never changed"));
         }
         let servers = self.servers()?;
         let (mut moved, mut closed, mut started) = (0, 0, 0);
         for (b, server) in &servers {
-            if self.ran {
+            if self.any_ran() {
                 let (m, c) = self.out_of_cockpit(b, server)?;
                 moved += m;
                 closed += c;
@@ -843,7 +1034,7 @@ impl Back {
                 plural(started, "brain", "brains")
             ));
         }
-        if !self.ran {
+        if !self.any_ran() {
             return Ok(Said::new("the spike's moa runs as before").with(details));
         }
         details.insert(
@@ -918,6 +1109,23 @@ impl Back {
             let _ = server.run(&args);
         }
         let _ = server.run(&["set-option", "-gu", "@moa_ctl"]);
+        // The spike's `layout apply` takes the first window named `moa` for its old cockpit
+        // and closes it: no window of an agent's may carry that name.
+        let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
+        let mut renamed: Vec<&str> = Vec::new();
+        for row in &rows {
+            let named_moa = row.session_name() == "moa" && row.window_name() == "moa";
+            if named_moa
+                && !row.is_spike_panel()
+                && !row.is_v1_panel(&bound)
+                && !renamed.contains(&row.window.as_str())
+            {
+                server
+                    .run(&["rename-window", "-t", &row.window, &tab_name("moa")])
+                    .map_err(|_| format!("an agent's tab in the {b} brain couldn't be renamed"))?;
+                renamed.push(&row.window);
+            }
+        }
         Ok((moved, closed))
     }
 
@@ -963,7 +1171,7 @@ impl Back {
     /// table taken off first: the spike's binds its own), and the spike's own `moactl layout
     /// apply` run for each brain, which builds its cockpit around the agents.
     fn spike_cockpit(&mut self) -> Result<Said, String> {
-        if !self.ran {
+        if !self.any_ran() {
             return Ok(Said::new("the spike's cockpit was never changed"));
         }
         let spike = self
@@ -973,16 +1181,29 @@ impl Back {
         let conf = spike.join("moa-proto/tmux.conf");
         let conf_text = conf.to_string_lossy().into_owned();
         let servers = self.servers()?;
+        let mut built = 0;
         for (b, server) in &servers {
+            // A brain the spike has no DB for (one made under moa) gets no spike cockpit: its
+            // panels would make an empty brain.db beside moa's.
+            let has_db = self
+                .brains
+                .iter()
+                .find(|at| &at.name == b)
+                .and_then(|at| at.spike_db.as_deref())
+                .is_some_and(|db| db.is_file());
+            if !has_db {
+                continue;
+            }
             let _ = server.run(&["unbind-key", "-a", "-T", "moa"]);
             server.run(&["source-file", &conf_text]).map_err(|_| {
                 format!("the spike's setup couldn't be put back on the {b} brain's terminal server")
             })?;
             self.layout_apply(&spike, b)?;
+            built += 1;
         }
         Ok(Said::new(format!(
             "the spike's cockpit is up again in {}",
-            plural(servers.len(), "brain", "brains")
+            plural(built, "brain", "brains")
         )))
     }
 
@@ -996,7 +1217,7 @@ impl Back {
             .iter()
             .find(|at| &at.name == b)
             .and_then(|at| at.spike_db.clone())
-            .unwrap_or_else(|| home.join(format!(".local/share/moa/{b}/brain.db")));
+            .ok_or_else(|| format!("the {b} brain has no spike brain"))?;
         let (name, server, scope) = if default {
             (
                 String::new(),
@@ -1057,8 +1278,9 @@ impl Back {
     }
 }
 
-/// Stops brain `b`'s moa if it runs, and waits for it to exit. `true`: it ran.
-async fn stop_daemon(paths: &Paths, b: &BrainName) -> Result<bool, String> {
+/// Brain `b`'s moa, connected, when one runs. Not reachable is none: the brain's lock,
+/// taken next, says whether one runs after all.
+async fn running_daemon(paths: &Paths, b: &BrainName) -> Result<Option<Client>, String> {
     let opts = ClientOptions {
         paths: paths.clone(),
         brain: b.clone(),
@@ -1069,16 +1291,10 @@ async fn stop_daemon(paths: &Paths, b: &BrainName) -> Result<bool, String> {
         build: build_id().into(),
         upgrade_wait: UPGRADE_WAIT,
     };
-    let mut client = match timeout(WAIT, Client::connect(opts)).await {
-        Err(_) => return Err(format!("the {b} brain's moa didn't answer")),
-        // Not reachable: the brain's lock, taken next, says whether one runs.
-        Ok(Err(_)) => return Ok(false),
-        Ok(Ok(client)) => client,
-    };
-    match client.shutdown().await {
-        Ok(()) => Ok(true),
-        Err(ClientError::NotRunning(_)) => Ok(false),
-        Err(e) => Err(format!("the {b} brain's moa didn't stop: {e}")),
+    match timeout(WAIT, Client::connect(opts)).await {
+        Err(_) => Err(format!("the {b} brain's moa didn't answer")),
+        Ok(Err(_)) => Ok(None),
+        Ok(Ok(client)) => Ok(Some(client)),
     }
 }
 
@@ -1092,6 +1308,9 @@ fn is_idle(start: &str) -> bool {
 struct PaneRow {
     pane: String,
     pid: u32,
+    /// The pane's program has exited, and tmux keeps it.
+    dead: bool,
+    window: String,
     /// `<session name>\t<window name>`.
     place: String,
     /// `@moa_session`.
@@ -1102,7 +1321,7 @@ struct PaneRow {
     start: String,
 }
 
-const ROW_FORMAT: &str = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_name}\t#{@moa_session}\t#{@moa_view}\t#{@moa_panel}\t#{@moa_label}\t#{pane_start_command}";
+const ROW_FORMAT: &str = "#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{window_id}\t#{session_name}\t#{window_name}\t#{@moa_session}\t#{@moa_view}\t#{@moa_panel}\t#{@moa_label}\t#{pane_start_command}";
 
 impl PaneRow {
     fn session_name(&self) -> &str {
@@ -1137,17 +1356,19 @@ impl PaneRow {
     /// The tab name an agent moved out of the cockpit gets: its title from its label, else
     /// its window's name, else `agent`.
     fn tab_name(&self) -> String {
-        let label = self
-            .label
+        // tmux keeps a label with every `#` doubled (moa sets it as a format).
+        let label = self.label.replace("##", "#");
+        let label = label
             .trim_start_matches("● ")
             .trim_start_matches("⌨ ")
             .trim();
-        let name = match (label, self.window_name()) {
+        let title = match (label, self.window_name()) {
             (l, _) if !l.is_empty() => l,
             (_, w) if !w.is_empty() && w != "moa" => w,
             _ => "agent",
         };
-        name.chars().take(24).collect()
+        // Never `moa`: the spike's `layout apply` would take the tab for its cockpit.
+        tab_name(title)
     }
 }
 
@@ -1162,31 +1383,25 @@ fn list_panes(server: &Server, b: &BrainName) -> Result<Option<Vec<PaneRow>>, St
         listed
             .lines()
             .filter_map(|l| {
-                let f: Vec<&str> = l.splitn(9, '\t').collect();
-                if f.len() < 9 {
+                let f: Vec<&str> = l.splitn(11, '\t').collect();
+                if f.len() < 11 {
                     return None;
                 }
                 Some(PaneRow {
                     pane: f[0].to_string(),
                     pid: f[1].parse().ok()?,
-                    place: format!("{}\t{}", f[2], f[3]),
-                    session: f[4].to_string(),
-                    view: f[5].to_string(),
-                    panel: f[6].to_string(),
-                    label: f[7].to_string(),
-                    start: f[8].to_string(),
+                    dead: f[2] == "1",
+                    window: f[3].to_string(),
+                    place: format!("{}\t{}", f[4], f[5]),
+                    session: f[6].to_string(),
+                    view: f[7].to_string(),
+                    panel: f[8].to_string(),
+                    label: f[9].to_string(),
+                    start: f[10].to_string(),
                 })
             })
             .collect(),
     ))
-}
-
-/// Whether a failed command's line says there is no server at all.
-fn no_server(line: &str) -> bool {
-    line.starts_with("no server running")
-        || line.starts_with("error connecting to")
-        || line.contains("No such file or directory")
-        || line.contains("Connection refused")
 }
 
 /// Moves a pane to a tab of its own in the `moa` session (`break-pane -d`), named as moa
@@ -1238,6 +1453,8 @@ mod tests {
         PaneRow {
             pane: "%3".into(),
             pid: 30,
+            dead: false,
+            window: "@1".into(),
             place: "moa\tmoa".into(),
             session: session.into(),
             view: view.into(),
@@ -1278,6 +1495,11 @@ mod tests {
         assert_eq!(r.tab_name(), "agent");
         r.place = "moa\tlamp".into();
         assert_eq!(r.tab_name(), "lamp");
+        // Never `moa`, which the spike's own layout would take for its cockpit.
+        r.label = "● moa".into();
+        assert_eq!(r.tab_name(), "moa (agent)");
+        r.label = "● issue ##12".into();
+        assert_eq!(r.tab_name(), "issue #12");
     }
 
     #[test]

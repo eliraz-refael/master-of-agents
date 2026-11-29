@@ -119,7 +119,7 @@ impl Server {
 }
 
 /// Whether a failed command's line says there is no server at all.
-fn no_server(line: &str) -> bool {
+pub(crate) fn no_server(line: &str) -> bool {
     line.starts_with("no server running")
         || line.starts_with("error connecting to")
         || line.contains("No such file or directory")

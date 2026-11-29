@@ -157,6 +157,7 @@ impl SwitchCtx {
                     })
                 })
                 .collect(),
+            back: None,
         };
         match progress::save(dir, &p) {
             Ok(()) => Ok(()),

@@ -22,6 +22,19 @@ pub enum State {
     Done,
     /// A failure in steps 1–5 was undone.
     Undone,
+    /// `moa switch back` is under way (or was stopped in it), at the step `back` says.
+    Backing,
+}
+
+/// Where a `moa switch back` got to: the switch's own state before it began, the steps it
+/// finished, and the brains it found a moa of the switch's running on (they ran, whatever
+/// the switch's step says).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackRun {
+    pub from: State,
+    pub step: u8,
+    #[serde(default)]
+    pub ran: Vec<String>,
 }
 
 /// A file moved aside: from where, to where.
@@ -59,6 +72,9 @@ pub struct Progress {
     /// may hold open.
     #[serde(default)]
     pub panels: Vec<Panel>,
+    /// A switch back's own progress, once one began.
+    #[serde(default)]
+    pub back: Option<BackRun>,
 }
 
 /// A spike panel step 1 saw: its brain and its pane.
@@ -132,6 +148,10 @@ pub fn refusal(paths: &Paths) -> Option<String> {
             "an earlier switch stopped at step {}/9; run moa switch back first",
             p.step
         )),
+        Ok(Some(p)) if p.state == State::Backing => Some(format!(
+            "an earlier switch back stopped at step {}/6; run moa switch back again first",
+            p.back.as_ref().map_or(0, |b| b.step + 1).min(6)
+        )),
         Ok(_) => None,
         Err(()) => Some(
             "an earlier switch left a progress file moa can't read; run moa switch back first"
@@ -185,6 +205,7 @@ mod tests {
             scope_bak: None,
             consoles: vec![],
             panels: vec![],
+            back: None,
         };
         save(&dir, &p).unwrap();
         point(&paths, &p.stamp).unwrap();
@@ -197,6 +218,7 @@ mod tests {
             (State::Stopped, true),
             (State::Done, false),
             (State::Undone, false),
+            (State::Backing, true),
         ] {
             p.state = state;
             save(&dir, &p).unwrap();
@@ -223,6 +245,7 @@ mod tests {
             scope_bak: None,
             consoles: vec![],
             panels: vec![],
+            back: None,
         };
         let dir = switch_dir(paths).join(&p.stamp);
         std::fs::create_dir_all(&dir).unwrap();

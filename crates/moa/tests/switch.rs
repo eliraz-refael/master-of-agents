@@ -576,8 +576,11 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     assert_eq!(paused, Some(true), "the switch never set the flag");
 
     // The default brain's import is paused; the work brain's hasn't begun. An agent's
-    // `moactl ls`, through the copied spike's forwarder.
-    for b in ["work", "default"] {
+    // `moactl ls`, through the copied spike's forwarder, on the brain no import holds yet:
+    // only the lock taken before the flag keeps it. (One run: each forwarded `moactl` waits
+    // out its moa's start.)
+    {
+        let b = "work";
         let o = ended(
             Command::new(r.spike.join("moa-proto/moactl"))
                 .env_clear()
