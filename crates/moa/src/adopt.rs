@@ -152,7 +152,12 @@ fn brain_db_of(path: &Path) -> Result<Option<(Paths, BrainName)>, String> {
 /// isn't a brain's, or when no moa may run there yet (the real home without the switch
 /// flag, with no lock file). Busy: that brain's moa is running.
 pub fn hold_brain(db: &Path) -> Result<Option<File>, String> {
-    let Some((paths, brain)) = brain_db_of(db)? else {
+    hold(brain_db_of(db)?.as_ref())
+}
+
+/// [`hold_brain`], for the brain [`brain_db_of`] found (`None`: no brain's).
+fn hold(of: Option<&(Paths, BrainName)>) -> Result<Option<File>, String> {
+    let Some((paths, brain)) = of else {
         return Ok(None);
     };
     let unusable =
@@ -185,11 +190,11 @@ fn pause_for_tests() {
     }
 }
 
-/// D14: `--into` a brain's own database makes the brain's folder (private) when it's missing,
-/// but only where v1 is allowed to touch (a sandbox root, or the real home with the switch
-/// flag). Any other folder isn't made.
-fn make_brain_dir(into: &Path) -> Result<(), String> {
-    let Some((paths, brain)) = brain_db_of(into)? else {
+/// D14: `--into` a brain's own database (`of`, from [`brain_db_of`]) makes the brain's folder
+/// (private) when it's missing, but only where v1 is allowed to touch (a sandbox root, or the
+/// real home with the switch flag). Any other folder isn't made.
+fn make_brain_dir(of: Option<&(Paths, BrainName)>, into: &Path) -> Result<(), String> {
+    let Some((paths, brain)) = of else {
         return Ok(());
     };
     let dir = paths.brain_dir(brain.as_str());
@@ -289,11 +294,12 @@ fn refuse_missing_spike(from: &Path) -> Result<(), String> {
 /// removes it again.
 pub fn import_into(from: &Path, into: &Path, env: ImportEnv) -> Result<ImportReport, String> {
     refuse_missing_spike(from)?;
-    let _lock = hold_brain(into)?;
+    let brain = brain_db_of(into)?;
+    let _lock = hold(brain.as_ref())?;
     pause_for_tests();
     refuse_same_file(from, into)?;
     refuse_existing(into)?;
-    make_brain_dir(into)?;
+    make_brain_dir(brain.as_ref(), into)?;
     // Claim the target exclusively, then undo everything if anything after that fails.
     claim(into)?;
     let imported = Store::open(into, &backups_for(into))

@@ -259,6 +259,18 @@ fn install_plan(
     install_steps(mac, uid, brain, file)
 }
 
+/// What to run once a failed registration has put the file back as it was (or removed a
+/// new one): systemd reloads, so the unit it holds in memory is the one on disk again, not
+/// the changed one its first reload read. Its failure doesn't hide the registration's.
+/// launchd reads the file only at a bootstrap, so it needs nothing.
+fn rollback_steps(mac: bool) -> Vec<Step> {
+    if mac {
+        Vec::new()
+    } else {
+        vec![step(&["systemctl", "--user", "daemon-reload"], true)]
+    }
+}
+
 /// What to run to unregister: before the file is removed, and after. systemd reloads once
 /// the file is gone, so it forgets the unit.
 fn uninstall_steps(mac: bool, uid: u32, brain: &str) -> (Vec<Step>, Vec<Step>) {
@@ -385,6 +397,7 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
             Some(old) => write_atomic(&file, old),
             None => fs::remove_file(&file),
         };
+        let _ = run_steps(&rollback_steps(mac));
         return Err(e);
     }
     let message = format!(
@@ -506,6 +519,14 @@ mod tests {
                 ),
             ]
         );
+        // A failed registration puts the file back, then systemd reloads it, so the unit it
+        // holds is the one on disk again. Whether it reloads or not, the failure said is
+        // the registration's. launchd reads the file only at a bootstrap.
+        assert_eq!(rollback_steps(true), vec![]);
+        assert_eq!(
+            rollback_steps(false),
+            vec![step(&["systemctl", "--user", "daemon-reload"], true)]
+        );
         // Before the file is removed, and after.
         assert_eq!(
             uninstall_steps(true, 501, "work"),
@@ -542,6 +563,7 @@ mod tests {
             let (before, after) = uninstall_steps(mac, 501, "work");
             all.extend(before);
             all.extend(after);
+            all.extend(rollback_steps(mac));
         }
         for s in &all {
             assert!(
