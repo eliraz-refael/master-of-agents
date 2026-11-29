@@ -680,12 +680,12 @@ fn resume_refuses_a_spike_pane_on_another_server() {
     );
 }
 
-/// A sandbox forgets, at its reconcile, the spike panes it can't prove are on its own server
-/// (on another server, or naming none), so their sessions open there; a real home refuses
-/// them (above).
+/// A sandbox forgets, at its reconcile, the spike panes it would otherwise take for its own
+/// (on a socket ending as its own, or naming none), so their sessions open there. One on a
+/// clearly other server is refused, as in a real home (above).
 #[test]
 fn a_sandbox_resumes_a_session_whose_spike_pane_it_cant_prove() {
-    for tmux in [Some("/tmp/tmux-501/other"), Some("/tmp/tmux-501/moa"), None] {
+    for tmux in [Some("/tmp/tmux-501/moa"), None] {
         let mut w = World::new();
         w.deps.sandboxed = true;
         w.spike = Some(SpikePane {
@@ -695,10 +695,30 @@ fn a_sandbox_resumes_a_session_whose_spike_pane_it_cant_prove() {
             imported_at: UtcMs(1),
         });
         let mut r = w.reconciled();
-        assert_eq!(r.st.spike_panes().count(), 0, "{tmux:?}");
+        // S's row is forgotten; the typical brain's own, on its `spike` server, stay.
+        assert!(
+            r.st.spike_panes().all(|p| p.session_id != s_id()),
+            "{tmux:?}"
+        );
         let fx = r.resume(1, false);
         assert!(queried(&fx), "{tmux:?}: {fx:?}");
     }
+}
+
+#[test]
+fn a_sandbox_refuses_a_spike_pane_on_another_server() {
+    let mut w = World::new();
+    w.deps.sandboxed = true;
+    w.spike = Some(SpikePane {
+        session_id: s_id(),
+        pane_id: "%3".into(),
+        tmux: Some("/tmp/tmux-501/other".into()),
+        imported_at: UtcMs(1),
+    });
+    assert_eq!(
+        refused_unsaved(w),
+        "it's running in another moa terminal; use it there, or close it there first"
+    );
 }
 
 /// Rule 3: never "the latest conversation in this folder".

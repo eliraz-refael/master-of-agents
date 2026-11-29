@@ -592,13 +592,17 @@ fn sleeps(s: &Session, waiting: &BTreeSet<SessionId>, spike: &SpikePanes) -> boo
 pub(crate) struct SpikePanes {
     /// A sandbox's: it claims only the panes it can prove are its own.
     sandboxed: bool,
-    /// A sandbox's reconcile: it forgets the panes it can't prove are its own.
-    forget_unproven: bool,
+    /// A sandbox's reconcile: it forgets the `ambiguous` panes.
+    forget_ambiguous: bool,
     /// The sessions whose spike pane is on this server, in the brain's order, with the
     /// pane's id (`None`: one that isn't a pane id).
     here: Vec<(SessionId, Option<PaneId>)>,
-    /// The sessions whose spike pane isn't, or can't be proven to be.
-    elsewhere: BTreeSet<SessionId>,
+    /// A sandbox's: the sessions whose spike pane the real-home rule would take for this
+    /// server's (it names none, or a socket ending as this one's: `moa`, `moa-<b>`) but the
+    /// whole path doesn't prove is. A copy of a real brain records its panes this way.
+    ambiguous: BTreeSet<SessionId>,
+    /// The sessions whose spike pane is on another server, by either rule.
+    other: BTreeSet<SessionId>,
 }
 
 impl SpikePanes {
@@ -608,33 +612,40 @@ impl SpikePanes {
         let rule = ServerRule::of(state);
         let server = socket.map(|s| ThisServer::new(s, rule));
         let mut here = Vec::new();
-        let mut elsewhere = BTreeSet::new();
+        let mut ambiguous = BTreeSet::new();
+        let mut other = BTreeSet::new();
         for p in state.spike_panes() {
             let tmux = p.tmux.as_deref();
-            let on = match &server {
-                Some(server) => server.holds(tmux),
-                None => matches!(rule, ServerRule::LastPart) && tmux.is_none_or(str::is_empty),
+            let (on, by_last_part) = match &server {
+                Some(server) => (server.holds(tmux), server.holds_by_last_part(tmux)),
+                None => {
+                    let none = tmux.is_none_or(str::is_empty);
+                    (matches!(rule, ServerRule::LastPart) && none, none)
+                }
             };
             if on {
                 here.push((p.session_id, p.pane_id.parse().ok()));
+            } else if by_last_part {
+                ambiguous.insert(p.session_id);
             } else {
-                elsewhere.insert(p.session_id);
+                other.insert(p.session_id);
             }
         }
         SpikePanes {
             sandboxed: matches!(rule, ServerRule::Path(_)),
-            forget_unproven: false,
+            forget_ambiguous: false,
             here,
-            elsewhere,
+            ambiguous,
+            other,
         }
     }
 
-    /// For a reconcile: a sandbox forgets the spike panes it can't prove are its own (on
-    /// another server, or naming none), which would otherwise keep their sessions from
-    /// opening anywhere. Forgetting a row kills nothing. A real home keeps them.
+    /// For a reconcile: a sandbox forgets the `ambiguous` spike panes, which it would
+    /// otherwise mistake for its own, or which would keep their sessions from opening here.
+    /// Forgetting a row kills nothing. One on another server is kept, as in a real home.
     pub(crate) fn settling(self) -> SpikePanes {
         SpikePanes {
-            forget_unproven: self.sandboxed,
+            forget_ambiguous: self.sandboxed,
             ..self
         }
     }
@@ -650,14 +661,14 @@ impl SpikePanes {
     /// The sessions whose spike rows go: those on this server (bound, or their agent gone)
     /// and the ones [`SpikePanes::settling`] forgets.
     fn gone(&self) -> impl Iterator<Item = SessionId> + '_ {
-        let rest = self.elsewhere.iter().filter(|_| self.forget_unproven);
+        let rest = self.ambiguous.iter().filter(|_| self.forget_ambiguous);
         self.here.iter().map(|(id, _)| *id).chain(rest.copied())
     }
 
     /// Whether session `id` stays awake for its spike pane on another server, which may
     /// still run its agent: not when that pane is being forgotten.
     fn keeps_awake(&self, id: SessionId) -> bool {
-        !self.forget_unproven && self.elsewhere.contains(&id)
+        self.other.contains(&id) || (!self.forget_ambiguous && self.ambiguous.contains(&id))
     }
 }
 
@@ -707,6 +718,15 @@ impl<'a> ThisServer<'a> {
             rule,
             canonical,
         }
+    }
+
+    /// Whether the real-home rule ([`ServerRule::LastPart`]) would take a spike pane whose
+    /// `tmux` column is `spike_tmux` for this server's: it names none, or a socket whose last
+    /// part is this one's.
+    fn holds_by_last_part(&self, spike_tmux: Option<&str>) -> bool {
+        spike_tmux
+            .filter(|t| !t.is_empty())
+            .is_none_or(|t| last_part(t) == last_part(self.socket))
     }
 
     /// Whether a spike pane whose `tmux` column is `spike_tmux` is on this server.

@@ -1018,12 +1018,13 @@ fn a_sandboxes_spike_pane_is_on_its_server_by_the_whole_path() {
 /// brain records E's spike pane on the real `moa`, and G's on no server (a real home's
 /// default): the sandbox doesn't take those pane ids on its own server for E's or G's. It
 /// forgets those rows instead, so E and G go to sleep and can be resumed here. F's, recorded
-/// on the sandbox's own socket (as tmux spells it, canonical), is its own.
+/// on the sandbox's own socket (as tmux spells it, canonical), is its own. H's is on a
+/// clearly other server (`spike`): kept, and H stays awake, as in a real home.
 #[test]
 fn a_sandbox_claims_only_its_own_servers_spike_panes() {
     const OURS: &str = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
     let mut w = World::new();
-    for n in [E, F, G] {
+    for n in [E, F, G, H] {
         w.add(n);
     }
     w.snap.spike_panes = vec![
@@ -1034,6 +1035,7 @@ fn a_sandbox_claims_only_its_own_servers_spike_panes() {
             Some("/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"),
         ),
         spike(G, 6, None),
+        spike(H, 7, Some("/private/tmp/tmux-501/spike")),
     ];
     let mut r = w.load_with(Deps {
         inspect: spike_agents_naming_none,
@@ -1058,7 +1060,10 @@ fn a_sandbox_claims_only_its_own_servers_spike_panes() {
     }
     let f = r.bound_to(F).unwrap();
     assert_eq!((f.pane_id.as_str(), f.tracked), ("%5", true));
-    assert_eq!(r.st.spike_panes().count(), 0);
+    assert!(r.bound_to(H).is_none());
+    assert!(r.is_live(H), "{:?}", r.session(H));
+    let left: Vec<SessionId> = r.st.spike_panes().map(|p| p.session_id).collect();
+    assert_eq!(left, [id(H)]);
     assert!(
         has_log(&fx, "reconciled the tabs: 3 kept, 1 bound, 2 put to sleep"),
         "{fx:?}"
