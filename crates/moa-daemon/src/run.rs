@@ -179,7 +179,14 @@ fn tmux_link(
         .flatten()
         .is_some_and(|old| conf::needs_reattach(&old, &text));
     write_if_changed(&moa_tmux, &text)?;
-    write_if_changed(&paths.tmux_conf(b), &conf::tmux_conf(&moa_tmux))?;
+    // Homebrew's tmux has its own system file under its prefix (L13): the tmux on PATH says
+    // whose it is.
+    let brew = which("tmux", std::env::var_os("PATH").as_deref())
+        .and_then(|tmux| conf::homebrew_conf(&tmux));
+    write_if_changed(
+        &paths.tmux_conf(b),
+        &conf::tmux_conf(&moa_tmux, brew.as_deref()),
+    )?;
     let link = TmuxLink {
         socket,
         moa_tmux,

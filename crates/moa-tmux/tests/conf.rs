@@ -13,7 +13,7 @@ use moa_core::tmux::mailbox::{HookMsg, KeyAction, Mailbox};
 use moa_testkit::{Sandbox, Terminal, tmux_path, wait_for};
 use moa_tmux::Notification;
 use moa_tmux::client::{CONNECT_WAIT, ConnectOptions, ControlClient, Event, Events, ServerInfo};
-use moa_tmux::conf::{hooks, moa_tmux, tmux_conf, unhooks};
+use moa_tmux::conf::{homebrew_conf, hooks, moa_tmux, tmux_conf, unhooks};
 
 /// The home the fixture's popups open at.
 const HOME: &str = "/r";
@@ -49,11 +49,11 @@ fn the_generated_config_is_stable() {
     insta::assert_snapshot!("moa_tmux_work", conf_with("work", &UiConfig::default()));
     insta::assert_snapshot!(
         "tmux_conf",
-        tmux_conf(Path::new("/r/.local/share/moa/default/moa.tmux"))
+        tmux_conf(Path::new("/r/.local/share/moa/default/moa.tmux"), None)
     );
     insta::assert_snapshot!(
         "tmux_conf_odd_path",
-        tmux_conf(Path::new("/r/it's here/moa.tmux"))
+        tmux_conf(Path::new("/r/it's here/moa.tmux"), None)
     );
 }
 
@@ -118,7 +118,7 @@ fn order_with_xdg(xdg: Option<&str>) -> String {
     let moa = home.join("moa.tmux");
     std::fs::write(&moa, "set -ag @order 'moa '\n").unwrap();
     let conf = home.join("tmux.conf");
-    std::fs::write(&conf, tmux_conf(&moa)).unwrap();
+    std::fs::write(&conf, tmux_conf(&moa, None)).unwrap();
     if let Some(x) = xdg {
         let x = home.join(x).to_string_lossy().into_owned();
         sb.tmux(&["set-environment", "-g", "XDG_CONFIG_HOME", &x])
@@ -134,6 +134,58 @@ fn tmux_conf_loads_the_users_files_as_tmux_would_then_moas() {
     assert_eq!(order_with_xdg(Some("xdg")).trim(), "home xdg dotconfig moa");
     // Named twice, loaded once, as tmux does.
     assert_eq!(order_with_xdg(Some(".config")).trim(), "home dotconfig moa");
+}
+
+/// Homebrew's tmux looks for its system file in `<prefix>/etc/tmux.conf`; its prefix
+/// is where its real path's `Cellar` is.
+#[test]
+fn homebrews_config_is_found_from_its_cellar() {
+    assert_eq!(
+        homebrew_conf(Path::new("/opt/hb/Cellar/tmux/3.5a/bin/tmux")),
+        Some(PathBuf::from("/opt/hb/etc/tmux.conf"))
+    );
+    assert_eq!(
+        homebrew_conf(Path::new("/nix/store/0000-tmux-3.8/bin/tmux")),
+        None
+    );
+    assert_eq!(homebrew_conf(Path::new("/usr/bin/tmux")), None);
+    // A folder merely named `Cellar` isn't Homebrew's.
+    assert_eq!(homebrew_conf(Path::new("/src/Cellar/bin/tmux")), None);
+
+    // `<prefix>/bin/tmux` is a link into the Cellar: it's followed.
+    let sb = Sandbox::without_server().unwrap();
+    let prefix = std::fs::canonicalize(sb.home()).unwrap();
+    let real = prefix.join("Cellar/tmux/3.5a/bin/tmux");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    std::fs::create_dir(prefix.join("bin")).unwrap();
+    std::os::unix::fs::symlink("../Cellar/tmux/3.5a/bin/tmux", prefix.join("bin/tmux")).unwrap();
+    assert_eq!(
+        homebrew_conf(&sb.home().join("bin/tmux")),
+        Some(prefix.join("etc/tmux.conf"))
+    );
+}
+
+#[test]
+fn tmux_conf_sources_homebrews_config_right_after_the_systems() {
+    let moa = Path::new("/r/moa.tmux");
+    let brew = tmux_conf(moa, Some(Path::new("/opt/h b/etc/tmux.conf")));
+    let lines: Vec<&str> = brew.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "source-file -q /etc/tmux.conf",
+            "source-file -q '/opt/h b/etc/tmux.conf'",
+            "source-file -q ~/.tmux.conf",
+        ]
+    );
+    // Otherwise the same file.
+    let without: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| !l.contains("/opt/"))
+        .collect();
+    assert_eq!(without.join("\n") + "\n", tmux_conf(moa, None));
 }
 
 /// Writes `text` as the sandbox's `moa.tmux`.

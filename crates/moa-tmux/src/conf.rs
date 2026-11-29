@@ -1,7 +1,7 @@
 //! The tmux config moa generates: two files (`tmux.conf` and `moa.tmux`) and the hooks the
 //! daemon sets when it connects.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use moa_core::cockpit::panel_env_of;
 use moa_core::config::{Form, UiConfig};
@@ -281,12 +281,18 @@ fn attach_lines(text: &str) -> Vec<&str> {
 
 /// The `-f` file: the user's own config first, then moa's. `-f` replaces tmux's own search,
 /// so this loads what tmux would, in its order and each file quietly: `/etc/tmux.conf`,
+/// `brew` (Homebrew's tmux looks for its system file in `<prefix>/etc/tmux.conf`,
+/// [`homebrew_conf`]; `/etc/tmux.conf` is still sourced first, quietly, when it exists),
 /// `~/.tmux.conf`, `$XDG_CONFIG_HOME/tmux/tmux.conf` and `~/.config/tmux/tmux.conf`. tmux
 /// loads all that exist, and a file twice named (`$XDG_CONFIG_HOME` is `~/.config`) once, so
 /// the XDG line is skipped when the variable is empty or is `~/.config`.
-pub fn tmux_conf(moa_tmux: &Path) -> String {
+pub fn tmux_conf(moa_tmux: &Path, brew: Option<&Path>) -> String {
+    let brew = brew.map_or(String::new(), |b| {
+        format!("source-file -q {}\n", quote(&b.to_string_lossy()))
+    });
     format!(
         "source-file -q /etc/tmux.conf\n\
+         {brew}\
          source-file -q ~/.tmux.conf\n\
          %if \"#{{&&:#{{!=:$XDG_CONFIG_HOME,}},#{{!=:$XDG_CONFIG_HOME,$HOME/.config}}}}\"\n\
          source-file -q \"$XDG_CONFIG_HOME/tmux/tmux.conf\"\n\
@@ -295,6 +301,20 @@ pub fn tmux_conf(moa_tmux: &Path) -> String {
          source-file {}\n",
         quote(&moa_tmux.to_string_lossy())
     )
+}
+
+/// Homebrew's tmux config, `<prefix>/etc/tmux.conf`, for a tmux whose real path is in
+/// Homebrew's `<prefix>/Cellar/` (its `<prefix>/bin/tmux` is a link there). A path that
+/// can't be resolved is read as it is.
+pub fn homebrew_conf(tmux: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(tmux).unwrap_or_else(|_| tmux.to_path_buf());
+    let parts: Vec<Component> = real.components().collect();
+    // `<prefix>/Cellar/tmux/<version>/...`: a folder merely named `Cellar` isn't Homebrew's.
+    let cellar = parts
+        .windows(2)
+        .position(|w| w[0].as_os_str() == "Cellar" && w[1].as_os_str() == "tmux")?;
+    let prefix: PathBuf = parts[..cellar].iter().collect();
+    Some(prefix.join("etc/tmux.conf"))
 }
 
 fn hook_name(name: &str) -> String {

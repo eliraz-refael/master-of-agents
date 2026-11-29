@@ -118,7 +118,7 @@ fn server(tb: &TempBrain) -> TmuxLink {
     let launch = PanelLaunch::default();
     let ui = UiConfig::default();
     write_if_changed(&moa_tmux, &conf::moa_tmux(B, &ui, &launch, tb.root())).unwrap();
-    write_if_changed(&paths.tmux_conf(B), &conf::tmux_conf(&moa_tmux)).unwrap();
+    write_if_changed(&paths.tmux_conf(B), &conf::tmux_conf(&moa_tmux, None)).unwrap();
     let conf = paths.tmux_conf(B).to_string_lossy().into_owned();
     let home = tb.root().to_string_lossy().into_owned();
     tb.tmux(

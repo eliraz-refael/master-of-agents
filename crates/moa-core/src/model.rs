@@ -316,6 +316,8 @@ impl<'de> Deserialize<'de> for AskTarget {
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
+    /// The project's folder. Any op that sets it stores the canonical form; a spike row
+    /// keeps its own spelling (see `State::project_dir`).
     pub path: Option<String>,
     pub status: ProjectStatus,
     pub summary: Option<String>,
