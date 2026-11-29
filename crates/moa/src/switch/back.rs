@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use moa_client::{Client, ClientOptions, OnMismatch, UPGRADE_WAIT};
+use moa_client::{Client, ClientError, ClientOptions, OnMismatch, UPGRADE_WAIT};
 use moa_core::cockpit::tab_name;
 use moa_core::config::{BrainName, Config};
 use moa_core::folders::tilde;
@@ -371,8 +371,8 @@ impl Back {
         self.p.state = State::Undone;
         if progress::save(&self.dir, &self.p).is_err() {
             self.log.line(
-                "  the switch's progress couldn't be saved; a second switch back finds nothing \
-                 left to do",
+                "  the switch's progress couldn't be saved, so it still says a switch back is \
+                 under way: run moa switch back once more to settle it",
             );
         }
         let names: Vec<BrainName> = self.brains.iter().map(|at| at.name.clone()).collect();
@@ -404,16 +404,9 @@ impl Back {
                 clients.push((b.clone(), client));
             }
         }
+        // Nothing has changed yet: a switch back the progress can't remember stops here.
         if !clients.is_empty() {
-            self.save_back(0, false)?;
-        }
-        for (b, _) in &clients {
-            if !self.ran && !self.imported(b) {
-                details.push(format!(
-                    "a moa ran on the {b} brain before its import finished; its moa.db is put \
-                     away next"
-                ));
-            }
+            self.save_back(0, true)?;
         }
         if self.any_ran() && !self.p.panels.is_empty() {
             if self.tmux.is_none() {
@@ -433,9 +426,11 @@ impl Back {
         }
         let mut stopped = 0;
         for (b, mut client) in clients {
-            rt.block_on(client.shutdown())
-                .map_err(|e| format!("the {b} brain's moa didn't stop: {e}"))?;
-            stopped += 1;
+            match rt.block_on(client.shutdown()) {
+                // Gone already is as good as stopped.
+                Ok(()) | Err(ClientError::NotRunning(_)) => stopped += 1,
+                Err(e) => return Err(format!("the {b} brain's moa didn't stop: {e}")),
+            }
         }
         let mut unlisted = 0;
         for at in &self.brains {
@@ -631,11 +626,13 @@ impl Back {
             if !there(&db) || (self.imported(b) && self.brain_ran(b)) {
                 continue;
             }
+            // Only a brain this switch made goes; an older one stays, even when a moa ran on it.
+            let ours = !self.ran && self.p.step >= 5 && self.made_by_this_switch(b, &db);
             let what = if self.imported(b) {
                 "imported"
-            } else if self.ran_brains.contains(b) && !self.ran {
+            } else if ours && self.ran_brains.contains(b) {
                 "ran-unfinished"
-            } else if !self.ran && self.p.step >= 5 && self.made_by_this_switch(b, &db) {
+            } else if ours {
                 "unfinished"
             } else {
                 // An older brain the switch never reached: it stays.
@@ -760,7 +757,15 @@ impl Back {
             let free = std::iter::once(db.clone())
                 .chain(sidecars(&db))
                 .all(|p| !there(&p));
-            if !free {
+            // A give-back cut short after the files beside the DB came back: those at its place
+            // are the ones it moved (theirs aside are gone), and it finishes with the DB.
+            let resumable = there(&self.given_back_mark(&at.name))
+                && !there(&db)
+                && sidecars(&db)
+                    .iter()
+                    .zip(sidecars(&aside))
+                    .all(|(place, from)| !there(place) || !there(&from));
+            if !free && !resumable {
                 continue;
             }
             // Marked first: from here what is at its place is the user's own.
@@ -898,7 +903,9 @@ impl Back {
     /// later switch drains them, and the spike never gets them twice.
     fn unflag(&mut self) -> Result<Said, String> {
         let mut details = Vec::new();
-        if !self.any_ran() && matches!(self.switch_state, State::Running | State::Stopped) {
+        // Where the old v1 brains are given back (no switch got to moa running), the old
+        // moa.toml comes back with them: the two belong together.
+        if !self.ran && matches!(self.switch_state, State::Running | State::Stopped) {
             details.extend(self.put_back_config()?);
         }
         let flag = self.paths.live_flag();
@@ -1114,7 +1121,8 @@ impl Back {
         let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
         let mut renamed: Vec<&str> = Vec::new();
         for row in &rows {
-            let named_moa = row.session_name() == "moa" && row.window_name() == "moa";
+            // In any session: the spike's `layout apply` looks at every pane.
+            let named_moa = row.window_name() == "moa";
             if named_moa
                 && !row.is_spike_panel()
                 && !row.is_v1_panel(&bound)

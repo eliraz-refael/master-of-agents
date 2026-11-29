@@ -916,8 +916,11 @@ fn a_moa_found_running_counts_as_ran() {
         "{stdout}"
     );
     assert!(r.dbs()[0].exists());
-    assert!(
-        stdout.contains("a moa ran on the work brain before its import finished"),
+    assert_eq!(
+        stdout
+            .matches("a moa ran on the work brain before its import finished")
+            .count(),
+        1,
         "{stdout}"
     );
     assert!(stamp_dir(&r).join("work.ran-unfinished.db").exists());
@@ -925,4 +928,126 @@ fn a_moa_found_running_counts_as_ran() {
     // The work brain's spike DB is the spike's own still (its panels, started again, write it).
     assert_eq!(fs::metadata(&r.dbs()[1]).unwrap().ino(), spike_work);
     assert!(!with_end(&r.dbs()[1], &format!(".frozen-{stamp}")).exists());
+}
+
+/// N1: a moa found running on an older v1 brain the switch never reached (cut short before
+/// that brain's set-aside) leaves it where it is: only what this switch made is put away.
+#[test]
+fn an_older_brain_a_moa_ran_on_stays() {
+    let r = rig();
+    r.spike_servers();
+    // An older v1 brain of work's, from an import long before this switch.
+    let work_db = r.tb.paths().db("work");
+    let o = ended(
+        Command::new(MOA)
+            .env_clear()
+            .envs(r.tb.env())
+            .env("PATH", r.path_env())
+            .args([
+                "adopt-spike",
+                "--brain",
+                "work",
+                "--tz",
+                moa_testkit::brain::TYPICAL_TZ,
+            ])
+            .arg("--from")
+            .arg(&r.dbs()[1])
+            .arg("--into")
+            .arg(&work_db)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let c = Connection::open(&work_db).unwrap();
+    c.execute(
+        "UPDATE meta SET value = json_set(value, '$.at', 1) WHERE key = 'spike_import'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    // Cut short in the default brain's import, before the work brain's set-aside.
+    let (switch, _fifo) = paused_switch(&r);
+    cut_short(switch);
+    assert!(r.progress()["set_aside"].as_array().unwrap().is_empty());
+    start_moa(&r, "work");
+    let older = fs::metadata(&work_db).unwrap().ino();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(
+        !r.tb.paths().socket("work").unwrap().exists(),
+        "moa still runs"
+    );
+    assert_eq!(fs::metadata(&work_db).unwrap().ino(), older, "{stdout}");
+    assert!(!stamp_dir(&r).join("work.ran-unfinished.db").exists());
+    assert!(!stdout.contains("before its import finished"), "{stdout}");
+}
+
+/// A give-back cut short after the files beside the old DB came back, before the DB itself:
+/// a run again finishes it, and the old brain is whole at its place.
+#[test]
+fn a_give_back_cut_short_is_finished() {
+    let r = rig();
+    r.spike_servers();
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    fs::write(with_end(&work_db, "-wal"), b"its log").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let aside = wait_for(LIMIT, || {
+        let p = r.progress();
+        (p["set_aside"].as_array().is_some_and(|a| a.len() >= 2)).then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    // What a give-back cut between the files beside the DB and the DB leaves.
+    let pre =
+        r.tb.paths()
+            .backups("work")
+            .join(format!("pre-switch-{}.db", stamp(&r)));
+    fs::rename(with_end(&pre, "-wal"), with_end(&work_db, "-wal")).unwrap();
+    fs::write(stamp_dir(&r).join("work.given-back"), "").unwrap();
+
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
+    assert_eq!(fs::read(with_end(&work_db, "-wal")).unwrap(), b"its log");
+    assert!(!pre.exists());
+}
+
+/// N4: the old v1 brains given back bring the old moa.toml back with them, also when a moa
+/// was found running on a brain.
+#[test]
+fn the_old_moa_toml_comes_back_with_the_old_brains() {
+    let r = rig();
+    r.spike_servers();
+    let old = "# an earlier moa.toml\n";
+    fs::write(r.moa_toml(), old).unwrap();
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let aside = wait_for(LIMIT, || {
+        let p = r.progress();
+        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())).then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    start_moa(&r, "default");
+
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
+    assert_eq!(fs::read_to_string(r.moa_toml()).unwrap(), old);
+    assert!(stamp_dir(&r).join("moa.toml.switch").exists());
 }
