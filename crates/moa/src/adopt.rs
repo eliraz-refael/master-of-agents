@@ -356,7 +356,7 @@ fn claim(into: &Path) -> Result<(), String> {
 }
 
 /// Removes a brain this run just created, with the files SQLite keeps beside it.
-fn remove_brain(db: &Path) {
+pub fn remove_brain(db: &Path) {
     for p in std::iter::once(db.to_path_buf()).chain(sidecars(db)) {
         let _ = std::fs::remove_file(p);
     }

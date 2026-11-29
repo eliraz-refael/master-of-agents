@@ -377,7 +377,7 @@ fn kill_server_if_unused(paths: &Paths, tmux: &Path, socket: &TmuxSocket) {
 }
 
 /// `tmux.ensure`: whether the server is there, with the daemon linked to it.
-async fn ensure(client: &mut Client, tmux: &Path, log: &Path) -> Result<bool, String> {
+pub(crate) async fn ensure(client: &mut Client, tmux: &Path, log: &Path) -> Result<bool, String> {
     let op = Op::TmuxEnsure {
         tmux: Some(tmux.to_path_buf()),
     };
