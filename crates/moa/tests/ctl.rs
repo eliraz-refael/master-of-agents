@@ -178,7 +178,10 @@ fn without_moa_root_nothing_starts() {
             .current_dir(&r.cwd)
             .output()
             .unwrap();
-        assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
+        // A daemon that refuses exits 0, so launchd (`SuccessfulExit=false`) and systemd
+        // (`Restart=on-failure`) don't start it again and again.
+        let code = if exe.ends_with("moactl") { 1 } else { 0 };
+        assert_eq!(o.status.code(), Some(code), "{}{}", out(&o), err(&o));
         assert_eq!(format!("{}{}", out(&o), err(&o)), line);
     }
     assert!(!r.tb.root().join(".local").exists());

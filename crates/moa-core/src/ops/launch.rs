@@ -21,7 +21,7 @@ use crate::model::{
     Session, SessionId, TranscriptCheck, normalize_group_path, project_slot, safe_id,
 };
 use crate::op::{ConnId, Done, OpError, ReqId};
-use crate::reconcile::on_this_server;
+use crate::reconcile::{ServerRule, on_this_server};
 use crate::route::{Route, route};
 use crate::sleep::kill_tab;
 use crate::state::State;
@@ -485,9 +485,10 @@ fn check(
         Link::Up { socket, .. } => socket.clone(),
         _ => return Err(OpError(NO_TERMINAL.into())),
     };
+    let rule = ServerRule::of(state);
     if state
         .spike_panes()
-        .any(|p| p.session_id == id && !on_this_server(p.tmux.as_deref(), &socket))
+        .any(|p| p.session_id == id && !on_this_server(p.tmux.as_deref(), &socket, rule))
     {
         return Err(OpError(OTHER_TERMINAL.into()));
     }

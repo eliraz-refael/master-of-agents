@@ -266,8 +266,11 @@ fn a_named_server_in_the_sandbox_folder_is_the_sandboxes() {
     .expect("the pane's TMUX");
     let spike_tmux = var.split(',').next().unwrap();
     let ours = tmux_socket(&tb);
+    // As the sandbox's daemon tells it: the whole path, canonical (tmux spells `/tmp` as
+    // `/private/tmp` on macOS).
+    let rule = moa_core::ServerRule::Path(moa_platform::canonical);
     assert!(
-        moa_core::on_this_server(Some(spike_tmux), ours.to_str().unwrap()),
+        moa_core::on_this_server(Some(spike_tmux), ours.to_str().unwrap(), rule),
         "{spike_tmux} vs {}",
         ours.display()
     );

@@ -97,11 +97,17 @@ fn a_nix_store_exe_is_refused() {
 /// `moa service install` against the root as the real home (`HOME`, no `MOA_ROOT`), with
 /// `PATH` an empty folder: neither launchctl nor systemctl can be reached from here.
 fn install_at_home(tb: &TempBrain) -> Output {
+    service_at_home(tb, &["install", "--exe", "/opt/moa"])
+}
+
+/// `moa service <args>` as [`install_at_home`] runs it.
+fn service_at_home(tb: &TempBrain, args: &[&str]) -> Output {
     let empty = tb.root().join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
     assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
     Command::new(MOA)
-        .args(["service", "install", "--exe", "/opt/moa"])
+        .arg("service")
+        .args(args)
         .env_clear()
         .env("HOME", tb.root())
         .env("PATH", &empty)
@@ -155,4 +161,40 @@ fn service_install_without_moa_root_reaches_no_manager() {
     };
     assert!(!file.exists(), "{} was left", file.display());
     assert!(state.join("logs").is_dir());
+}
+
+/// Removing a registration is always safe, so `uninstall` needs no flag: a service whose
+/// flag went missing (its daemon refusing at every start) can still be taken off. The
+/// manager is asked as it is with the flag, and from a `PATH` with nothing in it isn't
+/// found.
+#[test]
+fn uninstall_without_the_flag_removes_the_service() {
+    let tb = TempBrain::new(None);
+    let file = if cfg!(target_os = "macos") {
+        tb.root()
+            .join("Library/LaunchAgents/moa.daemon.default.plist")
+    } else {
+        tb.root().join(".config/systemd/user/moa-default.service")
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "installed before the flag went\n").unwrap();
+    assert!(!tb.root().join(".local/state/moa/v1-live").exists());
+    let o = service_at_home(&tb, &["uninstall"]);
+    if cfg!(target_os = "macos") {
+        // `launchctl bootout` may fail (nothing loaded), so its absence doesn't stop it.
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim(),
+            format!("removed {}; unregistered from launchd", file.display())
+        );
+        assert!(!file.exists());
+    } else {
+        // `systemctl --user disable --now` must work before the file goes.
+        assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+        let line = err(&o);
+        assert!(line.starts_with("systemctl --user disable"), "{line}");
+        assert!(line.ends_with("(os error 2)"), "{line}");
+        assert!(file.exists());
+    }
+    assert!(!tb.root().join(".local").exists());
 }

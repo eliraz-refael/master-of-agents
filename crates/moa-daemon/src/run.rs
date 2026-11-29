@@ -374,6 +374,7 @@ async fn bring_up(
             agent_dir: paths.agent_dir(b),
             scope_file: paths.config_dir().join(format!("{b}.md")),
             constitution_file: paths.config_dir().join(format!("{CONSTITUTION_NAME}.md")),
+            sandboxed: paths.is_sandboxed(),
         };
         // Armed before the core reads the others at its start, so a save from then on is
         // heard; `moa.toml` is compared with the text `config` was read from.

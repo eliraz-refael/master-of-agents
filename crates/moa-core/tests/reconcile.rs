@@ -7,6 +7,7 @@ mod common;
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use moa_core::change::Change;
@@ -214,10 +215,17 @@ impl World {
 
     /// The state, with `inspect` as its process reads; the start drain not yet run.
     fn load(self, inspect: fn(i64, &[String]) -> Inspected) -> Rig {
-        let deps = Deps {
-            home: self.b.home.clone(),
+        self.load_with(Deps {
             inspect,
             ..Deps::default()
+        })
+    }
+
+    /// [`World::load`] with `deps`, in the typical home.
+    fn load_with(self, deps: Deps) -> Rig {
+        let deps = Deps {
+            home: self.b.home.clone(),
+            ..deps
         };
         let st = loaded_with(&self.b, TOML, deps, self.snap.clone());
         Rig {
@@ -252,12 +260,17 @@ impl Rig {
 
     /// The link comes up on connection `conn`.
     fn connect_on(&mut self, conn: u64, generation: Generation) -> Vec<Effect> {
+        self.connect_at(conn, generation, "moa")
+    }
+
+    /// The link comes up on connection `conn`, to the server at `socket`.
+    fn connect_at(&mut self, conn: u64, generation: Generation, socket: &str) -> Vec<Effect> {
         self.input(Input::Tmux(TmuxIn::Connected {
             conn,
             generation,
             version: "3.5a".into(),
             ctl: ClientName("client-9".into()),
-            socket: "moa".into(),
+            socket: socket.into(),
         }))
     }
 
@@ -955,6 +968,64 @@ fn spike_panes_are_verified_or_cleared() {
         has_log(&fx, "reconciled the tabs: 3 kept, 2 bound, 1 put to sleep"),
         "{fx:?}"
     );
+}
+
+/// macOS's `/tmp`, a link to `/private/tmp`, as the shell's canonical form sees it.
+fn private_tmp(p: &Path) -> PathBuf {
+    match p.strip_prefix("/tmp") {
+        Ok(rest) => Path::new("/private/tmp").join(rest),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
+/// E's and F's spike panes each run an agent naming no conversation.
+fn spike_agents_naming_none(pid: i64, _: &[String]) -> Inspected {
+    Inspected::from(matches!(pid, 404 | 505).then(|| claude(None, None)))
+}
+
+/// L9: a sandbox's server is named `moa` too, in the sandbox's own folder. A copy of a real
+/// brain records E's spike pane on the real `moa`: the sandbox doesn't take that pane id on
+/// its own server for E's, nor clear it. F's, recorded on the sandbox's own socket (as
+/// tmux spells it, canonical), is its own.
+#[test]
+fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
+    const OURS: &str = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
+    let mut w = World::new();
+    for n in [E, F] {
+        w.add(n);
+    }
+    w.snap.spike_panes = vec![
+        spike(E, 4, Some("/private/tmp/tmux-501/moa")),
+        spike(
+            F,
+            5,
+            Some("/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"),
+        ),
+    ];
+    let mut r = w.load_with(Deps {
+        inspect: spike_agents_naming_none,
+        canonical: private_tmp,
+        sandboxed: true,
+        ..Deps::default()
+    });
+    r.input(Input::StartDrained);
+    r.connect_at(1, G1, OURS);
+    let b = &r.b;
+    let mut lines = abc(b);
+    lines.extend([pane(4, "", &cwd(b, E)), pane(5, "", &cwd(b, F))]);
+    r.listed(&lines, &[]);
+
+    assert!(r.bound_to(E).is_none(), "{:?}", r.bound_to(E));
+    assert!(r.is_live(E));
+    let f = r.bound_to(F).unwrap();
+    assert_eq!((f.pane_id.as_str(), f.tracked), ("%5", true));
+    let left: Vec<SessionId> = r.st.spike_panes().map(|p| p.session_id).collect();
+    assert_eq!(left, [id(E)]);
+
+    // Its server gone, the sandbox doesn't put E to sleep: E's agent may run on the other.
+    r.input(Input::Tmux(TmuxIn::Down(Down::NoServer)));
+    assert!(r.is_live(E));
+    assert_eq!(r.st.spike_panes().count(), 1);
 }
 
 #[test]

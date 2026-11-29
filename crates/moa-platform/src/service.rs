@@ -399,8 +399,10 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
     })
 }
 
+/// Unregisters the brain's service (only for the real home) and removes its file. Unlike
+/// [`install`], it needs no switch flag (L8): removing a registration is always safe, and a
+/// service whose flag went missing must still come off.
 pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceError> {
-    paths.check_live().map_err(ServiceError::NotAllowed)?;
     let mac = cfg!(target_os = "macos");
     let file = service_file(paths, brain, mac);
     if !file.exists() {
