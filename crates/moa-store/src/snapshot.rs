@@ -25,9 +25,9 @@ fn store_error(e: ImportError) -> StoreError {
         ImportError::Store(e) => e,
         ImportError::Sqlite(e) => StoreError::Sqlite(e),
         ImportError::Io(e) => StoreError::Io(e),
-        // The two import-only cases come from the spike file, which `Src` never opens here.
+        // The import-only cases come from the spike file, which `Src` never opens here.
         ImportError::SpikeMissing(p) => StoreError::Missing(p),
-        ImportError::NotEmpty => StoreError::NotABrain,
+        ImportError::NotEmpty | ImportError::Changed => StoreError::NotABrain,
     }
 }
 

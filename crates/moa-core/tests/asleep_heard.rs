@@ -148,6 +148,7 @@ impl Rig {
             agent: AgentKind::Claude,
             slot: None,
             pane: None,
+            tmux_socket: None,
             brain: Some("default".into()),
             store_dir: Some(shown(&self.b.home.join(".claude-a"))),
             conversation_id: CZ.into(),

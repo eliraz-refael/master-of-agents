@@ -350,7 +350,7 @@ impl Rig {
 
     /// Session `id`'s binding to `pane` (pid `pid`) on the terminal server, tracked: moa
     /// started its agent.
-    fn bind(&self, id: SessionId, pane: &str, pid: &str) -> Change {
+    pub fn bind(&self, id: SessionId, pane: &str, pid: &str) -> Change {
         let server = self.tmux(&[
             "display-message",
             "-p",

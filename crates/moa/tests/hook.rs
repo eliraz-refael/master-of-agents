@@ -345,3 +345,138 @@ fn hook_costs_under_15_ms() {
     );
     assert!(median < Duration::from_millis(15), "median {median:?}");
 }
+
+/// L3: a spike-launched agent's hook, forwarded by the spike's `track.sh` after the switch.
+/// Its spike DB is `MOA_DB`; the brains of moa.toml record theirs as `spike_db`. The spike's
+/// own DBs live behind `real`, reached here through the `link` folder.
+struct SpikeHome {
+    tb: TempBrain,
+    /// The default brain's spike DB, spelled through `link`.
+    default_db: String,
+    /// The work brain's spike DB, spelled through `link`.
+    work_db: String,
+    /// The store of `acct-a`, whose sessions route to the work brain.
+    store: String,
+}
+
+fn spike_home() -> SpikeHome {
+    let tb = TempBrain::new(None);
+    let root = tb.root().to_path_buf();
+    let real = root.join("real");
+    fs::create_dir_all(real.join("master-chat")).unwrap();
+    fs::create_dir_all(real.join("work")).unwrap();
+    fs::write(real.join("master-chat/brain.db"), "").unwrap();
+    fs::write(real.join("work/brain.db"), "").unwrap();
+    std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+    let store = dir(&root, ".claude-acct-a");
+    let toml = format!(
+        r#"
+[brains.default]
+spike_db = "{real}/master-chat/brain.db"
+
+[brains.work]
+spike_db = "{real}/work/brain.db"
+
+[accounts.acct-a]
+kind = "claude"
+store = "{store}"
+brain = "work"
+"#,
+        real = real.display()
+    );
+    fs::create_dir_all(tb.paths().config_dir()).unwrap();
+    fs::write(tb.paths().config_file(), toml).unwrap();
+    let link = root.join("link");
+    SpikeHome {
+        default_db: link.join("master-chat/brain.db").display().to_string(),
+        work_db: link.join("work/brain.db").display().to_string(),
+        store,
+        tb,
+    }
+}
+
+/// `moa hook claude --from-spike` as `track.sh` runs it: no `MOA_SESSION`, the spike's
+/// `MOA_DB`, and whatever `MOA_BRAIN` the session was started with.
+fn from_spike(tb: &TempBrain, extra: &[(&str, &str)]) -> Command {
+    let mut cmd = hook_command(tb, extra);
+    cmd.arg("--from-spike").env_remove("MOA_SESSION");
+    cmd
+}
+
+#[test]
+fn from_spike_picks_the_brain_whose_spike_db_matches() {
+    let h = spike_home();
+    let default_rx = listen(&h.tb, "default", None);
+    let work_rx = listen(&h.tb, "work", None);
+    let input = payload("Stop");
+    let cmd = from_spike(&h.tb, &[("MOA_DB", &h.work_db), ("MOA_BRAIN", "")]);
+    quiet(&run_hook(cmd, input.to_string().as_bytes()));
+    let line = recv(&work_rx);
+    assert_eq!(line["params"]["payload"], input);
+    assert_eq!(line["params"]["env"]["moa_brain"], "work");
+    assert!(
+        line["params"]["env"]
+            .get("moa_session")
+            .is_none_or(Value::is_null)
+    );
+    assert!(default_rx.try_recv().is_err());
+}
+
+#[test]
+fn from_spike_ignores_the_spikes_moa_brain() {
+    let h = spike_home();
+    let default_rx = listen(&h.tb, "default", None);
+    let work_rx = listen(&h.tb, "work", None);
+    let input = payload("Stop");
+    // Even from an account that routes to work: the spike tracked it in the default brain.
+    let cmd = from_spike(
+        &h.tb,
+        &[
+            ("MOA_DB", &h.default_db),
+            ("MOA_BRAIN", "work"),
+            ("CLAUDE_CONFIG_DIR", &h.store),
+        ],
+    );
+    quiet(&run_hook(cmd, input.to_string().as_bytes()));
+    let line = recv(&default_rx);
+    assert_eq!(line["params"]["env"]["moa_brain"], "default");
+    assert!(work_rx.try_recv().is_err());
+}
+
+#[test]
+fn from_spike_without_a_match_routes_as_usual() {
+    let h = spike_home();
+    let default_rx = listen(&h.tb, "default", None);
+    let work_rx = listen(&h.tb, "work", None);
+    let input = payload("Stop");
+    let elsewhere = h.tb.root().join("other/brain.db").display().to_string();
+    // The spike's MOA_BRAIN names the brain that started the session; it isn't used. The
+    // account routes to work.
+    let cmd = from_spike(
+        &h.tb,
+        &[
+            ("MOA_DB", &elsewhere),
+            ("MOA_BRAIN", "default"),
+            ("CLAUDE_CONFIG_DIR", &h.store),
+        ],
+    );
+    quiet(&run_hook(cmd, input.to_string().as_bytes()));
+    let line = recv(&work_rx);
+    assert!(line["params"]["env"]["moa_brain"].is_null(), "{line}");
+    assert!(default_rx.try_recv().is_err());
+}
+
+#[test]
+fn from_spike_spools_when_the_daemon_is_down() {
+    let h = spike_home();
+    let input = payload("Stop");
+    let cmd = from_spike(&h.tb, &[("MOA_DB", &h.work_db), ("MOA_BRAIN", "default")]);
+    quiet(&run_hook(cmd, input.to_string().as_bytes()));
+    assert!(!h.tb.paths().spool("default").exists());
+    let spool = fs::read_to_string(h.tb.paths().spool("work")).expect("work's spool");
+    let lines: Vec<&str> = spool.lines().collect();
+    assert_eq!(lines.len(), 1, "{spool}");
+    let hook: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(hook["payload"], input);
+    assert_eq!(hook["env"]["moa_brain"], "work");
+}

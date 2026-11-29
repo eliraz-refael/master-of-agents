@@ -16,12 +16,14 @@ pub struct ResolvedAccount {
     pub kind: AgentKind,
 }
 
-/// The accounts the user named, the home directory to look in, and the order in which
-/// accounts were first mentioned.
+/// The accounts the user named, the home directory to look in, the numbers given out in
+/// advance, and the order in which accounts were first mentioned.
 #[derive(Debug)]
 pub struct AccountMap {
     home: PathBuf,
     explicit: Vec<(String, PathBuf, AgentKind)>,
+    /// Names numbered before any mention ([`AccountMap::with_numbering`]): `#1` is the first.
+    numbering: Vec<String>,
     seen: RefCell<Vec<String>>,
 }
 
@@ -38,6 +40,7 @@ impl AccountMap {
         Self {
             home,
             explicit: Vec::new(),
+            numbering: Vec::new(),
             seen: RefCell::new(Vec::new()),
         }
     }
@@ -133,25 +136,60 @@ impl AccountMap {
         dotted.is_dir().then_some(dotted)
     }
 
-    /// The 1-based number reports use for an account name, in first-seen order.
-    pub fn index_of(&self, name: &str) -> usize {
-        let mut seen = self.seen.borrow_mut();
-        match seen.iter().position(|n| n == name) {
-            Some(i) => i + 1,
-            None => {
-                seen.push(name.to_string());
-                seen.len()
+    /// Numbers these names `#1`, `#2`, … in this order before any is mentioned, so reports
+    /// from several maps agree. A name not among them is numbered after them, in first-seen
+    /// order. Only a mention puts a name in [`AccountMap::seen`].
+    pub fn with_numbering<S: Into<String>>(mut self, order: impl IntoIterator<Item = S>) -> Self {
+        for name in order {
+            let name = name.into();
+            if !self.numbering.contains(&name) {
+                self.numbering.push(name);
             }
         }
+        self
     }
 
-    /// The account names given a number so far, in order.
+    /// The 1-based number reports use for an account name: its place in the numbering given
+    /// in advance, else after those, in first-seen order. Records the mention.
+    pub fn index_of(&self, name: &str) -> usize {
+        let mut seen = self.seen.borrow_mut();
+        if !seen.iter().any(|n| n == name) {
+            seen.push(name.to_string());
+        }
+        self.number(&seen, name)
+    }
+
+    fn number(&self, seen: &[String], name: &str) -> usize {
+        if let Some(i) = self.numbering.iter().position(|n| n == name) {
+            return i + 1;
+        }
+        let after = seen
+            .iter()
+            .filter(|n| !self.numbering.contains(n))
+            .position(|n| n == name)
+            .unwrap_or(0);
+        self.numbering.len() + after + 1
+    }
+
+    /// The account names mentioned so far, in the order first mentioned.
     pub fn seen(&self) -> Vec<String> {
         self.seen.borrow().clone()
     }
+
+    /// The accounts mentioned so far with their numbers, by number.
+    pub fn seen_numbered(&self) -> Vec<(usize, String)> {
+        let seen = self.seen.borrow();
+        let mut out: Vec<(usize, String)> = seen
+            .iter()
+            .map(|n| (self.number(&seen, n), n.clone()))
+            .collect();
+        out.sort();
+        out
+    }
 }
 
-fn expand_tilde(s: &str, home: &Path) -> PathBuf {
+/// Expands a leading `~` or `~/` against `home`; any other text is a path as it is.
+pub fn expand_tilde(s: &str, home: &Path) -> PathBuf {
     if s == "~" {
         home.to_path_buf()
     } else if let Some(rest) = s.strip_prefix("~/") {

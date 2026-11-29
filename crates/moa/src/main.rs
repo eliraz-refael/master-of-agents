@@ -15,6 +15,7 @@ mod hook;
 mod panel;
 mod service;
 mod sql;
+mod switch;
 
 #[derive(Parser)]
 #[command(name = "moa", version, args_conflicts_with_subcommands = true)]
@@ -55,6 +56,8 @@ enum Command {
     Console(console::ConsoleArgs),
     /// Start a brain's moa at login: `service install` or `service uninstall`.
     Service(service::ServiceArgs),
+    /// Move from the spike to moa: `switch --dry-run` rehearses it, changing nothing.
+    Switch(switch::SwitchArgs),
 }
 
 /// Whether this is a `moactl` call: run as `moactl`, or `moa` followed by a verb (the first
@@ -99,6 +102,7 @@ fn main() -> ExitCode {
         Some(Command::Sql(args)) => sql::sql(&args),
         Some(Command::Console(args)) => return console::console(&args),
         Some(Command::Service(args)) => service::service(&args),
+        Some(Command::Switch(args)) => switch::switch(&args),
         None => {
             return front::front(&front::FrontArgs {
                 brain: cli.brain,

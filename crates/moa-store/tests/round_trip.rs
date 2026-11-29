@@ -14,6 +14,9 @@ use moa_core::change::Change;
 use moa_core::model::{OpenedBy, TermId, Terminal};
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
+use moa_store::compare::{
+    CompareError, CompareReport, DiffWhat, Difference, TimeMode, compare_spike,
+};
 use moa_store::export::{ExportEnv, ExportError, ExportReport, export_spike};
 use moa_store::import::report::ASK_SWITCHED_REPLY;
 use moa_store::import::{IdSource, ImportEnv, Level, RecordNote, import_spike};
@@ -21,11 +24,13 @@ use moa_testkit::spike_fixture::SpikeBrain;
 use moa_testkit::spike_gen::brain_valid;
 use moa_testkit::{Scenario, SpikeFixture, ids};
 use proptest::prelude::*;
-use rusqlite::Connection;
-
-use common::{TimeMode, open_ro};
+use rusqlite::{Connection, OpenFlags};
 
 const NOW: UtcMs = UtcMs(1_800_000_000_000);
+
+fn open_ro(path: &Path) -> Connection {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+}
 
 /// A zone without daylight saving, so the activity rows the spike's triggers stamp with the
 /// machine's clock can never fall in a gap.
@@ -90,7 +95,8 @@ impl Rig {
 
 fn assert_round_trip(rig: &Rig) {
     rig.export().unwrap();
-    let excluded = common::assert_round_trip(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text);
+    let excluded =
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
     assert_eq!(excluded, 0, "no spike-table record may be left out");
 }
 
@@ -239,7 +245,8 @@ fn a_title_with_invalid_utf8_still_compares() {
     *v = rusqlite::types::Value::Blob(vec![b'a', 0xE2, 0x82]);
     let rig = rig_with(|spike, home| b.write(spike, home));
     rig.export().unwrap();
-    let excluded = common::assert_round_trip(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text);
+    let excluded =
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
     assert_eq!(excluded, 1);
 }
 
@@ -286,7 +293,8 @@ fn terminals_are_not_exported() {
         .collect();
     assert_eq!(notes, [(Level::Info, "all", "terminals are not exported")]);
     // The rest of the brain still comes back whole.
-    let excluded = common::assert_round_trip(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text);
+    let excluded =
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
     assert_eq!(excluded, 0);
 }
 
@@ -774,10 +782,10 @@ fn spike_only_event_kinds_come_back_as_written() {
     assert_eq!(cursor, "50");
 }
 
-/// The panic text of a comparison that is expected to fail.
+/// The panic text of a round trip that is expected to fail.
 fn mismatch_message(rig: &Rig, mode: &TimeMode) -> String {
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        common::assert_round_trip(&rig.spike, &rig.out, &rig.notes, mode);
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, mode, None);
     }))
     .expect_err("the comparison should have failed");
     caught
@@ -787,56 +795,226 @@ fn mismatch_message(rig: &Rig, mode: &TimeMode) -> String {
         .unwrap_or_default()
 }
 
+fn compare(rig: &Rig, notes: &[RecordNote]) -> CompareReport {
+    compare_spike(&rig.spike, &rig.out, notes, &TimeMode::Text, None).unwrap()
+}
+
+fn diff(table: &'static str, key: &str, what: DiffWhat) -> Difference {
+    Difference {
+        table,
+        key: key.into(),
+        what,
+    }
+}
+
 #[test]
-fn a_real_brain_mismatch_names_no_contents() {
+fn compare_names_records_not_contents() {
     let rig = typical();
     rig.export().unwrap();
-    let src = open_ro(&rig.spike);
-    let (task_title, session_title): (String, String) = (
-        src.query_row("SELECT title FROM tasks WHERE id = 1", [], |r| r.get(0))
-            .unwrap(),
-        src.query_row(
-            "SELECT title FROM sessions WHERE session_id = ?1",
-            [ids::S1_WORKING],
-            |r| r.get(0),
-        )
-        .unwrap(),
-    );
     let planted = "PLANTED-VALUE-XYZ";
     let out = Connection::open(&rig.out).unwrap();
+    out.execute("UPDATE projects SET name = ?1 WHERE id = 3", [planted])
+        .unwrap();
+    let report = compare(&rig, &rig.notes);
+    assert_eq!(
+        report.differences,
+        [diff("projects", "#3", DiffWhat::Column("name".into()))]
+    );
+    let text = report.render_text();
+    assert!(text.contains("projects #3"), "{text}");
+    let home = rig.home.to_string_lossy().into_owned();
+    for secret in [planted, "Driftwood", home.as_str()] {
+        assert!(
+            !text.contains(secret),
+            "the comparison shows {secret}: {text}"
+        );
+    }
 
+    // A session is named by its 8-character prefix; a dropped record and an invented one by
+    // their keys.
     out.execute(
         "UPDATE sessions SET title = ?1 WHERE session_id = ?2",
         [planted, ids::S1_WORKING],
     )
     .unwrap();
-    let instant = TimeMode::Instant(tz());
-    let msg = mismatch_message(&rig, &instant);
-    assert_eq!(
-        msg,
-        format!("sessions {} column title differs", &ids::S1_WORKING[..8])
-    );
-    assert!(
-        !msg.contains(planted) && !msg.contains(&session_title),
-        "{msg}"
-    );
-    // Fixtures and generated brains keep the values in the message.
-    let msg = mismatch_message(&rig, &TimeMode::Text);
-    assert!(msg.contains(planted), "{msg}");
-
-    out.execute("UPDATE tasks SET title = ?1 WHERE id = 1", [planted])
+    out.execute("DELETE FROM notes WHERE id = 1", []).unwrap();
+    out.execute("UPDATE tasks SET id = 99 WHERE id = 1", [])
         .unwrap();
-    out.execute(
-        "UPDATE sessions SET title = ?1 WHERE session_id = ?2",
-        [&session_title, ids::S1_WORKING],
+    let report = compare(&rig, &rig.notes);
+    let s1 = &ids::S1_WORKING[..8];
+    for want in [
+        diff("projects", "#3", DiffWhat::Column("name".into())),
+        diff("sessions", s1, DiffWhat::Column("title".into())),
+        diff("notes", "#1", DiffWhat::Missing),
+        diff("tasks", "#1", DiffWhat::Missing),
+        diff("tasks", "#99", DiffWhat::Extra),
+    ] {
+        assert!(
+            report.differences.contains(&want),
+            "{want:?} in {:?}",
+            report.differences
+        );
+    }
+    let text = report.render_text();
+    assert!(text.contains(s1), "{text}");
+    assert!(!text.contains(ids::S1_WORKING), "{text}");
+    assert!(!text.contains(planted), "{text}");
+    // The round trip fails with the same contents-free text, whatever the time mode.
+    for mode in [TimeMode::Text, TimeMode::Instant(tz())] {
+        let msg = mismatch_message(&rig, &mode);
+        assert!(msg.contains("projects #3"), "{msg}");
+        assert!(
+            !msg.contains(planted) && !msg.contains("Driftwood"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn compare_skips_what_the_import_warned_about() {
+    let rig = typical();
+    rig.export().unwrap();
+    assert_eq!(
+        compare(&rig, &rig.notes),
+        CompareReport {
+            excluded: 0,
+            differences: vec![]
+        }
+    );
+    assert_eq!(
+        compare(&rig, &rig.notes).render_text(),
+        "the export matches the spike (0 records the import warned about are left out)\n"
+    );
+    let out = Connection::open(&rig.out).unwrap();
+    out.execute("UPDATE projects SET name = 'x' WHERE id = 3", [])
+        .unwrap();
+    out.execute("UPDATE tasks SET title = 'x' WHERE id = 1", [])
+        .unwrap();
+    let note = |table, key: &str, level| RecordNote {
+        table,
+        key: key.into(),
+        level,
+        reason: "a test reason",
+    };
+    // A warned record is left out and counted; a note that is only Info is not.
+    let notes = [
+        note("projects", "#3", Level::Warn),
+        note("tasks", "#1", Level::Info),
+    ];
+    let report = compare(&rig, &notes);
+    assert_eq!(report.excluded, 1);
+    assert_eq!(
+        report.differences,
+        [diff("tasks", "#1", DiffWhat::Column("title".into()))]
+    );
+    let text = report.render_text();
+    assert!(
+        text.contains("1 record the import warned about is left out"),
+        "{text}"
+    );
+    assert!(text.contains("tasks #1: column title differs"), "{text}");
+}
+
+#[test]
+fn compare_refuses_a_brain_it_cannot_read() {
+    let rig = typical();
+    rig.export().unwrap();
+    let run = |spike: &Path, out: &Path| {
+        compare_spike(spike, out, &rig.notes, &TimeMode::Text, None).map(|_| ())
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("PLANTED-DIR-")
+        .tempdir()
+        .unwrap();
+    let missing = dir.path().join("PLANTED-MISSING.db");
+    let garbage = dir.path().join("PLANTED-GARBAGE.db");
+    fs::write(&garbage, "not a database, not even close").unwrap();
+    for bad in [dir.path(), &missing, &garbage] {
+        assert_eq!(run(bad, &rig.out), Err(CompareError::OpenSpike), "{bad:?}");
+        assert_eq!(
+            run(&rig.spike, bad),
+            Err(CompareError::OpenExport),
+            "{bad:?}"
+        );
+    }
+    for e in [CompareError::OpenSpike, CompareError::OpenExport] {
+        let text = e.to_string();
+        assert!(!text.contains("PLANTED") && !text.contains('/'), "{text}");
+    }
+    // Nothing was created where a file was missing.
+    assert!(!missing.exists());
+}
+
+/// A console thread that isn't a JSON object differs; it doesn't stop the comparison.
+#[test]
+fn a_console_thread_that_is_not_an_object_differs() {
+    let rig = typical();
+    rig.export().unwrap();
+    let c = Connection::open(&rig.spike).unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('console_thread', '[1, 2]')",
+        [],
     )
     .unwrap();
-    let msg = mismatch_message(&rig, &instant);
-    assert_eq!(msg, "tasks #1 column title differs");
-    assert!(
-        !msg.contains(planted) && !msg.contains(&task_title),
-        "{msg}"
+    drop(c);
+    let report = compare_spike(
+        &rig.spike,
+        &rig.out,
+        &rig.notes,
+        &TimeMode::Instant(tz()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        report.differences,
+        [diff(
+            "meta",
+            "console_thread",
+            DiffWhat::Column("value".into())
+        )]
     );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    /// Every text value in the export changed: the comparison finds differences and names
+    /// none of the generated strings.
+    #[test]
+    fn compare_reports_are_contents_free(b in brain_valid()) {
+        let b: SpikeBrain = b;
+        // The leak check below means nothing for a brain with no generated strings.
+        prop_assume!(!b.tokens().is_empty());
+        let rig = rig_with(|spike, home| b.write(spike, home));
+        rig.export().unwrap();
+        let out = Connection::open(&rig.out).unwrap();
+        let mut changed = 0;
+        for table in ["projects", "tasks", "notes", "suggestions", "sessions", "events", "asks", "activity"] {
+            let cols: Vec<String> = out
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for c in cols {
+                changed += out
+                    .execute(
+                        &format!("UPDATE {table} SET \"{c}\" = \"{c}\" || 'x' WHERE typeof(\"{c}\") = 'text'"),
+                        [],
+                    )
+                    .unwrap();
+            }
+        }
+        let report = compare(&rig, &rig.notes);
+        prop_assert_eq!(report.differences.is_empty(), changed == 0);
+        let text = report.render_text();
+        let debug = format!("{report:?}");
+        for token in b.tokens() {
+            prop_assert!(!text.contains(&token), "text holds a token");
+            prop_assert!(!debug.contains(&token), "the report holds a token");
+        }
+        prop_assert!(!text.contains(&*rig.home.to_string_lossy()));
+    }
 }
 
 #[test]

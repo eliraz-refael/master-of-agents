@@ -3,6 +3,11 @@
 //! only (no runtime, no client library, no child process), writes nothing to stderr and
 //! always exits 0, so an agent never fails or waits on moa. Only SessionStart waits, at most
 //! a second, for the daemon's `context`.
+//!
+//! `moa hook claude --from-spike` is the same hook, run by the spike's `track.sh` for an
+//! agent the spike launched, once the switch has made v1 live (L3). Its brain is the one
+//! whose `spike_db` is the spike's `MOA_DB`; the spike's `MOA_BRAIN` names the brain that
+//! started the session, not the one that tracks it, so it is never used.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -55,7 +60,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
     quietly(|| {
         if args.get(2).is_some_and(|a| a == "claude") {
-            hook_claude(at_ns);
+            hook_claude(at_ns, args.get(3).is_some_and(|a| a == "--from-spike"));
         }
     });
     ExitCode::SUCCESS
@@ -67,7 +72,7 @@ fn quietly(f: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
-fn hook_claude(at_ns: i64) {
+fn hook_claude(at_ns: i64, from_spike: bool) {
     let mut input = Vec::new();
     if std::io::stdin()
         .lock()
@@ -81,9 +86,9 @@ fn hook_claude(at_ns: i64) {
         return;
     };
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let env = HookEnv {
+    let mut env = HookEnv {
         moa_session: var("MOA_SESSION"),
-        moa_brain: var("MOA_BRAIN"),
+        moa_brain: if from_spike { None } else { var("MOA_BRAIN") },
         claude_config_dir: var("CLAUDE_CONFIG_DIR"),
         claude_session_id: var("CLAUDE_CODE_SESSION_ID"),
         tmux: var("TMUX"),
@@ -98,7 +103,16 @@ fn hook_claude(at_ns: i64) {
     if paths.check_live().is_err() {
         return;
     }
-    let Some(brain) = pick_brain(&paths, &env, &payload) else {
+    let mut config = None;
+    if from_spike {
+        config = load_config(&paths);
+        env.moa_brain = config
+            .as_ref()
+            .zip(var("MOA_DB"))
+            .and_then(|(c, db)| spike_brain(c, Path::new(&db)))
+            .map(|b| b.as_str().to_string());
+    }
+    let Some(brain) = pick_brain(&paths, &env, &payload, config) else {
         return;
     };
     let Ok(socket) = paths.socket(brain.as_str()) else {
@@ -177,14 +191,38 @@ impl<'de> Visitor<'de> for Pick<'_> {
     }
 }
 
-/// The brain this hook is for: `MOA_BRAIN` when set, else the one the folder and account
-/// route to. `None` when there is nowhere to send it.
-fn pick_brain(paths: &Paths, env: &HookEnv, payload: &Value) -> Option<BrainName> {
+/// The brain whose `spike_db` is the file `moa_db`, both made canonical: the spike may
+/// spell its DB's path through a symlinked folder (L3).
+pub fn spike_brain(config: &Config, moa_db: &Path) -> Option<BrainName> {
+    let db = canonical(moa_db);
+    config
+        .brains
+        .iter()
+        .find(|(_, b)| b.spike_db.as_deref().is_some_and(|s| canonical(s) == db))
+        .map(|(name, _)| name.clone())
+}
+
+/// The brain's moa.toml, `None` when it can't be read or doesn't parse.
+fn load_config(paths: &Paths) -> Option<Config> {
+    let text = paths.read_config().ok()?;
+    Config::from_file_text(text.as_deref(), paths.home(), canonical).ok()
+}
+
+/// The brain this hook is for: `env.moa_brain` when set, else the one the folder and account
+/// route to, by `config` when it is already loaded. `None` when there is nowhere to send it.
+fn pick_brain(
+    paths: &Paths,
+    env: &HookEnv,
+    payload: &Value,
+    config: Option<Config>,
+) -> Option<BrainName> {
     if let Some(name) = &env.moa_brain {
         return BrainName::parse(name).ok();
     }
-    let text = paths.read_config().ok()?;
-    let config = Config::from_file_text(text.as_deref(), paths.home(), canonical).ok()?;
+    let config = match config {
+        Some(c) => c,
+        None => load_config(paths)?,
+    };
     let store = canonical(&caller_store(
         env.claude_config_dir.as_deref().map(OsStr::new),
         paths.home(),

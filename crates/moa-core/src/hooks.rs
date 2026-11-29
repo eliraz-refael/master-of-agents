@@ -19,10 +19,11 @@ use crate::model::{
 };
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::peers::peers_note;
+use crate::reconcile::{ServerRule, ThisServer};
 use crate::state::{EventWhat, State, Table};
 use crate::tmux::focus::bound_session;
 use crate::tmux::ids::PaneId;
-use crate::tmux::link::LaunchKind;
+use crate::tmux::link::{LaunchKind, Link};
 use crate::{Now, UtcMs};
 
 /// What [`apply`] did with an event.
@@ -109,7 +110,43 @@ fn resolve(state: &State, env: &HookEnvelope) -> Result<SessionId, &'static str>
     state
         .conversation_of_agent(env.agent, &env.conversation_id)
         .map(|c| c.session_id)
+        .or_else(|| rotated_in_its_tab(state, env))
         .ok_or("a hook event for an unknown session was dropped")
+}
+
+/// The session whose tab a start under a new conversation (`/clear`, a compaction, a
+/// resume or a fork) comes from, when the start carries no `MOA_SESSION`: a spike-launched
+/// agent's (spec §6.7). A pane id names a tab only on its own server, so the start must say
+/// its server (`TMUX`), compared by the spike panes' [`ServerRule`]. The tab is the one a
+/// session is bound to on the server the link is up on, else the one a session's spike row
+/// records, which the first look at the tabs turns into a binding: a start drained from the
+/// spool before the link is up still finds its session. A `Startup` is a fresh agent in the
+/// tab, not the session's. As [`is_own`] does for a session's slot, any other start in the
+/// tab rotates the session, even a second agent's run inside it, on purpose: the tab is
+/// all that names the session.
+fn rotated_in_its_tab(state: &State, env: &HookEnvelope) -> Option<SessionId> {
+    match env.kind {
+        HookKind::SessionStarted { source } if source != StartSource::Startup => {}
+        _ => return None,
+    }
+    let pane = env.pane.as_deref()?.parse::<PaneId>().ok()?;
+    let socket = env.tmux_socket.as_deref()?;
+    let rule = ServerRule::of(state);
+    let linked = || match &state.tmux().link {
+        Link::Up { socket: link, .. } => ThisServer::new(link, rule).holds(Some(socket)),
+        _ => false,
+    };
+    let event_server = ThisServer::new(socket, rule);
+    bound_session(state, pane).filter(|_| linked()).or_else(|| {
+        state
+            .spike_panes()
+            .find(|p| {
+                p.pane_id.parse() == Ok(pane)
+                    && p.tmux.as_deref().is_some_and(|t| !t.is_empty())
+                    && event_server.holds(p.tmux.as_deref())
+            })
+            .map(|p| p.session_id)
+    })
 }
 
 /// The session an event's `MOA_SESSION` names, if it is one.

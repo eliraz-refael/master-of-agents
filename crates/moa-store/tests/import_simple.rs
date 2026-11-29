@@ -234,7 +234,12 @@ fn simple_tables_import() {
     );
 
     assert_eq!(report.setup_skipped, ["acct-c"]);
-    assert_eq!(report.accounts, ["acct-a", "acct-b", "codex"]);
+    let named: Vec<(usize, &str)> = report
+        .accounts
+        .iter()
+        .map(|(n, a)| (*n, a.as_str()))
+        .collect();
+    assert_eq!(named, [(1, "acct-a"), (2, "acct-b"), (3, "codex")]);
     assert!(report.notes.iter().any(|n| {
         n.table == "meta"
             && n.level == Level::Info
@@ -290,8 +295,14 @@ fn report_text_and_json_hide_names_unless_asked() {
     assert!(named.contains("acct-b") && named.contains("acct-c"));
     let j = serde_json::to_string(&report).unwrap();
     assert!(!j.contains("acct-b") && !j.contains("acct-c"));
-    let j = report.to_json(true).to_string();
-    assert!(j.contains("acct-b") && j.contains("acct-c"));
+    let j = report.to_json(true);
+    let text = j.to_string();
+    assert!(text.contains("acct-b") && text.contains("acct-c"));
+    // Each account says what its number and its name are.
+    assert_eq!(
+        j["accounts"][1],
+        serde_json::json!({"n": 2, "name": "acct-b"})
+    );
 }
 
 #[test]

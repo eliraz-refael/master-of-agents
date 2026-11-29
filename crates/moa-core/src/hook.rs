@@ -107,6 +107,9 @@ pub struct HookEnvelope {
     pub slot: Option<String>,
     /// `TMUX_PANE`: the tab the agent runs in (`%N`), when it runs in tmux.
     pub pane: Option<String>,
+    /// The socket of the terminal server that tab is on: `TMUX`'s path ([`tmux_socket`]).
+    /// A pane id names a tab only on its own server.
+    pub tmux_socket: Option<String>,
     /// `MOA_BRAIN`.
     pub brain: Option<String>,
     /// `CLAUDE_CONFIG_DIR`: the store the conversation is recorded in.
@@ -121,6 +124,14 @@ pub struct HookEnvelope {
     pub transcript_path: Option<String>,
 }
 
+/// The socket path in a `TMUX` value, `<socket>,<server pid>,<session index>`: all but its
+/// last two fields, so a path with a comma in it is kept whole. `None` for anything else.
+pub fn tmux_socket(tmux: &str) -> Option<&str> {
+    let mut fields = tmux.rsplitn(3, ',');
+    let (_index, _pid) = (fields.next()?, fields.next()?);
+    fields.next().filter(|s| !s.is_empty())
+}
+
 impl HookEnvelope {
     /// Names one sent hook, so a hook that arrives twice (live and again from the spool) is
     /// applied once.
@@ -132,6 +143,18 @@ impl HookEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_socket_is_the_path_before_the_pid_and_index() {
+        assert_eq!(
+            tmux_socket("/tmp/tmux-501/moa,4100,0"),
+            Some("/tmp/tmux-501/moa")
+        );
+        assert_eq!(tmux_socket("/tmp/a,b/moa,4100,3"), Some("/tmp/a,b/moa"));
+        assert_eq!(tmux_socket("/tmp/tmux-501/moa"), None);
+        assert_eq!(tmux_socket(",4100,0"), None);
+        assert_eq!(tmux_socket(""), None);
+    }
 
     #[test]
     fn start_sources_map_to_reasons() {
@@ -191,6 +214,7 @@ mod tests {
             agent: AgentKind::Claude,
             slot: None,
             pane: None,
+            tmux_socket: None,
             brain: None,
             store_dir: None,
             conversation_id: "c".into(),

@@ -1243,6 +1243,7 @@ fn start_from(r: &mut Rig, pane: &str, at: UtcMs, wall: UtcMs, pid: u32) -> Vec<
                 agent: AgentKind::Claude,
                 slot: Some(S.into()),
                 pane: Some(pane.into()),
+                tmux_socket: None,
                 brain: Some("default".into()),
                 store_dir: Some(shown(&r.b.home.join(".claude-a"))),
                 conversation_id: C.into(),

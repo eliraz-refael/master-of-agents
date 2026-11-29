@@ -75,6 +75,7 @@ pub fn envelope(
         agent: AgentKind::Claude,
         slot: Some(slot.into()),
         pane: None,
+        tmux_socket: None,
         brain: Some("default".into()),
         store_dir: None,
         conversation_id: conversation.into(),
