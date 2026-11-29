@@ -235,8 +235,8 @@ fn env_fields_fill_the_envelope() {
         moa_brain: Some("work".into()),
         claude_config_dir: Some("/acct-a".into()),
         claude_session_id: Some("env-conv".into()),
+        tmux: Some("/tmp/tmux-501/moa,4100,0".into()),
         tmux_pane: Some("%5".into()),
-        ..HookEnv::default()
     };
     let got = normalize(&l, &no_tail).unwrap();
     assert_eq!(
@@ -245,6 +245,7 @@ fn env_fields_fill_the_envelope() {
             agent: AgentKind::Claude,
             slot: Some("slot-1".into()),
             pane: Some("%5".into()),
+            tmux_socket: Some("/tmp/tmux-501/moa".into()),
             brain: Some("work".into()),
             store_dir: Some("/acct-a".into()),
             conversation_id: "conv-1".into(),

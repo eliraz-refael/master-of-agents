@@ -860,12 +860,38 @@ async fn a_plugin_folder_others_can_reach_is_closed_to_them() {
     }
 }
 
+/// The spike's own server, where `seed`'s spike tab is.
+const SPIKE_SERVER: &str = "/tmp/tmux-501/spike";
+
 /// `line` as `moa hook claude --from-spike` sends it for an agent the spike launched, in tab
-/// `pane`: no `MOA_SESSION`, and the brain the spike's DB names.
-fn from_spike(mut line: Value, pane: &str) -> Value {
+/// `pane` of the server at `socket`: no `MOA_SESSION`, the brain the spike's DB names, and
+/// `TMUX` as tmux sets it.
+fn from_spike(mut line: Value, pane: &str, socket: &str) -> Value {
     line["env"]["moa_session"] = Value::Null;
     line["env"]["tmux_pane"] = json!(pane);
+    line["env"]["tmux"] = json!(format!("{socket},4100,0"));
     line
+}
+
+/// A spike agent's `/clear` start in tab `pane` of the server at `socket`, under conversation
+/// `next`.
+fn spike_clear(next: &str, pane: &str, socket: &str) -> Value {
+    let mut start = from_spike(hook_line("SessionStart", ago(1000), 1), pane, socket);
+    start["payload"]["session_id"] = json!(next);
+    start["payload"]["source"] = json!("clear");
+    start["env"]["claude_session_id"] = json!(next);
+    start
+}
+
+/// The conversation a `/clear` moves to.
+const NEXT: &str = "b2c3d4e5-0000-4000-8000-000000000002";
+
+/// The seeded session's conversations after a `/clear` to `NEXT`.
+fn rotated() -> Vec<(String, String)> {
+    vec![
+        (C.to_string(), "start".to_string()),
+        (NEXT.to_string(), "clear".to_string()),
+    ]
 }
 
 /// After the switch, an imported spike session's agent reports through the spike's hook.
@@ -877,12 +903,14 @@ async fn a_spike_session_event_maps_by_conversation() {
     c.write(&hook_notice(&from_spike(
         hook_line("UserPromptSubmit", ago(2000), 1),
         "%1",
+        SPIKE_SERVER,
     )));
     c.hello();
     assert_eq!(display(&mut c), "working");
     Client::connect(&d.sock).write(&hook_notice(&from_spike(
         hook_line("Stop", ago(1000), 2),
         "%1",
+        SPIKE_SERVER,
     )));
     // Idle, with its reply not yet seen.
     let idle = wait_for(WAIT, || (display(&mut c) == "done").then_some(()));
@@ -906,11 +934,35 @@ fn conversation_rows(paths: &Paths) -> Vec<(String, String)> {
 }
 
 /// Spec §6.7: a `/clear` in a spike-launched agent starts a conversation moa has never
-/// seen, still with no `MOA_SESSION`. The session's tab binding, on the daemon's own
-/// terminal server, ties it to the session, which gains a `clear` conversation.
+/// seen, still with no `MOA_SESSION`. An imported session has only its spike tab's row
+/// until the first look at the tabs, and a `/clear` fired during the switch is spooled and
+/// drained before the link is up: the row, on the server `TMUX` names, ties it to the
+/// session, which gains a `clear` conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spooled_clear_in_a_spike_tab_adds_a_conversation_at_the_drain() {
+    let d = boot_with(
+        |paths| {
+            seed_db(paths);
+            put_in_spool(
+                &paths.spool("default"),
+                &[spike_clear(NEXT, "%1", SPIKE_SERVER)],
+            );
+        },
+        |_| {},
+    )
+    .await;
+    let landed = wait_for(WAIT, || {
+        (conversation_rows(&d.paths) == rotated()).then_some(())
+    });
+    assert!(landed.is_some(), "{:?}", conversation_rows(&d.paths));
+    assert!(spool_is_empty(&d.paths));
+}
+
+/// The same once the tabs have been looked at: the spike tab is now a binding on the
+/// daemon's own server (tagged and tracked, as reconcile binds a spike pane), and its
+/// `/clear` is matched by it. The same start under another server's socket is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clear_in_a_spike_sessions_bound_tab_adds_a_conversation() {
-    const NEXT: &str = "b2c3d4e5-0000-4000-8000-000000000002";
     let rig = common::rig::Rig::new(&[]);
     // A first start writes the server's config, which the server starts with.
     rig.start().await.stop().await;
@@ -928,23 +980,22 @@ async fn a_clear_in_a_spike_sessions_bound_tab_adds_a_conversation() {
     ]);
     let (pane, pid) = opened.split_once(' ').expect("a pane and its pid");
     rig.tmux(&["set-option", "-p", "-t", pane, "@moa_session", S]);
+    let socket = rig.tmux(&["display-message", "-p", "#{socket_path}"]);
     let mut rows = session_rows(id, C);
     rows.push(rig.bind(id, pane, pid));
     rig.write(&rows);
     let up = rig.start().await;
     up.link();
-    let mut start = from_spike(hook_line("SessionStart", ago(1000), 1), pane);
-    start["payload"]["session_id"] = json!(NEXT);
-    start["payload"]["source"] = json!("clear");
-    start["env"]["claude_session_id"] = json!(NEXT);
-    up.hook(&start);
-    let want = vec![
-        (C.to_string(), "start".to_string()),
-        (NEXT.to_string(), "clear".to_string()),
-    ];
-    let rotated = wait_for(WAIT, || {
-        (conversation_rows(&rig.paths) == want).then_some(())
+    // Another server's tab with the same id, sent first: it adds no conversation.
+    let other = "c3d4e5f6-0000-4000-8000-000000000003";
+    let mut elsewhere = spike_clear(other, pane, "/tmp/tmux-501/elsewhere");
+    elsewhere["seq"] = json!(9);
+    up.hook(&elsewhere);
+    up.hook(&spike_clear(NEXT, pane, &socket));
+    let landed = wait_for(WAIT, || {
+        (conversation_rows(&rig.paths) == rotated()).then_some(())
     });
-    assert!(rotated.is_some(), "{:?}", conversation_rows(&rig.paths));
+    assert!(landed.is_some(), "{:?}", conversation_rows(&rig.paths));
     up.stop().await;
+    assert_eq!(conversation_rows(&rig.paths), rotated());
 }

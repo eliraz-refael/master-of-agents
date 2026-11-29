@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use moa_core::UtcMs;
-use moa_core::hook::{HOOK_LINE_V, HookEnvelope, HookKind, HookLine, StartSource};
+use moa_core::hook::{HOOK_LINE_V, HookEnvelope, HookKind, HookLine, StartSource, tmux_socket};
 use serde_json::Value;
 
 /// How much of a transcript's end `last_assistant_text` reads.
@@ -95,6 +95,12 @@ pub fn normalize(line: &HookLine, tail: &dyn Fn(&Path) -> Option<String>) -> Opt
         agent: line.agent,
         slot: line.env.moa_session.clone(),
         pane: line.env.tmux_pane.clone(),
+        tmux_socket: line
+            .env
+            .tmux
+            .as_deref()
+            .and_then(tmux_socket)
+            .map(str::to_string),
         brain: line.env.moa_brain.clone(),
         store_dir: line.env.claude_config_dir.clone(),
         conversation_id,

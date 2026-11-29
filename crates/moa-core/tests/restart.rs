@@ -378,6 +378,7 @@ fn hook_in(
                 agent: AgentKind::Claude,
                 slot: ours.then(|| S.to_string()),
                 pane: pane.map(str::to_string),
+                tmux_socket: None,
                 brain: Some("default".into()),
                 store_dir: Some(shown(&r.b.home.join(".claude-a"))),
                 conversation_id: C9.into(),

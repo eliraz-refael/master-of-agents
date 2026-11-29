@@ -15,7 +15,7 @@ use moa_core::hook::{HookEnvelope, HookKind, StartSource};
 use moa_core::live::{DisplayState, cut_middle, display_state};
 use moa_core::model::{
     Activity, ActivityWho, AgentKind, Conversation, ConversationReason, FeedEntry, Lifecycle,
-    Location, PaneBinding, Project, ProjectId, ProjectStatus, Session, SessionId,
+    Location, PaneBinding, Project, ProjectId, ProjectStatus, Session, SessionId, SpikePane,
 };
 use moa_core::op::{ConnId, ReqId};
 use moa_core::publish::{EventRow, Topic};
@@ -54,6 +54,11 @@ fn seeded_with(pane_bindings: Vec<PaneBinding>) -> State {
 }
 
 fn seeded_from(deps: Deps, pane_bindings: Vec<PaneBinding>) -> State {
+    seeded_full(deps, pane_bindings, Vec::new())
+}
+
+/// The seeded session, with `spike_panes` rows as an import leaves them.
+fn seeded_full(deps: Deps, pane_bindings: Vec<PaneBinding>, spike_panes: Vec<SpikePane>) -> State {
     let session = Session {
         id: sid(),
         agent_kind: AgentKind::Claude,
@@ -109,6 +114,7 @@ fn seeded_from(deps: Deps, pane_bindings: Vec<PaneBinding>) -> State {
             conversations: vec![conversation],
             projects: vec![project],
             pane_bindings,
+            spike_panes,
             ..Snapshot::default()
         })),
         now(),
@@ -1462,20 +1468,55 @@ proptest! {
 
 /// The conversation a `/clear` (or a compaction, a resume or a fork) moves to.
 const NEXT: &str = "b2c3d4e5-0000-4000-8000-000000000002";
+/// The socket of the link's server (`link_up`'s `moa`), as `TMUX` spells it.
+const HERE: &str = "/private/tmp/tmux-501/moa";
+/// Another server's socket, where pane ids are the same `%N`s.
+const THERE: &str = "/private/tmp/tmux-501/moa-work";
 
-/// A spike-launched agent's start in tab `pane`, under the new conversation: no
-/// `MOA_SESSION`, since the spike launched it, so the conversation id is all it says.
-fn spike_start(pane: &str, source: StartSource) -> HookEnvelope {
+/// A spike-launched agent's event in tab `pane` of the server at `socket`, under the new
+/// conversation: no `MOA_SESSION`, since the spike launched it, so the conversation id and
+/// the tab are all it says.
+fn spike_event(pane: &str, socket: Option<&str>, kind: HookKind) -> HookEnvelope {
     HookEnvelope {
         slot: None,
         pane: Some(pane.into()),
+        tmux_socket: socket.map(str::to_string),
         conversation_id: NEXT.into(),
-        ..started(1, 1500, source)
+        ..envelope(1, 1500, kind)
     }
 }
 
+fn spike_start(pane: &str, socket: Option<&str>, source: StartSource) -> HookEnvelope {
+    spike_event(pane, socket, HookKind::SessionStarted { source })
+}
+
+/// The seeded session bound to `%5` on the link's server, which is up.
+fn bound() -> State {
+    let mut st = seeded_with(vec![pane_binding(10)]);
+    link_up(&mut st);
+    st
+}
+
+/// The seeded session as the import leaves a spike session: its spike tab `%5` on the
+/// server at `tmux`, no binding, and no link yet.
+fn imported(deps: Deps, tmux: Option<&str>) -> State {
+    let row = SpikePane {
+        session_id: sid(),
+        pane_id: "%5".into(),
+        tmux: tmux.map(str::to_string),
+        imported_at: UtcMs(1),
+    };
+    seeded_full(deps, Vec::new(), vec![row])
+}
+
+/// Whether `env` was dropped, with nothing written and one line logged.
+fn dropped(st: &mut State, env: HookEnvelope) -> bool {
+    let fx = feed(st, env);
+    (persists(&fx), logs(&fx)) == (0, 1) && conversations(st).len() == 1
+}
+
 /// Spec §6.7: a spike-launched session has no `MOA_SESSION`. Its `/clear` starts a new
-/// conversation, which only its tab's binding ties to the session.
+/// conversation, which only its tab, on its own server, ties to the session.
 #[test]
 fn a_bound_tabs_start_without_a_slot_rotates_its_session() {
     for (source, reason) in [
@@ -1484,9 +1525,8 @@ fn a_bound_tabs_start_without_a_slot_rotates_its_session() {
         (StartSource::Resume, ConversationReason::Resume),
         (StartSource::Fork, ConversationReason::Fork),
     ] {
-        let mut st = seeded_with(vec![pane_binding(10)]);
-        link_up(&mut st);
-        feed(&mut st, spike_start("%5", source));
+        let mut st = bound();
+        feed(&mut st, spike_start("%5", Some(HERE), source));
         let cs = conversations(&st);
         assert_eq!(cs.len(), 2, "{source:?}");
         assert_eq!(cs[1].conversation_id, NEXT);
@@ -1496,23 +1536,126 @@ fn a_bound_tabs_start_without_a_slot_rotates_its_session() {
     }
 }
 
+/// Pane ids are `%N` on every server: the bound tab's id on another server, or a tab that
+/// doesn't say its server, is no tab of this session.
+#[test]
+fn a_bound_tabs_id_on_another_server_is_dropped() {
+    assert!(dropped(
+        &mut bound(),
+        spike_start("%5", Some(THERE), StartSource::Clear)
+    ));
+    assert!(dropped(
+        &mut bound(),
+        spike_start("%5", None, StartSource::Clear)
+    ));
+}
+
 /// The same start from a tab no session is bound to is for no known session.
 #[test]
 fn an_unbound_tabs_start_without_a_slot_is_dropped() {
-    let mut st = seeded_with(vec![pane_binding(10)]);
-    link_up(&mut st);
-    let fx = feed(&mut st, spike_start("%6", StartSource::Clear));
-    assert_eq!((persists(&fx), logs(&fx)), (0, 1));
-    assert_eq!(conversations(&st).len(), 1);
+    assert!(dropped(
+        &mut bound(),
+        spike_start("%6", Some(HERE), StartSource::Clear)
+    ));
 }
 
 /// A fresh `claude` in a bound tab is a new session, not the tab's: a `Startup` isn't tied to
 /// the tab's session by its binding.
 #[test]
 fn a_startup_in_a_bound_tab_without_a_slot_is_dropped() {
-    let mut st = seeded_with(vec![pane_binding(10)]);
-    link_up(&mut st);
-    let fx = feed(&mut st, spike_start("%5", StartSource::Startup));
-    assert_eq!((persists(&fx), logs(&fx)), (0, 1));
-    assert_eq!(conversations(&st).len(), 1);
+    assert!(dropped(
+        &mut bound(),
+        spike_start("%5", Some(HERE), StartSource::Startup)
+    ));
+}
+
+/// Only a start moves a tab to a new conversation: any other event under one moa doesn't
+/// know is still for no known session.
+#[test]
+fn a_bound_tabs_other_events_under_a_new_conversation_are_dropped() {
+    assert!(dropped(
+        &mut bound(),
+        spike_event("%5", Some(HERE), prompt("x"))
+    ));
+    assert!(dropped(
+        &mut bound(),
+        spike_event("%5", Some(HERE), ended("x"))
+    ));
+}
+
+/// A binding counts only on the server the link is up on: not one from an older server's
+/// life, and not while the link is down.
+#[test]
+fn a_binding_of_another_server_life_or_with_the_link_down_is_no_match() {
+    let mut old = seeded_with(vec![pane_binding(9)]);
+    link_up(&mut old);
+    assert!(dropped(
+        &mut old,
+        spike_start("%5", Some(HERE), StartSource::Clear)
+    ));
+    let mut down = seeded_with(vec![pane_binding(10)]);
+    assert!(dropped(
+        &mut down,
+        spike_start("%5", Some(HERE), StartSource::Clear)
+    ));
+}
+
+/// An imported spike session has only its spike tab's row until the first look at the tabs
+/// binds it, and the spool is drained before the link is up: its `/clear` then is matched
+/// by that row, on the server the row records.
+#[test]
+fn a_spike_tabs_start_rotates_its_session_before_any_binding() {
+    let mut st = imported(Deps::default(), Some("/tmp/tmux-501/moa"));
+    feed(&mut st, spike_start("%5", Some(HERE), StartSource::Clear));
+    let cs = conversations(&st);
+    assert_eq!(cs.len(), 2);
+    assert_eq!(cs[1].conversation_id, NEXT);
+    assert_eq!(cs[1].reason, ConversationReason::Clear);
+}
+
+/// The spike tab's id on another server, a start that doesn't say its server, a row that
+/// records none, and a `Startup`, are no match.
+#[test]
+fn a_spike_tabs_id_on_another_server_is_dropped() {
+    let row = Some("/tmp/tmux-501/moa");
+    let mut st = imported(Deps::default(), row);
+    assert!(dropped(
+        &mut st,
+        spike_start("%5", Some(THERE), StartSource::Clear)
+    ));
+    assert!(dropped(
+        &mut st,
+        spike_start("%5", None, StartSource::Clear)
+    ));
+    assert!(dropped(
+        &mut st,
+        spike_start("%5", Some(HERE), StartSource::Startup)
+    ));
+    assert!(dropped(
+        &mut st,
+        spike_start("%6", Some(HERE), StartSource::Clear)
+    ));
+    let mut unnamed = imported(Deps::default(), None);
+    assert!(dropped(
+        &mut unnamed,
+        spike_start("%5", Some(HERE), StartSource::Clear)
+    ));
+}
+
+/// In a sandbox, servers have the real names in its own folder (L9): a spike tab is on the
+/// event's server only when the whole socket path is the same, made canonical.
+#[test]
+fn in_a_sandbox_a_spike_tab_matches_by_the_whole_socket_path() {
+    let sandbox = || Deps {
+        sandboxed: true,
+        ..Deps::default()
+    };
+    let row = "/tmp/moa-x/.local/state/moa/run/tmux-501/moa";
+    let mut st = imported(sandbox(), Some(row));
+    assert!(dropped(
+        &mut st,
+        spike_start("%5", Some(HERE), StartSource::Clear)
+    ));
+    feed(&mut st, spike_start("%5", Some(row), StartSource::Clear));
+    assert_eq!(conversations(&st).len(), 2);
 }
