@@ -757,20 +757,30 @@ impl Back {
             let free = std::iter::once(db.clone())
                 .chain(sidecars(&db))
                 .all(|p| !there(&p));
-            // A give-back cut short after the files beside the DB came back: those at its place
-            // are the ones it moved (theirs aside are gone), and it finishes with the DB.
-            let resumable = there(&self.given_back_mark(&at.name))
-                && !there(&db)
-                && sidecars(&db)
+            let mark = self.given_back_mark(&at.name);
+            if there(&mark) {
+                // A give-back cut short: only the files it moved may be at the place, each
+                // proved by its name and inode in the mark, its copy aside gone.
+                if !free {
+                    self.resumable(b, &db, &aside, &mark)?;
+                }
+            } else if free {
+                // Marked first, with the files beside the DB as they are aside (a rename keeps
+                // an inode): from here what is at its place is the user's own.
+                let held: serde_json::Map<String, serde_json::Value> = ENDS
                     .iter()
-                    .zip(sidecars(&aside))
-                    .all(|(place, from)| !there(place) || !there(&from));
-            if !free && !resumable {
+                    .filter_map(|end| {
+                        let ino = fs::symlink_metadata(with_end(&aside, end)).ok()?.ino();
+                        Some((end.to_string(), serde_json::Value::from(ino)))
+                    })
+                    .collect();
+                let text = serde_json::json!({ "sidecars": held }).to_string();
+                write_if_changed(&mark, &text)
+                    .map_err(|_| format!("the {b} brain's old moa.db couldn't be put back"))?;
+            } else {
+                // The place holds something of someone's: the old brain stays aside.
                 continue;
             }
-            // Marked first: from here what is at its place is the user's own.
-            write_if_changed(&self.given_back_mark(&at.name), "")
-                .map_err(|_| format!("the {b} brain's old moa.db couldn't be put back"))?;
             // The files beside it first, the DB last: a DB never comes back before its log.
             moved.sort_by_key(|(from, _)| *from == db);
             for (from, to) in moved {
@@ -780,6 +790,39 @@ impl Back {
             back += 1;
         }
         Ok(back)
+    }
+
+    /// Whether a give-back cut short may finish: no DB at the place, and every file beside it
+    /// there is one the give-back moved (named in the mark, the same inode) whose copy aside
+    /// is gone. Anything else is in the way, named, and the old DB stays aside.
+    fn resumable(&self, b: &str, db: &Path, aside: &Path, mark: &Path) -> Result<(), String> {
+        let held = fs::read_to_string(mark)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("sidecars").cloned())
+            .unwrap_or_default();
+        let in_way = |p: &Path| {
+            format!(
+                "the {b} brain's old moa.db can't be put back: {} is in the way; move it away, \
+                 then run moa switch back again",
+                moa_store::file_name_of(p)
+            )
+        };
+        if there(db) {
+            return Err(in_way(db));
+        }
+        for end in ENDS {
+            let place = with_end(db, end);
+            let Ok(meta) = fs::symlink_metadata(&place) else {
+                continue;
+            };
+            let moved = held.get(end).and_then(serde_json::Value::as_u64) == Some(meta.ino())
+                && !there(&with_end(aside, end));
+            if !moved {
+                return Err(in_way(&place));
+            }
+        }
+        Ok(())
     }
 
     // --- step 3 --------------------------------------------------------------------

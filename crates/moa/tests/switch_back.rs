@@ -1012,8 +1012,13 @@ fn a_give_back_cut_short_is_finished() {
         r.tb.paths()
             .backups("work")
             .join(format!("pre-switch-{}.db", stamp(&r)));
+    let ino = fs::metadata(with_end(&pre, "-wal")).unwrap().ino();
+    fs::write(
+        stamp_dir(&r).join("work.given-back"),
+        json!({ "sidecars": { "-wal": ino } }).to_string(),
+    )
+    .unwrap();
     fs::rename(with_end(&pre, "-wal"), with_end(&work_db, "-wal")).unwrap();
-    fs::write(stamp_dir(&r).join("work.given-back"), "").unwrap();
 
     let o = r.back();
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
@@ -1050,4 +1055,53 @@ fn the_old_moa_toml_comes_back_with_the_old_brains() {
     assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
     assert_eq!(fs::read_to_string(r.moa_toml()).unwrap(), old);
     assert!(stamp_dir(&r).join("moa.toml.switch").exists());
+}
+
+/// A give-back's mark proves which files it moved: a `-wal` at the place that the set-aside
+/// never held (the user's, or a stray) is in the way, and the old DB stays aside, never put
+/// next to a log that isn't its own.
+#[test]
+fn a_give_back_never_puts_the_old_db_beside_a_foreign_log() {
+    let r = rig();
+    r.spike_servers();
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    let aside = wait_for(LIMIT, || {
+        let p = r.progress();
+        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())).then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    let pre =
+        r.tb.paths()
+            .backups("work")
+            .join(format!("pre-switch-{}.db", stamp(&r)));
+    // The mark of a give-back that began with no `-wal` aside; a `-wal` of someone else's at
+    // the place.
+    fs::write(
+        stamp_dir(&r).join("work.given-back"),
+        json!({ "sidecars": {} }).to_string(),
+    )
+    .unwrap();
+    fs::write(with_end(&work_db, "-wal"), b"not its log").unwrap();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains("the work brain's old moa.db can't be put back: moa.db-wal is in the way"),
+        "{stdout}"
+    );
+    assert!(!work_db.exists(), "the old DB was put beside a foreign log");
+    assert_eq!(fs::read(&pre).unwrap(), b"an older v1 brain");
+    assert_eq!(
+        fs::read(with_end(&work_db, "-wal")).unwrap(),
+        b"not its log"
+    );
+    assert!(r.flag().exists());
 }
