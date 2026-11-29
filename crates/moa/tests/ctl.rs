@@ -162,7 +162,8 @@ fn racing_clients_start_one_daemon() {
 #[test]
 fn without_moa_root_nothing_starts() {
     let r = rig(None);
-    let line = "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)\n";
+    let line =
+        "moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox\n";
     for exe in [r.moactl_path(), PathBuf::from(MOA)] {
         let args: &[&str] = if exe.ends_with("moactl") {
             &["brief"]
@@ -177,6 +178,8 @@ fn without_moa_root_nothing_starts() {
             .current_dir(&r.cwd)
             .output()
             .unwrap();
+        // A daemon that refuses exits 1 too: a service started while the flag was gone is
+        // started again (throttled), so it runs once `moa switch` puts the flag back.
         assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
         assert_eq!(format!("{}{}", out(&o), err(&o)), line);
     }

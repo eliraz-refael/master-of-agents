@@ -199,6 +199,39 @@ fn with_the_daemon_down_the_line_is_spooled() {
     assert!(hook.get("method").is_none(), "the bare HookLine: {hook}");
 }
 
+/// L8: an agent v1 launched, still running after a switch back (the real home, no flag),
+/// sends and spools nothing, and exits 0 without a word. With the flag the same hook spools
+/// as usual, so it is the flag that stopped it.
+#[test]
+fn without_the_flag_the_real_home_hook_does_nothing() {
+    let tb = TempBrain::new(None);
+    let at_home = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_moa"));
+        cmd.args(["hook", "claude"])
+            .env_clear()
+            .env("HOME", tb.root())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("MOA_SESSION", "s-1")
+            .env("MOA_BRAIN", "default")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    let input = payload("Stop").to_string();
+    let out = run_hook(at_home(), input.as_bytes());
+    quiet(&out);
+    assert!(out.stdout.is_empty());
+    assert!(!tb.root().join(".local").exists(), "the hook made state");
+
+    let flag = tb.root().join(".local/state/moa/v1-live");
+    fs::create_dir_all(flag.parent().unwrap()).unwrap();
+    fs::write(&flag, "/opt/moa\n").unwrap();
+    quiet(&run_hook(at_home(), input.as_bytes()));
+    let spool = tb.root().join(".local/state/moa/spool/default.jsonl");
+    assert_eq!(fs::read_to_string(&spool).unwrap().lines().count(), 1);
+}
+
 /// A folder under the root, created, so its canonical form is the same for the config and
 /// for the hook.
 fn dir(root: &Path, name: &str) -> String {

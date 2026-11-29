@@ -33,7 +33,8 @@ const NOT_TMUX: &str = "that isn't a tmux program";
 const GAVE_UP: &str = "moa lost its terminal server and couldn't reconnect; see the log";
 const CANT_LINK: &str = "moa couldn't talk to its terminal; see moa's log";
 const NO_TMUX: &str = "moa can't find tmux; install tmux 3.4 or newer";
-const DISABLED: &str = "moa v1 isn't switched over yet; try moa --sandbox";
+/// A daemon started without a terminal link: only a test's, since every daemon links (L8).
+const DISABLED: &str = "this moa runs without a terminal; stop it and run moa";
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Link {

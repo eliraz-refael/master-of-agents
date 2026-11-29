@@ -143,11 +143,11 @@ fn typical_round_trips() {
     };
     assert_eq!(
         pane(ids::S1_WORKING),
-        (Some("%3".into()), Some("/tmp/x/moa".into()))
+        (Some("%3".into()), Some("/tmp/x/moa-elsewhere".into()))
     );
     assert_eq!(
         pane(ids::S2_IDLE),
-        (Some("%4".into()), Some("/tmp/x/moa".into()))
+        (Some("%4".into()), Some("/tmp/x/moa-elsewhere".into()))
     );
     // Sessions come back with the exact strings the spike had: S2 by bare name, S1 by path.
     // Events carry the account the way `track.sh` writes it, the store folder's bare basename,
@@ -326,7 +326,7 @@ fn bindings_win_over_spike_panes() {
     );
     assert_eq!(
         pane(ids::S2_IDLE),
-        (Some("%4".into()), Some("/tmp/x/moa".into()))
+        (Some("%4".into()), Some("/tmp/x/moa-elsewhere".into()))
     );
 }
 

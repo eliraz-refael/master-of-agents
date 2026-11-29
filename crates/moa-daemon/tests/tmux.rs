@@ -30,7 +30,6 @@ use tokio::time::timeout;
 use common::*;
 
 const B: &str = "default";
-const NOT_SWITCHED_OVER: &str = "moa v1 isn't switched over yet; try moa --sandbox";
 /// The backoff's connects.
 const BACKOFF_CONNECTS: u64 = 6;
 
@@ -284,35 +283,6 @@ async fn the_daemon_reconnects_after_its_client_is_detached() {
     assert_eq!(s["panel_starts"], json!(0), "{s}");
     assert_eq!(s["launches"].as_u64().unwrap(), before + 1, "{s}");
     assert_eq!(ensure(&mut c)["result"]["data"], json!({"running": true}));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_brains_stay_off_tmux() {
-    let tb = TempBrain::new(None);
-    let paths = Paths::from_vars(
-        None,
-        Some(tb.root().into()),
-        None,
-        moa_platform::current_uid(),
-        true,
-    )
-    .unwrap();
-    assert!(!paths.is_sandboxed());
-    let rig = start_on(tb, paths).await;
-    let mut c = rig.client();
-    let before = launches(&mut c);
-    let e = ensure(&mut c);
-    assert_eq!(e["error"]["message"], json!(NOT_SWITCHED_OVER), "{e}");
-    let s = status(&mut c);
-    assert_eq!(s["tmux"], Value::Null);
-    assert_eq!(s["launches"].as_u64().unwrap(), before);
-    let log = std::fs::read_to_string(rig.paths.log(B)).unwrap_or_default();
-    assert!(
-        log.contains("the terminal link waits for the switch-over"),
-        "{log}"
-    );
-    // No config was written for a server v1 doesn't own yet.
-    assert!(!rig.paths.moa_tmux(B).exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

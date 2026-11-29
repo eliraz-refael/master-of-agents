@@ -120,7 +120,10 @@
             nativeBuildInputs = [ b.pkgs.tmux b.pkgs.jq b.pkgs.sqlite b.pkgs.python3 ];
             TZDIR = "${b.pkgs.tzdata}/share/zoneinfo";
             TZ = "UTC";
-            cargoNextestExtraArgs = "--no-fail-fast";
+            # `moa/test-pause`: the offline tools' test pause, which a debug build has anyway
+            # (crane builds checks in release). It changes only the `moa` crate, so the
+            # shared deps-only artifacts still serve this check.
+            cargoNextestExtraArgs = "--no-fail-fast --features moa/test-pause";
           });
         });
 

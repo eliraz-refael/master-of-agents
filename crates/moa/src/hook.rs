@@ -92,6 +92,12 @@ fn hook_claude(at_ns: i64) {
     let Ok(paths) = Paths::from_env() else {
         return;
     };
+    // L8: without the switch flag the real home is the spike's. A v1-launched agent still
+    // running after a switch back sends nothing and spools nothing, so a later switch never
+    // drains its stale events. Silently: a hook never fails the agent.
+    if paths.check_live().is_err() {
+        return;
+    }
     let Some(brain) = pick_brain(&paths, &env, &payload) else {
         return;
     };

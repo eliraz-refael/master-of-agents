@@ -4,7 +4,8 @@
 //!
 //! The old image clears close-on-exec on both and execs with their numbers in the
 //! environment ([`reexec`]); the new one takes them back before it starts any thread
-//! ([`take_inherited`]).
+//! ([`take_inherited`]), then closes whatever else it was left by accident
+//! ([`close_inherited_except`]).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -53,6 +54,20 @@ pub fn take_inherited() -> io::Result<Option<Inherited>> {
         sys::take_env(LOCK_FD),
         sys::take_env(REEXEC_FROM),
     )
+}
+
+/// Closes every descriptor above the standard streams except `keep`. A process can be
+/// started holding descriptors nobody meant it to have: a pipe of its caller's (a shell's
+/// `$(…)`), or one another thread of the caller made while it spawned (macOS sets
+/// close-on-exec only after the pipe exists). A daemon that kept such a pipe would hold it
+/// for its whole life, and whoever reads the other end would never see it end.
+///
+/// It is safe to call, with one rule, as [`take_inherited`] has: call it first thing in
+/// `main`, after `take_inherited` and before any thread starts or anything else opens a
+/// descriptor. It closes descriptors by number, so nothing but what `keep` names may own
+/// one yet.
+pub fn close_inherited_except(keep: &[RawFd]) -> io::Result<()> {
+    sys::close_all_except(keep)
 }
 
 /// `take_inherited` with the three variables' values passed in.
@@ -144,6 +159,8 @@ mod tests {
     const CHILD_DIR: &str = "MOA_TEST_HANDOFF_DIR";
     const CHILD: &str = "inherit::tests::handoff_child";
     const CHILD_ARGS: [&str; 4] = ["--exact", CHILD, "--nocapture", "--test-threads=1"];
+    const CLOSE_CHILD: &str = "inherit::tests::close_child";
+    const LISTED_CHILD: &str = "inherit::tests::listed_close_child";
 
     #[test]
     fn nothing_is_inherited_without_the_variables() {
@@ -164,19 +181,14 @@ mod tests {
         assert!(err.contains("both its socket and its lock"), "{err}");
     }
 
-    /// Runs `handoff_child` as a child process (never this one), which re-execs itself
-    /// holding a listener and a lock.
-    #[test]
-    fn the_listener_and_the_lock_survive_a_reexec() {
-        let tmp = tempfile::Builder::new()
-            .prefix("moa")
-            .tempdir_in("/tmp")
-            .unwrap();
+    /// Runs the test `name` as a child process (never this one) with `CHILD_DIR` set to
+    /// `dir`, and waits for it to succeed; what it printed.
+    fn run_child(name: &str, dir: &Path) -> String {
         // Files, not pipes: a child that never exits can't also fill a pipe nobody reads.
-        let (out, err) = (tmp.path().join("out"), tmp.path().join("err"));
+        let (out, err) = (dir.join("out"), dir.join("err"));
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(CHILD_ARGS)
-            .env(CHILD_DIR, tmp.path())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD_DIR, dir)
             .env_remove(LISTEN_FDS)
             .env_remove(LOCK_FD)
             .env_remove(REEXEC_FROM)
@@ -201,17 +213,91 @@ mod tests {
         let err = std::fs::read_to_string(&err).unwrap();
         let status = status.unwrap_or_else(|| panic!("the child hung:\n{text}\n{err}"));
         assert!(status.success(), "{text}\n{err}");
+        text
+    }
+
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("moa")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    /// Runs `handoff_child`, which re-execs itself holding a listener and a lock.
+    #[test]
+    fn the_listener_and_the_lock_survive_a_reexec() {
+        let tmp = temp_dir();
+        let text = run_child(CHILD, tmp.path());
         let pids: Vec<&str> = text
             .lines()
             .filter_map(|l| Some(l.split_once("handoff pid ")?.1))
             .collect();
         assert_eq!(pids.len(), 2, "both images ran: {text}");
         assert_eq!(pids[0], pids[1], "one process: {text}");
-        assert!(
-            text.contains("closed again after a failed exec"),
-            "{text}\n{err}"
-        );
-        assert!(text.contains("handoff ok"), "{text}\n{err}");
+        assert!(text.contains("closed again after a failed exec"), "{text}");
+        assert!(text.contains("handoff ok"), "{text}");
+    }
+
+    /// Runs `close_child`, which closes all but one of the descriptors it opened.
+    #[test]
+    fn only_the_kept_descriptors_stay_open() {
+        let tmp = temp_dir();
+        let text = run_child(CLOSE_CHILD, tmp.path());
+        assert!(text.contains("close ok"), "{text}");
+    }
+
+    /// The same, by the `/dev/fd` listing alone: on Linux, the way taken when `close_range`
+    /// fails.
+    #[test]
+    fn the_listing_keeps_only_the_kept_descriptors() {
+        let tmp = temp_dir();
+        let text = run_child(LISTED_CHILD, tmp.path());
+        assert!(text.contains("close ok"), "{text}");
+    }
+
+    /// Whether descriptor `fd` is open in this process.
+    fn is_open(fd: RawFd) -> bool {
+        Path::new(&format!("/dev/fd/{fd}")).exists()
+    }
+
+    /// A close's child: it opens four files in `dir`, the second and fourth left open
+    /// across an exec as an inherited one would be, keeps the second, and closes the rest
+    /// with `close`.
+    fn close_check(dir: &Path, close: fn(&[RawFd]) -> io::Result<()>) {
+        let files: Vec<File> = (0..4)
+            .map(|i| File::create(dir.join(format!("f{i}"))).unwrap())
+            .collect();
+        keep_open(files[1].as_fd()).unwrap();
+        keep_open(files[3].as_fd()).unwrap();
+        // Numbers only from here: the close takes them from their owners.
+        let fds: Vec<RawFd> = files
+            .into_iter()
+            .map(std::os::fd::IntoRawFd::into_raw_fd)
+            .collect();
+        assert!(fds.iter().all(|&fd| is_open(fd)), "{fds:?}");
+        close(&[fds[1]]).unwrap();
+        for (i, &fd) in fds.iter().enumerate() {
+            assert_eq!(is_open(fd), i == 1, "descriptor {i} ({fd})");
+        }
+        // The standard streams stay: this line still reaches the parent.
+        println!("close ok");
+    }
+
+    /// [`close_check`] of `close_inherited_except`. Without `CHILD_DIR` (any ordinary run)
+    /// it does nothing.
+    #[test]
+    fn close_child() {
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            close_check(Path::new(&dir), close_inherited_except);
+        }
+    }
+
+    /// [`close_check`] of the listing alone. Without `CHILD_DIR` it does nothing.
+    #[test]
+    fn listed_close_child() {
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            close_check(Path::new(&dir), sys::close_listed_except);
+        }
     }
 
     /// Whether a process this one starts now inherits descriptor `fd`.

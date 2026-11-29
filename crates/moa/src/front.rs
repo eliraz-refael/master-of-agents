@@ -16,7 +16,7 @@ use moa_core::state::CallerInfo;
 use moa_daemon::{DaemonError, load_config};
 use moa_platform::{
     Paths, PathsError, Spawner, TmuxSocket, build_id, current_uid, ensure_private_dir,
-    sandbox_root, which,
+    refuse_outside_tmp_under_test, sandbox_root, which,
 };
 use moa_tmux::client::version_ok;
 use tokio::time::timeout;
@@ -28,7 +28,6 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// How long connecting may take in all, a start, a restart or an upgrade's wait for moa's
 /// turn included: longer than that wait, so the client's own words about it are what is said.
 const CONNECT_WAIT: Duration = UPGRADE_WAIT.saturating_add(ANSWER_WAIT);
-const NOT_SWITCHED_OVER: &str = "moa v1 isn't switched over yet; try moa --sandbox";
 const NO_TMUX: &str = "moa needs tmux 3.4 or newer; install it and run moa again";
 
 pub struct FrontArgs {
@@ -81,15 +80,10 @@ fn paths(sandbox: bool) -> Result<Paths, String> {
         .filter(|h| Path::new(h).is_absolute())
         .ok_or_else(|| PathsError::NoHome.to_string())?;
     let root = sandbox_root(Path::new(&home));
+    // The sandbox's root is under the real home, so L8's tripwire looks at it too.
+    refuse_outside_tmp_under_test(&root).map_err(|e| e.to_string())?;
     ensure_private_dir(&root).map_err(|e| e.to_string())?;
-    Paths::from_vars(
-        Some(root.into()),
-        Some(home),
-        std::env::var_os("TMPDIR"),
-        current_uid(),
-        false,
-    )
-    .map_err(|e| e.to_string())
+    Paths::from_vars(Some(root.into()), Some(home), current_uid()).map_err(|e| e.to_string())
 }
 
 /// The brain to open, which must be in `moa.toml`. A command's word (`moa --sandbox
@@ -114,10 +108,8 @@ fn pick_brain(paths: &Paths, name: Option<&str>) -> Result<BrainName, String> {
 
 fn open(args: &FrontArgs) -> Result<Next, String> {
     let paths = paths(args.sandbox)?;
-    // T21: until the switch-over only a sandbox's server is ever touched.
-    if !paths.is_sandboxed() {
-        return Err(NOT_SWITCHED_OVER.into());
-    }
+    // L8: the real home's servers are the spike's until the switch flag says otherwise.
+    paths.check_live().map_err(|e| e.to_string())?;
     let brain = pick_brain(&paths, args.brain.as_deref())?;
     let b = brain.as_str();
     let tmux = which("tmux", std::env::var_os("PATH").as_deref()).ok_or(NO_TMUX)?;
@@ -339,6 +331,8 @@ fn create(
     socket: &TmuxSocket,
     socket_path: &Path,
 ) -> Result<bool, String> {
+    // The socket's folder is private: a sandbox's is `run/tmux-<uid>` (L9), which tmux's
+    // `-L` refuses when others can reach it.
     if let Some(dir) = socket_path.parent() {
         ensure_private_dir(dir).map_err(|e| e.to_string())?;
     }
@@ -463,7 +457,6 @@ mod tests {
             ("MOA_SESSION", "7"),
             ("MOA_BRAIN", "work"),
             ("MOA_ROOT", "/elsewhere"),
-            ("MOA_REAL_HOME", "1"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_CODE_ENTRYPOINT", "cli"),
             ("CLAUDE_CONFIG_DIR", "/x"),
@@ -496,7 +489,7 @@ mod tests {
         want.sort();
         assert_eq!(sorted(front_env(parent(), &sandboxed)), want);
 
-        let real = Paths::from_vars(None, Some("/home/u".into()), None, 501, true).unwrap();
+        let real = Paths::from_vars(None, Some("/home/u".into()), 501).unwrap();
         assert_eq!(sorted(front_env(parent(), &real)), kept);
     }
 

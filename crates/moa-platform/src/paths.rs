@@ -6,13 +6,17 @@ use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::build_id::fnv1a64;
 use crate::sys;
 
 /// The longest socket path `sockaddr_un` holds on macOS (104 with the NUL).
 const SOCKET_LIMIT: usize = 103;
+/// Where a socket too long for its intended place goes instead.
+const FALLBACK_DIR: &str = "/tmp";
+/// The switch flag's name, in the state folder: while it exists, v1 owns the real home (L2).
+const LIVE_FLAG: &str = "v1-live";
 
 /// Which tmux server: a name under tmux's own socket folder, or a socket path.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -46,8 +50,6 @@ impl TmuxSocket {
 pub struct Paths {
     home: PathBuf,
     sandboxed: bool,
-    real_home_ok: bool,
-    tmpdir: PathBuf,
     uid: u32,
 }
 
@@ -57,6 +59,11 @@ pub enum PathsError {
     RootNotAbsolute,
     SocketTooLong,
     NotSwitchedOver,
+    /// The tripwire: under the test runner, a home outside `/tmp`.
+    UnderTest,
+    /// The tripwire's other half: under the test runner, a terminal server by name (the
+    /// user's own, whatever the home), which only an unsandboxed `Paths` asks for.
+    ServerUnderTest,
     UnsafeDir(PathBuf, &'static str),
     Io(io::Error),
 }
@@ -66,13 +73,21 @@ impl fmt::Display for PathsError {
         match self {
             Self::NoHome => write!(f, "can't tell your home folder: HOME isn't set"),
             Self::RootNotAbsolute => write!(f, "MOA_ROOT must be a full path"),
-            Self::SocketTooLong => write!(
-                f,
-                "the socket path is too long even under TMPDIR; set a shorter TMPDIR"
-            ),
+            Self::SocketTooLong => write!(f, "that brain's name is too long; use a shorter one"),
             Self::NotSwitchedOver => write!(
                 f,
-                "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)"
+                "moa isn't switched over on this machine yet; moa switch does it, or try moa \
+                 --sandbox"
+            ),
+            Self::UnderTest => write!(
+                f,
+                "moa won't use a home outside /tmp under the test runner; give the test a /tmp \
+                 root"
+            ),
+            Self::ServerUnderTest => write!(
+                f,
+                "moa won't reach a terminal server by name under the test runner; give the \
+                 test a MOA_ROOT"
             ),
             Self::UnsafeDir(dir, reason) => {
                 let d = dir.display();
@@ -99,24 +114,23 @@ impl From<io::Error> for PathsError {
 }
 
 impl Paths {
-    /// Reads `MOA_ROOT`, `HOME`, `TMPDIR`, `MOA_REAL_HOME` and the uid.
+    /// Reads `MOA_ROOT`, `HOME` and the uid. Never `TMPDIR` (L11): a service manager sets its
+    /// own, and every side must find the same socket. Under the test runner the home must be
+    /// under `/tmp` ([`refuse_outside_tmp_under_test`]).
     pub fn from_env() -> Result<Paths, PathsError> {
-        let real = std::env::var_os("MOA_REAL_HOME").is_some_and(|v| v == "1");
-        Self::from_vars(
+        let paths = Self::from_vars(
             std::env::var_os("MOA_ROOT"),
             std::env::var_os("HOME"),
-            std::env::var_os("TMPDIR"),
             sys::current_uid(),
-            real,
-        )
+        )?;
+        refuse_outside_tmp_under_test(&paths.home)?;
+        Ok(paths)
     }
 
     pub fn from_vars(
         moa_root: Option<OsString>,
         home: Option<OsString>,
-        tmpdir: Option<OsString>,
         uid: u32,
-        real_home_ok: bool,
     ) -> Result<Paths, PathsError> {
         let (home, sandboxed) = match moa_root {
             Some(root) => {
@@ -132,16 +146,9 @@ impl Paths {
                 false,
             ),
         };
-        // An empty or relative TMPDIR would put the socket under the current folder.
-        let tmpdir = tmpdir
-            .map(PathBuf::from)
-            .filter(|t| t.is_absolute())
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
         Ok(Paths {
             home,
             sandboxed,
-            real_home_ok,
-            tmpdir,
             uid,
         })
     }
@@ -151,8 +158,6 @@ impl Paths {
         Paths {
             home: root.to_path_buf(),
             sandboxed: true,
-            real_home_ok: false,
-            tmpdir: PathBuf::from("/tmp"),
             uid: sys::current_uid(),
         }
     }
@@ -161,24 +166,20 @@ impl Paths {
         &self.home
     }
 
-    /// Where the fallback socket lives. A client gives its daemon this as `TMPDIR`, so both
-    /// sides compute the same socket path.
-    pub fn tmpdir(&self) -> &Path {
-        &self.tmpdir
-    }
-
     pub fn is_sandboxed(&self) -> bool {
         self.sandboxed
     }
 
-    /// `MOA_REAL_HOME=1` was set: v1 may use the real home before the switch-over.
-    pub fn real_home_ok(&self) -> bool {
-        self.real_home_ok
+    /// The switch flag, `<state>/v1-live` (L2): `moa switch` writes it and `moa switch back`
+    /// removes it. Its one line names the v1 `moa`, for the spike's forwarders.
+    pub fn live_flag(&self) -> PathBuf {
+        self.state_dir().join(LIVE_FLAG)
     }
 
-    /// `Ok` when sandboxed or `MOA_REAL_HOME=1`; v1 may not touch the real home yet.
-    pub fn check_v1_allowed(&self) -> Result<(), PathsError> {
-        if self.sandboxed || self.real_home_ok {
+    /// L8: `Ok` when sandboxed, or when the switch flag is there (a file, as the spike's
+    /// forwarders test it); else the real home is still the spike's.
+    pub fn check_live(&self) -> Result<(), PathsError> {
+        if self.sandboxed || self.live_flag().is_file() {
             Ok(())
         } else {
             Err(PathsError::NotSwitchedOver)
@@ -229,22 +230,41 @@ impl Paths {
         self.run_dir().join(format!("{b}.start"))
     }
 
+    /// The brain's lock file (`lock(b)`), open to read and write: made (mode 0600) when
+    /// missing if `create`, else a missing one is `NotFound`. Take it with [`try_hold`].
+    pub fn open_lock(&self, b: &str, create: bool) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.lock(b))
+    }
+
     /// `run/<b>.sock`, or, when that is too long for a unix socket,
-    /// `<tmpdir>/moa-<uid>/<hash of the intended path>-<b>.sock`.
+    /// `/tmp/moa-<uid>/<hash of the intended path>-<b>.sock`.
     pub fn socket(&self, b: &str) -> Result<PathBuf, PathsError> {
         self.short_socket(&format!("{b}.sock"))
     }
 
     /// `run/<file>` when it fits a unix socket, else
-    /// `<tmpdir>/moa-<uid>/<hash of the intended path>-<file>`.
+    /// `/tmp/moa-<uid>/<hash of the intended path>-<file>`, whatever `TMPDIR` says (L11).
+    /// `/tmp`, not `TMPDIR`: launchd gives its jobs a `TMPDIR` of their own, so a daemon it
+    /// starts and a client in a terminal would look in two places.
     fn short_socket(&self, file: &str) -> Result<PathBuf, PathsError> {
-        let intended = self.run_dir().join(file);
+        self.fitting(self.run_dir().join(file), file)
+    }
+
+    /// `intended` when it fits a unix socket, else
+    /// `/tmp/moa-<uid>/<hash of intended>-<file>`.
+    fn fitting(&self, intended: PathBuf, file: &str) -> Result<PathBuf, PathsError> {
         if intended.as_os_str().len() <= SOCKET_LIMIT {
             return Ok(intended);
         }
         let hash = fnv1a64(intended.as_os_str().as_bytes());
-        let fallback = self
-            .tmpdir
+        let fallback = Path::new(FALLBACK_DIR)
             .join(format!("moa-{}", self.uid))
             .join(format!("{:08x}-{file}", hash & 0xffff_ffff));
         if fallback.as_os_str().len() <= SOCKET_LIMIT {
@@ -254,19 +274,33 @@ impl Paths {
         }
     }
 
-    /// Sandboxed brains use a socket path (`run/tmux-<b>`, with `socket`'s length rule and
-    /// fallback), so they never reach a real server. Real brains use the names `moa` and
-    /// `moa-<b>`.
+    /// Real brains use the names `moa` and `moa-<b>` ([`server_name`]), which under the
+    /// test runner are refused: they are the user's live servers whatever the test's home
+    /// (L8's tripwire). Sandboxed brains use the same names by path, in the sandbox's own
+    /// folder (L9): `run/tmux-<uid>/<name>`, where tmux's `-L <name>` puts it with
+    /// `TMUX_TMPDIR` set to [`Paths::tmux_tmpdir`], so they never reach a real server. When
+    /// that is too long for a unix socket, `/tmp/moa-<uid>/<hash>-tmux-<b>` ([`Paths::socket`]'s
+    /// fallback).
     pub fn tmux_socket(&self, b: &str) -> Result<TmuxSocket, PathsError> {
         if !self.sandboxed {
-            return Ok(TmuxSocket::Name(if b == "default" {
-                "moa".to_string()
-            } else {
-                format!("moa-{b}")
-            }));
+            if under_test() {
+                return Err(PathsError::ServerUnderTest);
+            }
+            return Ok(TmuxSocket::Name(server_name(b)));
         }
-        self.short_socket(&format!("tmux-{b}"))
+        let named = self
+            .run_dir()
+            .join(format!("tmux-{}", self.uid))
+            .join(server_name(b));
+        self.fitting(named, &format!("tmux-{b}"))
             .map(TmuxSocket::Path)
+    }
+
+    /// The folder a sandbox's servers live in, as tmux's `TMUX_TMPDIR` (L9): `Some(run_dir())`
+    /// in a sandbox, so `tmux -L moa` with `TMUX_TMPDIR` set there reaches its `moa` server.
+    /// `None` for the real home, whose servers are in tmux's own folder.
+    pub fn tmux_tmpdir(&self) -> Option<PathBuf> {
+        self.sandboxed.then(|| self.run_dir())
     }
 
     /// The `-f` file moa gives tmux.
@@ -304,6 +338,53 @@ impl Paths {
     }
 }
 
+/// Takes a lock file without waiting: `Some(lock)`, held until dropped, or `None` when
+/// someone else holds it (the brain's moa, or an offline tool working on its database).
+pub fn try_hold(lock: std::fs::File) -> io::Result<Option<std::fs::File>> {
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// L8's tripwire: under the test runner (nextest sets `NEXTEST`), a `home` that isn't
+/// under `/tmp` (or macOS's `/private/tmp`) is refused, so a test that forgot its root never
+/// reaches the user's real home, which only a flag file guards now. By name alone, and no
+/// `..` anywhere: `/tmp/../Users/u` isn't under `/tmp`.
+pub fn refuse_outside_tmp_under_test(home: &Path) -> Result<(), PathsError> {
+    if !under_test() || under_tmp(home) {
+        Ok(())
+    } else {
+        Err(PathsError::UnderTest)
+    }
+}
+
+/// Run by the test runner: nextest sets `NEXTEST`, which a daemon a test starts keeps.
+pub(crate) fn under_test() -> bool {
+    std::env::var_os("NEXTEST").is_some()
+}
+
+/// A brain's terminal server by name, as the spike named them: `moa` for the default
+/// brain, `moa-<b>` for the others.
+pub fn server_name(b: &str) -> String {
+    if b == "default" {
+        "moa".to_string()
+    } else {
+        format!("moa-{b}")
+    }
+}
+
+/// Strictly inside `/tmp` or `/private/tmp`, by name.
+fn under_tmp(p: &Path) -> bool {
+    if p.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    [Path::new("/tmp"), Path::new("/private/tmp")]
+        .iter()
+        .any(|tmp| p.starts_with(tmp) && p != *tmp)
+}
+
 /// Where `moa --sandbox` keeps its moa: `<home>/.local/state/moa-sandbox`, used as
 /// `MOA_ROOT`.
 pub fn sandbox_root(home: &Path) -> PathBuf {
@@ -313,7 +394,7 @@ pub fn sandbox_root(home: &Path) -> PathBuf {
 /// Creates `dir` (and missing parents) with mode 0700, then refuses it unless it is a real
 /// directory of ours. One that others can reach (an older moa's, or one the user made) is
 /// closed to them: set to 0700, with an info log. Never follows a link: the socket fallback
-/// lives in a shared `$TMPDIR`.
+/// lives in the shared `/tmp`.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PathsError> {
     // A trailing slash makes lstat follow a link, so drop it first.
     let dir: PathBuf = dir.components().collect();

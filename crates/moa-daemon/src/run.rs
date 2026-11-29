@@ -1,10 +1,9 @@
 //! The daemon process: the lock, the socket, the core, and the loop that keeps them up.
 
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use moa_core::model::AgentKind;
 use moa_core::state::{Deps, PanelLaunch};
 use moa_core::upgrade::UpgradeFacts;
 use moa_platform::fs::write_if_changed;
-use moa_platform::{Inherited, Paths, WallTimer, ZoneWatch, ensure_private_dir, which};
+use moa_platform::{Inherited, Paths, WallTimer, ZoneWatch, ensure_private_dir, try_hold, which};
 use moa_tmux::conf;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -169,6 +168,8 @@ fn tmux_link(
     ui: &UiConfig,
     launch: &PanelLaunch,
 ) -> Result<(TmuxLink, bool), DaemonError> {
+    // First: a refusal (a named server under the test runner) leaves nothing written.
+    let socket = paths.tmux_socket(b)?;
     ensure_private_dir(&paths.brain_dir(b))?;
     let moa_tmux = paths.moa_tmux(b);
     let text = conf::moa_tmux(b, ui, launch, paths.home());
@@ -180,7 +181,7 @@ fn tmux_link(
     write_if_changed(&moa_tmux, &text)?;
     write_if_changed(&paths.tmux_conf(b), &conf::tmux_conf(&moa_tmux))?;
     let link = TmuxLink {
-        socket: paths.tmux_socket(b)?,
+        socket,
         moa_tmux,
         env: tmux_env(std::env::vars_os()),
     };
@@ -214,13 +215,11 @@ fn undeleted(p: PathBuf) -> PathBuf {
 }
 
 /// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
-/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one,
-/// or `MOA_REAL_HOME` when the daemon may use the real home, so the panel may too.
+/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one.
+/// A real home's panel needs nothing: the switch flag that let the daemon in lets it in (L8).
 fn panel_launch(paths: &Paths, exe: &Path) -> PanelLaunch {
     let env = if paths.is_sandboxed() {
         vec![("MOA_ROOT".to_string(), paths.home().display().to_string())]
-    } else if paths.real_home_ok() {
-        vec![("MOA_REAL_HOME".to_string(), "1".to_string())]
     } else {
         Vec::new()
     };
@@ -271,19 +270,9 @@ fn take_lock(
 ) -> Result<File, DaemonError> {
     let lock = match inherited {
         Some(lock) => lock,
-        None => OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(paths.lock(brain.as_str()))?,
+        None => paths.open_lock(brain.as_str(), true)?,
     };
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(DaemonError::AlreadyRunning(brain.clone())),
-        Err(TryLockError::Error(e)) => Err(e.into()),
-    }
+    try_hold(lock)?.ok_or_else(|| DaemonError::AlreadyRunning(brain.clone()))
 }
 
 /// The listening socket: the one the previous image handed over, still bound and with the
@@ -348,14 +337,9 @@ async fn bring_up(
             tracing::warn!("{warning}");
         }
         let launch = panel_launch(paths, exe);
-        // T21: until the switch-over, only a sandbox's own server is ever touched.
-        let (tmux, reattach) = if paths.is_sandboxed() {
-            let (link, reattach) = tmux_link(paths, b, &config.ui, &launch)?;
-            (Some(link), reattach)
-        } else {
-            tracing::info!("the terminal link waits for the switch-over");
-            (None, false)
-        };
+        // L8: a real home's daemon runs only once the switch flag is there (`check_live`),
+        // so it links its server as a sandbox's does.
+        let (tmux, reattach) = tmux_link(paths, b, &config.ui, &launch)?;
         let (session_plugin, plugin_changed) = write_session_plugin(paths, exe)?;
         // What the core's notice says after an upgrade (L7): the build it compares with the
         // last start's is this image's, as `RunOptions` says it.
@@ -390,6 +374,7 @@ async fn bring_up(
             agent_dir: paths.agent_dir(b),
             scope_file: paths.config_dir().join(format!("{b}.md")),
             constitution_file: paths.config_dir().join(format!("{CONSTITUTION_NAME}.md")),
+            sandboxed: paths.is_sandboxed(),
         };
         // Armed before the core reads the others at its start, so a save from then on is
         // heard; `moa.toml` is compared with the text `config` was read from.
@@ -413,7 +398,7 @@ async fn bring_up(
             db: paths.db(b),
             backups: paths.backups(b),
             events_capacity,
-            tmux,
+            tmux: Some(tmux),
             spool: Some(paths.spool(b)),
             facts: Some(facts),
         })

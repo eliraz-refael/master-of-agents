@@ -1,12 +1,13 @@
 ---
 source: crates/moa-platform/tests/service.rs
-expression: "service::systemd_unit(pct, \"work\", &sandbox)"
+expression: "service::systemd_unit(pct, \"work\", &sandbox, path)"
 ---
 [Unit]
 Description=moa daemon for the work brain
 
 [Service]
 ExecStart="/opt/50%%/moa" daemon --brain work
+Environment="PATH=/usr/bin:/bin"
 Restart=on-failure
 
 [Install]

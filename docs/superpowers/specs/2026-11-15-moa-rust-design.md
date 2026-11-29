@@ -283,7 +283,7 @@ fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect>
 ### 6.4 Protocol **[call C3]**
 Newline-delimited JSON-RPC 2.0 over a Unix socket (`~/.local/state/moa/run/<brain>.sock` in a
 `0700` directory; peer uid checked; length checked against macOS's 104-byte `sun_path`,
-falling back to `$TMPDIR/moa-$UID/`). Same messages later over a WebSocket for a web client.
+falling back to `/tmp/moa-$UID/`). Same messages later over a WebSocket for a web client.
 Why: same framing as ACP and MCP, debuggable with `nc -U`, any language can speak it, no
 codegen, no npm (R4 §2.1).
 

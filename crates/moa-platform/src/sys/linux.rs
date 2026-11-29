@@ -31,6 +31,38 @@ pub(super) fn peer_uid_of(fd: RawFd) -> io::Result<u32> {
     Ok(cred.uid)
 }
 
+/// Closes every descriptor above stderr but `keep`, with `close_range` over the gaps
+/// between them. `false` when a `close_range` failed: the kernel hasn't it (before 5.9), or
+/// a filter denies it. Some ranges may be closed by then; the caller's listing redoes it all.
+pub(super) fn close_ranges_except(keep: &[RawFd]) -> bool {
+    let mut kept: Vec<libc::c_uint> = keep
+        .iter()
+        .filter(|&&fd| fd > libc::STDERR_FILENO)
+        .filter_map(|&fd| libc::c_uint::try_from(fd).ok())
+        .collect();
+    kept.sort_unstable();
+    kept.dedup();
+    let mut ranges = Vec::new();
+    let mut first: libc::c_uint = 3;
+    for k in kept {
+        if k > first {
+            ranges.push((first, k - 1));
+        }
+        // A descriptor number fits an `i32`, so this can't overflow.
+        first = k + 1;
+    }
+    ranges.push((first, libc::c_uint::MAX));
+    for (first, last) in ranges {
+        // SAFETY: `close_range` takes plain numbers and closes only `first..=last`, none of
+        // which `keep` names; the caller's rule is that nothing else owns a descriptor yet.
+        let r = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0 as libc::c_uint) };
+        if r < 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// A disarmed timerfd on the wall clock, non-blocking and close-on-exec.
 pub fn alarm_create() -> io::Result<OwnedFd> {
     // SAFETY: `timerfd_create` takes only constants and returns a descriptor or -1.

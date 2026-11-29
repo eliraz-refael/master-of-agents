@@ -192,22 +192,17 @@ async fn no_autostart_means_not_running() {
     assert_eq!(err.to_string(), "the default brain's moa isn't running");
 }
 
-/// D20: v1 may not touch an unsandboxed home before the switch-over, so autostart refuses
-/// before creating anything or launching anything.
+/// D20, L8: v1 may not touch an unsandboxed home without the switch flag, so autostart
+/// refuses before creating anything or launching anything.
 #[tokio::test]
 async fn autostart_refuses_an_unswitched_real_home() {
     let home = tempfile::Builder::new()
         .prefix("moa")
         .tempdir_in("/tmp")
         .unwrap();
-    let paths = moa_platform::Paths::from_vars(
-        None,
-        Some(home.path().into()),
-        None,
-        moa_platform::current_uid(),
-        false,
-    )
-    .unwrap();
+    let paths =
+        moa_platform::Paths::from_vars(None, Some(home.path().into()), moa_platform::current_uid())
+            .unwrap();
     let mut o = opts(&TempBrain::new(None), true);
     o.paths = paths;
     let before = spawn::launches();

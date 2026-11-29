@@ -394,13 +394,13 @@ fn typical_brain_imports_cleanly() {
         (
             ids::S1_WORKING.to_string(),
             "%3".to_string(),
-            Some("/tmp/x/moa".to_string()),
+            Some("/tmp/x/moa-elsewhere".to_string()),
             NOW.0,
         ),
         (
             ids::S2_IDLE.to_string(),
             "%4".to_string(),
-            Some("/tmp/x/moa".to_string()),
+            Some("/tmp/x/moa-elsewhere".to_string()),
             NOW.0,
         ),
     ];

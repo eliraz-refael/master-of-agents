@@ -2,7 +2,7 @@
 //! spike's schema and v1's. Every message names files by file name only and never quotes a
 //! record.
 
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -10,10 +10,12 @@ use jiff::tz::TimeZone;
 use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::config::BrainName;
-use moa_platform::{Paths, canonical, ensure_private_dir};
+use moa_platform::{Paths, PathsError, canonical, ensure_private_dir, try_hold};
 use moa_store::accounts::AccountMap;
 use moa_store::export::{ExportEnv, ExportError, export_spike};
-use moa_store::import::{IdSource, ImportEnv, ImportError, import_spike, recorded_zone};
+use moa_store::import::{
+    IdSource, ImportEnv, ImportError, ImportReport, import_spike, recorded_zone,
+};
 use moa_store::{Store, StoreError, file_name_of, is_sidecar_name, sidecars};
 
 #[derive(Args)]
@@ -127,39 +129,76 @@ fn refuse_same_file(from: &Path, into: &Path) -> Result<(), String> {
 }
 
 /// The brain `path` is the database of (`<data>/moa/<b>/moa.db` under this environment's
-/// folders), with the paths to look at it by.
-fn brain_db_of(path: &Path) -> Option<(Paths, BrainName)> {
-    let paths = Paths::from_env().ok()?;
-    let brain = BrainName::parse(path.parent()?.file_name()?.to_str()?).ok()?;
-    (canonical(path) == canonical(&paths.db(brain.as_str()))).then_some((paths, brain))
-}
-
-/// D14: refuses a brain's database while that brain's moa runs (it holds the brain's lock).
-fn refuse_running(path: &Path) -> Result<(), String> {
-    let Some((paths, brain)) = brain_db_of(path) else {
-        return Ok(());
+/// folders), with the paths to look at it by. L8's tripwire (a test's home outside `/tmp`)
+/// stops the tool; with no usable home, `path` is no brain's.
+fn brain_db_of(path: &Path) -> Result<Option<(Paths, BrainName)>, String> {
+    let paths = match Paths::from_env() {
+        Ok(p) => p,
+        Err(e @ PathsError::UnderTest) => return Err(e.to_string()),
+        Err(_) => return Ok(None),
     };
-    let held = File::options()
-        .read(true)
-        .write(true)
-        .open(paths.lock(brain.as_str()))
-        .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
-    if held {
-        return Err(format!(
-            "the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}"
-        ));
-    }
-    Ok(())
+    let name = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str());
+    let Some(brain) = name.and_then(|n| BrainName::parse(n).ok()) else {
+        return Ok(None);
+    };
+    Ok((canonical(path) == canonical(&paths.db(brain.as_str()))).then_some((paths, brain)))
 }
 
-/// D14: `--into` a brain's own database makes the brain's folder (private) when it's missing,
-/// but only where v1 is allowed to touch (a sandbox root). Any other folder isn't made.
-fn make_brain_dir(into: &Path) -> Result<(), String> {
-    let Some((paths, brain)) = brain_db_of(into) else {
+/// D14, L12: takes the brain's lock when `db` is a brain's database, so its moa can't start
+/// while an offline tool works on it; the `File` holds it until dropped. `None` when `db`
+/// isn't a brain's, or when no moa may run there yet (the real home without the switch
+/// flag, with no lock file). Busy: that brain's moa is running.
+pub fn hold_brain(db: &Path) -> Result<Option<File>, String> {
+    hold(brain_db_of(db)?.as_ref())
+}
+
+/// [`hold_brain`], for the brain [`brain_db_of`] found (`None`: no brain's).
+fn hold(of: Option<&(Paths, BrainName)>) -> Result<Option<File>, String> {
+    let Some((paths, brain)) = of else {
+        return Ok(None);
+    };
+    let unusable =
+        |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
+    let allowed = paths.check_live().is_ok();
+    if allowed {
+        ensure_private_dir(&paths.run_dir()).map_err(|e| unusable(&e))?;
+    }
+    let file = match paths.open_lock(brain.as_str(), allowed) {
+        Ok(f) => f,
+        Err(e) if !allowed && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unusable(&e)),
+    };
+    match try_hold(file) {
+        Ok(Some(held)) => Ok(Some(held)),
+        Ok(None) => Err(format!(
+            "the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}"
+        )),
+        Err(e) => Err(unusable(&e)),
+    }
+}
+
+/// Tests only (debug builds, or the `test-pause` feature for the flake's release-profile
+/// tests; never the package): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
+/// once the brain's lock is held, so a test can act while a run is under way.
+fn pause_for_tests() {
+    #[cfg(any(debug_assertions, feature = "test-pause"))]
+    if let Some(fifo) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
+        let _ = std::fs::read(fifo);
+    }
+}
+
+/// D14: `--into` a brain's own database (`of`, from [`brain_db_of`]) makes the brain's folder
+/// (private) when it's missing, but only where v1 is allowed to touch (a sandbox root, or the
+/// real home with the switch flag). Any other folder isn't made.
+fn make_brain_dir(of: Option<&(Paths, BrainName)>, into: &Path) -> Result<(), String> {
+    let Some((paths, brain)) = of else {
         return Ok(());
     };
     let dir = paths.brain_dir(brain.as_str());
-    if dir.exists() || paths.check_v1_allowed().is_err() {
+    if dir.exists() || paths.check_live().is_err() {
         return Ok(());
     }
     ensure_private_dir(&dir)
@@ -202,15 +241,6 @@ fn backups_for(db: &Path) -> PathBuf {
 pub fn adopt(args: &AdoptArgs) -> Result<(), String> {
     let (tz, tz_spec) = zone(args.tz.as_deref())?;
     let accounts = accounts(&args.accounts)?;
-    if !args.from.is_file() {
-        return Err(format!("no spike brain at {}", file_name_of(&args.from)));
-    }
-    if let Some(into) = &args.into {
-        refuse_running(into)?;
-        refuse_same_file(&args.from, into)?;
-        refuse_existing(into)?;
-        make_brain_dir(into)?;
-    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -223,30 +253,19 @@ pub fn adopt(args: &AdoptArgs) -> Result<(), String> {
         ids: IdSource::Derived,
         transcript: find_transcript,
     };
-
-    // A dry run imports into a folder that is deleted when this function returns.
-    let scratch;
-    let db = match &args.into {
-        Some(into) => into.clone(),
+    let report = match &args.into {
+        Some(into) => import_into(&args.from, into, env)?,
         None => {
-            scratch = tempfile::tempdir().map_err(|e| format!("a file could not be used: {e}"))?;
-            scratch.path().join("moa.db")
-        }
-    };
-    // Claim the target exclusively, then undo everything if anything after that fails.
-    if let Some(into) = &args.into {
-        claim(into)?;
-    }
-    let imported = Store::open(&db, &backups_for(&db))
-        .map_err(store_err)
-        .and_then(|mut store| import_spike(&args.from, &mut store, &env).map_err(import_err));
-    let report = match imported {
-        Ok(r) => r,
-        Err(e) => {
-            if args.into.is_some() {
-                remove_brain(&db);
-            }
-            return Err(e);
+            refuse_missing_spike(&args.from)?;
+            // A dry run imports into a folder that is deleted when this block ends.
+            let scratch =
+                tempfile::tempdir().map_err(|e| format!("a file could not be used: {e}"))?;
+            let db = scratch.path().join("moa.db");
+            Store::open(&db, &backups_for(&db))
+                .map_err(store_err)
+                .and_then(|mut store| {
+                    import_spike(&args.from, &mut store, &env).map_err(import_err)
+                })?
         }
     };
 
@@ -259,6 +278,37 @@ pub fn adopt(args: &AdoptArgs) -> Result<(), String> {
         eprintln!("dry run: nothing written");
     }
     Ok(())
+}
+
+fn refuse_missing_spike(from: &Path) -> Result<(), String> {
+    if from.is_file() {
+        Ok(())
+    } else {
+        Err(format!("no spike brain at {}", file_name_of(from)))
+    }
+}
+
+/// Adopt's write path: imports the spike's brain at `from` into a new v1 brain at `into`,
+/// holding the brain's lock (when `into` is a brain's database) from the first check to the
+/// last write. Refuses a target that exists; anything that fails after `into` is claimed
+/// removes it again.
+pub fn import_into(from: &Path, into: &Path, env: ImportEnv) -> Result<ImportReport, String> {
+    refuse_missing_spike(from)?;
+    let brain = brain_db_of(into)?;
+    let _lock = hold(brain.as_ref())?;
+    pause_for_tests();
+    refuse_same_file(from, into)?;
+    refuse_existing(into)?;
+    make_brain_dir(brain.as_ref(), into)?;
+    // Claim the target exclusively, then undo everything if anything after that fails.
+    claim(into)?;
+    let imported = Store::open(into, &backups_for(into))
+        .map_err(store_err)
+        .and_then(|mut store| import_spike(from, &mut store, &env).map_err(import_err));
+    if imported.is_err() {
+        remove_brain(into);
+    }
+    imported
 }
 
 /// Creates the target file, failing if anything is already there.
@@ -294,7 +344,8 @@ pub fn export(args: &ExportArgs) -> Result<(), String> {
         return Err(format!("no v1 brain at {}", file_name_of(&args.from)));
     }
     refuse_same_file(&args.from, &args.into)?;
-    refuse_running(&args.from)?;
+    let _lock = hold_brain(&args.from)?;
+    pause_for_tests();
     // An existing target is `export_spike`'s to refuse (`ExportError::Exists`).
     refuse_sidecar_name(&args.into)?;
     let store = Store::open_read_only(&args.from).map_err(|e| match e {

@@ -228,6 +228,11 @@ pub struct Deps {
     pub scope_file: PathBuf,
     /// `~/.config/moa/constitution.md`, which replaces the constitution moa was built with.
     pub constitution_file: PathBuf,
+    /// Whether the brain is a sandbox's (L9): its terminal servers have the real names
+    /// (`moa`, `moa-<b>`) in its own folder, so a spike pane is on its server only when the
+    /// pane's recorded socket is the server's own, compared canonical ([`Deps::canonical`]).
+    /// Outside a sandbox, by the socket's last part, the spike's own rule.
+    pub sandboxed: bool,
 }
 
 /// How moa starts a panel (L7): its own program, and what each panel's environment gets
@@ -279,6 +284,7 @@ impl Default for Deps {
             agent_dir: PathBuf::from("/tmp/moa-test-brain/agent"),
             scope_file: PathBuf::from("/tmp/moa-test-config/default.md"),
             constitution_file: PathBuf::from("/tmp/moa-test-config/constitution.md"),
+            sandboxed: false,
         }
     }
 }

@@ -1,5 +1,6 @@
 //! `moa daemon`: the long-lived process behind every client.
 
+use std::os::fd::{AsRawFd as _, RawFd};
 use std::process::ExitCode;
 
 use clap::Args;
@@ -7,7 +8,9 @@ use jiff::tz::TimeZone;
 use moa_core::config::BrainName;
 use moa_daemon::clock::SystemClock;
 use moa_daemon::{DaemonError, Exec, Ready, RunOptions, daemon_exe, load_config_with_text, run};
-use moa_platform::{Inherited, Paths, WallAlarm, ZoneWatch, build_id, take_inherited};
+use moa_platform::{
+    Inherited, Paths, WallAlarm, ZoneWatch, build_id, close_inherited_except, take_inherited,
+};
 
 /// How many events a slow console may fall behind by before it is sent a fresh snapshot.
 const EVENTS_CAPACITY: usize = 256;
@@ -53,6 +56,19 @@ pub fn daemon(args: &DaemonArgs) -> ExitCode {
         Ok(i) => i,
         Err(e) => return fail(args.notify_ready, &e.to_string()),
     };
+    // Then whatever else the starter left open by accident, such as a pipe its caller reads
+    // to the end: the daemon would hold it for its whole life.
+    let keep: Vec<RawFd> = inherited
+        .iter()
+        .flat_map(|i| [i.listener.as_raw_fd(), i.lock.as_raw_fd()])
+        .collect();
+    if let Err(e) = close_inherited_except(&keep) {
+        // No log yet; this goes to the service manager's. Nothing moa needs is lost.
+        eprintln!(
+            "moa can't let go of what it was started with ({}); going on",
+            e.kind()
+        );
+    }
     install_panic_hook();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -70,7 +86,7 @@ async fn go(args: &DaemonArgs, inherited: Option<Inherited>) -> ExitCode {
         Ok(b) => b,
         Err(e) => return fail(notify, &e.to_string()),
     };
-    let paths = match Paths::from_env().and_then(|p| p.check_v1_allowed().map(|()| p)) {
+    let paths = match Paths::from_env().and_then(|p| p.check_live().map(|()| p)) {
         Ok(p) => p,
         Err(e) => return fail(notify, &e.to_string()),
     };

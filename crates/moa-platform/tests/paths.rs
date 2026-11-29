@@ -1,13 +1,13 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
-use moa_platform::{Paths, PathsError, TmuxSocket, ensure_private_dir, sandbox_root};
+use moa_platform::{Paths, PathsError, TmuxSocket, ensure_private_dir, sandbox_root, server_name};
 
 fn p(root: &str) -> Paths {
     Paths::with_root(Path::new(root))
 }
-fn vars(root: Option<&str>, home: Option<&str>, real: bool) -> Result<Paths, PathsError> {
-    Paths::from_vars(root.map(Into::into), home.map(Into::into), None, 501, real)
+fn vars(root: Option<&str>, home: Option<&str>) -> Result<Paths, PathsError> {
+    Paths::from_vars(root.map(Into::into), home.map(Into::into), 501)
 }
 fn tmp() -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -66,10 +66,10 @@ fn moa_root_moves_every_path() {
 #[test]
 fn moa_root_wins_over_home() {
     assert_eq!(
-        vars(Some("/r"), Some("/home/u"), false).unwrap().home(),
+        vars(Some("/r"), Some("/home/u")).unwrap().home(),
         Path::new("/r")
     );
-    let y = vars(None, Some("/home/u"), false).unwrap();
+    let y = vars(None, Some("/home/u")).unwrap();
     assert_eq!(y.home(), Path::new("/home/u"));
     assert!(!y.is_sandboxed());
 }
@@ -77,37 +77,47 @@ fn moa_root_wins_over_home() {
 #[test]
 fn bad_roots_and_no_home_are_refused() {
     assert_eq!(
-        vars(Some("rel"), None, false).unwrap_err().to_string(),
+        vars(Some("rel"), None).unwrap_err().to_string(),
         "MOA_ROOT must be a full path"
     );
     assert_eq!(
-        vars(None, None, false).unwrap_err().to_string(),
+        vars(None, None).unwrap_err().to_string(),
         "can't tell your home folder: HOME isn't set"
     );
 }
 
+/// L8: the real home opens only while the switch flag (`<state>/v1-live`) exists; a
+/// sandbox needs none.
 #[test]
-fn the_real_home_is_off_limits_until_the_switch() {
+fn the_real_home_opens_with_the_flag() {
     assert!(
-        vars(Some("/r"), Some("/home/u"), false)
+        vars(Some("/r"), Some("/home/u"))
             .unwrap()
-            .check_v1_allowed()
+            .check_live()
             .is_ok()
     );
     assert_eq!(
-        vars(None, Some("/home/u"), false)
-            .unwrap()
-            .check_v1_allowed()
-            .unwrap_err()
-            .to_string(),
-        "moa v1 isn't switched over yet; set MOA_ROOT to try it (see the try-it)"
+        vars(None, Some("/home/u")).unwrap().live_flag(),
+        Path::new("/home/u/.local/state/moa/v1-live")
     );
-    assert!(
-        vars(None, Some("/home/u"), true)
-            .unwrap()
-            .check_v1_allowed()
-            .is_ok()
+    let t = tmp();
+    let home = t.path().to_str().unwrap();
+    let real = vars(None, Some(home)).unwrap();
+    assert!(!real.is_sandboxed());
+    let refused = real.check_live().unwrap_err();
+    assert!(matches!(refused, PathsError::NotSwitchedOver), "{refused}");
+    assert_eq!(
+        refused.to_string(),
+        "moa isn't switched over on this machine yet; moa switch does it, or try moa --sandbox"
     );
+    // A folder by the flag's name isn't the flag.
+    std::fs::create_dir_all(real.live_flag()).unwrap();
+    assert!(real.check_live().is_err());
+    std::fs::remove_dir(real.live_flag()).unwrap();
+    std::fs::write(real.live_flag(), "/opt/moa/bin/moa\n").unwrap();
+    assert!(real.check_live().is_ok());
+    // The flag is the real home's: a sandbox rooted there is sandboxed all the same.
+    assert!(vars(Some(home), None).unwrap().check_live().is_ok());
 }
 
 #[test]
@@ -152,27 +162,13 @@ fn private_dirs_are_made_0700_and_open_ones_tightened() {
 }
 
 #[test]
-fn a_long_socket_path_falls_back_to_tmpdir() {
+fn a_long_socket_path_falls_back_to_tmp() {
     let long = format!("/{}", "a".repeat(100));
-    let x = Paths::from_vars(
-        Some(long.clone().into()),
-        None,
-        Some("/t".into()),
-        501,
-        false,
-    )
-    .unwrap();
+    let x = Paths::from_vars(Some(long.clone().into()), None, 501).unwrap();
     let s = x.socket("default").unwrap();
-    assert!(s.starts_with("/t/moa-501/") && s.to_str().unwrap().ends_with("-default.sock"));
+    assert!(s.starts_with("/tmp/moa-501/") && s.to_str().unwrap().ends_with("-default.sock"));
     assert!(s.as_os_str().len() <= 103);
-    let other = Paths::from_vars(
-        Some(format!("{long}b").into()),
-        None,
-        Some("/t".into()),
-        501,
-        false,
-    )
-    .unwrap();
+    let other = Paths::from_vars(Some(format!("{long}b").into()), None, 501).unwrap();
     assert_ne!(other.socket("default").unwrap(), s);
 }
 
@@ -182,65 +178,24 @@ fn the_limit_is_103_bytes() {
     let tail = "/.local/state/moa/run/x.sock".len();
     let at = |len: usize| {
         let root = format!("/{}", "r".repeat(len - tail - 1));
-        let x = Paths::from_vars(
-            Some(root.clone().into()),
-            None,
-            Some("/t".into()),
-            501,
-            false,
-        )
-        .unwrap();
+        let x = Paths::from_vars(Some(root.clone().into()), None, 501).unwrap();
         (root, x.socket("x").unwrap())
     };
     let (root, s) = at(103);
     assert_eq!(s.as_os_str().len(), 103);
     assert!(s.starts_with(&root));
     let (_, s) = at(104);
-    assert!(s.starts_with("/t/moa-501/"));
+    assert!(s.starts_with("/tmp/moa-501/"));
 }
 
 #[test]
 fn a_fallback_that_is_still_too_long_is_refused() {
-    let tmpdir = format!("/{}", "t".repeat(100));
-    let x = Paths::from_vars(
-        Some(format!("/{}", "a".repeat(100)).into()),
-        None,
-        Some(tmpdir.into()),
-        501,
-        false,
-    )
-    .unwrap();
+    // Under `/tmp`, only a long name can make the fallback too long.
+    let x = Paths::from_vars(Some(format!("/{}", "a".repeat(100)).into()), None, 501).unwrap();
     assert_eq!(
-        x.socket("default").unwrap_err().to_string(),
-        "the socket path is too long even under TMPDIR; set a shorter TMPDIR"
+        x.socket(&"b".repeat(80)).unwrap_err().to_string(),
+        "that brain's name is too long; use a shorter one"
     );
-}
-
-#[test]
-fn tmpdir_defaults_to_slash_tmp() {
-    let x = Paths::from_vars(
-        Some(format!("/{}", "a".repeat(100)).into()),
-        None,
-        None,
-        7,
-        false,
-    )
-    .unwrap();
-    assert!(x.socket("d").unwrap().starts_with("/tmp/moa-7/"));
-}
-
-#[test]
-fn tmpdir_is_the_given_absolute_one_else_slash_tmp() {
-    let with = |t: Option<&str>| {
-        Paths::from_vars(Some("/r".into()), None, t.map(Into::into), 7, false)
-            .unwrap()
-            .tmpdir()
-            .to_path_buf()
-    };
-    assert_eq!(with(Some("/var/t")), Path::new("/var/t"));
-    assert_eq!(with(Some("relative")), Path::new("/tmp"));
-    assert_eq!(with(None), Path::new("/tmp"));
-    assert_eq!(p("/r").tmpdir(), Path::new("/tmp"));
 }
 
 #[test]
@@ -304,37 +259,24 @@ fn a_plain_file_is_refused_as_not_a_folder() {
 #[test]
 fn an_empty_home_is_no_home() {
     assert_eq!(
-        vars(None, Some(""), false).unwrap_err().to_string(),
+        vars(None, Some("")).unwrap_err().to_string(),
         "can't tell your home folder: HOME isn't set"
     );
 }
 
 #[test]
-fn an_empty_or_relative_tmpdir_falls_back_to_tmp() {
-    let root = format!("/{}", "a".repeat(100));
-    for bad in ["", "rel/tmp"] {
-        let x =
-            Paths::from_vars(Some(root.clone().into()), None, Some(bad.into()), 7, false).unwrap();
-        assert!(
-            x.socket("d").unwrap().starts_with("/tmp/moa-7/"),
-            "TMPDIR={bad:?}"
-        );
-    }
-}
-
-#[test]
 fn tmux_socket_is_inside_the_root_when_sandboxed() {
-    let x = p("/r");
+    let x = vars(Some("/r"), None).unwrap();
     let s = x.tmux_socket("work").unwrap();
     assert_eq!(
         s,
-        TmuxSocket::Path("/r/.local/state/moa/run/tmux-work".into())
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa-work".into())
     );
     assert_eq!(
         s.args(),
         [
             std::ffi::OsString::from("-S"),
-            "/r/.local/state/moa/run/tmux-work".into()
+            "/r/.local/state/moa/run/tmux-501/moa-work".into()
         ]
     );
     assert_eq!(s.path(Some(Path::new("/x")), 1), s.path(None, 2));
@@ -348,40 +290,101 @@ fn tmux_socket_is_inside_the_root_when_sandboxed() {
     );
 }
 
+/// L9: a sandbox's servers have the real names (`moa`, `moa-<b>`), in `tmux-<uid>` under its
+/// own run folder: tmux's `-L <name>` with `TMUX_TMPDIR` set there (`tmux_tmpdir`) reaches the
+/// same server. A root too long for that gets the hashed fallback.
 #[test]
-fn real_brains_keep_the_spike_names() {
-    let x = vars(None, Some("/home/u"), true).unwrap();
+fn a_sandbox_names_its_servers_as_the_real_ones() {
+    let x = vars(Some("/r"), None).unwrap();
     assert_eq!(
         x.tmux_socket("default").unwrap(),
-        TmuxSocket::Name("moa".into())
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa".into())
     );
-    let w = x.tmux_socket("work").unwrap();
-    assert_eq!(w, TmuxSocket::Name("moa-work".into()));
     assert_eq!(
-        w.args(),
+        x.tmux_socket("work").unwrap(),
+        TmuxSocket::Path("/r/.local/state/moa/run/tmux-501/moa-work".into())
+    );
+    let dir = x.tmux_tmpdir().expect("a sandbox's tmux folder");
+    assert_eq!(dir, Path::new("/r/.local/state/moa/run"));
+    assert_eq!(dir, x.run_dir());
+    for b in ["default", "work"] {
+        assert_eq!(
+            TmuxSocket::Name(server_name(b)).path(Some(&dir), 501),
+            x.tmux_socket(b).unwrap().path(None, 501),
+            "{b}"
+        );
+    }
+    // A real home's servers are tmux's own: it names no folder for them.
+    assert_eq!(vars(None, Some("/home/u")).unwrap().tmux_tmpdir(), None);
+
+    // `<root>/.local/state/moa/run/tmux-work` would fit (103 bytes); the real name doesn't.
+    let tail = "/.local/state/moa/run/tmux-work".len();
+    let root = format!("/{}", "r".repeat(103 - tail - 1));
+    let long = vars(Some(&root), None).unwrap();
+    let Ok(TmuxSocket::Path(s)) = long.tmux_socket("work") else {
+        panic!("no path socket")
+    };
+    let name = s.strip_prefix("/tmp/moa-501/").unwrap().to_str().unwrap();
+    let (hash, rest) = name.split_at(8);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    assert_eq!(rest, "-tmux-work");
+    let other = vars(Some(&format!("{root}x")), None).unwrap();
+    assert_ne!(other.tmux_socket("work").unwrap(), TmuxSocket::Path(s));
+}
+
+/// The names a real brain's server keeps (the spike's), checked without asking an
+/// unsandboxed `Paths` for one: under the test runner that is refused (below).
+#[test]
+fn real_brains_keep_the_spike_names() {
+    assert_eq!(server_name("default"), "moa");
+    assert_eq!(server_name("work"), "moa-work");
+    assert_eq!(
+        TmuxSocket::Name(server_name("work")).args(),
         [std::ffi::OsString::from("-L"), "moa-work".into()]
     );
+}
+
+/// L8's tripwire, its other half: a /tmp home passes the home check, but its servers are
+/// still the user's live `moa` and `moa-<b>`. Under the test runner an unsandboxed `Paths`,
+/// even one the flag opens, names none; a sandboxed one still has its own.
+#[test]
+fn a_test_never_names_a_real_server() {
+    assert!(
+        std::env::var_os("NEXTEST").is_some(),
+        "the tripwire keys off nextest's NEXTEST; run the tests with cargo nextest"
+    );
+    let t = tmp();
+    let real = vars(None, Some(t.path().to_str().unwrap())).unwrap();
+    std::fs::create_dir_all(real.state_dir()).unwrap();
+    std::fs::write(real.live_flag(), "/opt/moa/bin/moa\n").unwrap();
+    assert!(real.check_live().is_ok());
+    for b in ["default", "work"] {
+        let e = real.tmux_socket(b).unwrap_err();
+        assert!(matches!(e, PathsError::ServerUnderTest), "{e}");
+        assert_eq!(
+            e.to_string(),
+            "moa won't reach a terminal server by name under the test runner; give the test a \
+             MOA_ROOT"
+        );
+    }
+    let sandboxed = vars(Some(t.path().to_str().unwrap()), None).unwrap();
+    assert!(matches!(
+        sandboxed.tmux_socket("default"),
+        Ok(TmuxSocket::Path(_))
+    ));
 }
 
 #[test]
 fn a_long_sandbox_socket_falls_back() {
     let long = format!("/{}", "a".repeat(100));
-    let x = Paths::from_vars(Some(long.into()), None, Some("/t".into()), 501, false).unwrap();
+    let x = Paths::from_vars(Some(long.into()), None, 501).unwrap();
     let Ok(TmuxSocket::Path(s)) = x.tmux_socket("default") else {
         panic!("no path socket")
     };
-    assert!(s.starts_with("/t/moa-501/") && s.to_str().unwrap().ends_with("-tmux-default"));
+    assert!(s.starts_with("/tmp/moa-501/") && s.to_str().unwrap().ends_with("-tmux-default"));
     assert!(s.as_os_str().len() <= 103);
-    let tiny = Paths::from_vars(
-        Some(format!("/{}", "a".repeat(100)).into()),
-        None,
-        Some(format!("/{}", "t".repeat(100)).into()),
-        501,
-        false,
-    )
-    .unwrap();
     assert!(matches!(
-        tiny.tmux_socket("default"),
+        x.tmux_socket(&"b".repeat(80)),
         Err(PathsError::SocketTooLong)
     ));
 }
@@ -426,4 +429,57 @@ fn agent_dir_is_in_the_brain_dir() {
         Path::new("/r/.local/share/moa/work/agent")
     );
     assert_eq!(x.agent_dir("work"), x.brain_dir("work").join("agent"));
+}
+
+/// Set only in the child that `the_fallback_socket_ignores_tmpdir` runs.
+const SOCKET_CHILD: &str = "MOA_TEST_SOCKET_CHILD";
+
+/// In the child only (it is run with `--ignored`): prints the default brain's socket as
+/// `from_env` finds it.
+#[test]
+#[ignore = "the child of the_fallback_socket_ignores_tmpdir"]
+fn print_the_socket_from_env() {
+    if std::env::var_os(SOCKET_CHILD).is_some() {
+        let s = Paths::from_env().unwrap().socket("default").unwrap();
+        println!("socket={}", s.display());
+    }
+}
+
+/// L11: the fallback is `/tmp/moa-<uid>/`, whatever `TMPDIR` says, so a daemon started by
+/// launchd (with its own `TMPDIR`), a client and a hook all find the same socket.
+#[test]
+fn the_fallback_socket_ignores_tmpdir() {
+    let long = format!("/tmp/{}", "a".repeat(100));
+    let x = Paths::from_vars(Some(long.clone().into()), None, 501).unwrap();
+    let s = x.socket("default").unwrap();
+    let name = s.strip_prefix("/tmp/moa-501/").unwrap().to_str().unwrap();
+    let (hash, rest) = name.split_at(8);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    assert_eq!(rest, "-default.sock");
+
+    let from_env = |tmpdir: Option<&str>| {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "print_the_socket_from_env", "--nocapture"])
+            .args(["--ignored", "--test-threads=1"])
+            .env(SOCKET_CHILD, "1")
+            .env("MOA_ROOT", &long)
+            .env_remove("TMPDIR");
+        if let Some(t) = tmpdir {
+            cmd.env("TMPDIR", t);
+        }
+        let o = cmd.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        out.lines()
+            // libtest prints the test's name on the same line first.
+            .find_map(|l| l.split_once("socket=").map(|(_, s)| s))
+            .unwrap_or_else(|| panic!("no socket line: {out}"))
+            .to_string()
+    };
+    let unset = from_env(None);
+    assert!(unset.starts_with("/tmp/moa-"), "{unset}");
+    assert!(unset.ends_with("-default.sock"), "{unset}");
+    for t in ["/var/folders/xy/T/", "/t", "relative"] {
+        assert_eq!(from_env(Some(t)), unset, "TMPDIR={t}");
+    }
 }

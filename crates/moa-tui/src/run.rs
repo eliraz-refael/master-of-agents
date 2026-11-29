@@ -1402,8 +1402,7 @@ mod tests {
     /// A panel's loop that asked for `view`; `placed` when moa placed it (no autostart).
     /// Nothing here connects: the tests hand the loop what a connect would.
     fn looped(view: Option<View>, placed: bool) -> Loop {
-        let paths =
-            Paths::from_vars(Some("/nonexistent/moa".into()), None, None, 501, false).unwrap();
+        let paths = Paths::from_vars(Some("/nonexistent/moa".into()), None, 501).unwrap();
         let client = ClientOptions {
             paths,
             brain: BrainName::default_brain(),

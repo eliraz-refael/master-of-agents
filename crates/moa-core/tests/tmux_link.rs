@@ -596,7 +596,7 @@ fn a_disabled_link_answers_ensure() {
         replies(&fx),
         vec![(
             ReqId(1),
-            refused("moa v1 isn't switched over yet; try moa --sandbox")
+            refused("this moa runs without a terminal; stop it and run moa")
         )]
     );
     assert_eq!(s.tmux().link, Link::Down);

@@ -15,7 +15,7 @@ use crate::effect::{Effect, LogLevel};
 use crate::hook::HookEnvelope;
 use crate::hooks::apply_held;
 use crate::model::{Lifecycle, Location, Session, SessionId};
-use crate::reconcile::{TabMatch, match_tab, new_binding, tag_pane};
+use crate::reconcile::{SpikePanes, TabMatch, match_tab, new_binding, tag_pane};
 use crate::state::State;
 use crate::tmux::ids::PaneId;
 use crate::tmux::link::{Asked, Link, log, ready};
@@ -89,12 +89,13 @@ pub(crate) fn looked(
         .iter()
         .filter_map(|b| b.pane_id.parse().ok())
         .collect();
+    let spike = SpikePanes::sort(state, Some(&socket));
     let mut unread = false;
     let found = panes
         .iter()
         .filter(|p| !p.dead && !held.contains(&p.pane))
         .find_map(
-            |info| match match_tab(state, now.wall, info, &socket, |s| s == id) {
+            |info| match match_tab(state, now.wall, info, &spike, |s| s == id) {
                 TabMatch::Bind {
                     tracked,
                     tag,
