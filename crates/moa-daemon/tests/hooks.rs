@@ -859,3 +859,92 @@ async fn a_plugin_folder_others_can_reach_is_closed_to_them() {
         assert_eq!(mode & 0o777, 0o700, "{folder}");
     }
 }
+
+/// `line` as `moa hook claude --from-spike` sends it for an agent the spike launched, in tab
+/// `pane`: no `MOA_SESSION`, and the brain the spike's DB names.
+fn from_spike(mut line: Value, pane: &str) -> Value {
+    line["env"]["moa_session"] = Value::Null;
+    line["env"]["tmux_pane"] = json!(pane);
+    line
+}
+
+/// After the switch, an imported spike session's agent reports through the spike's hook.
+/// With no `MOA_SESSION`, its events are found by their conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spike_session_event_maps_by_conversation() {
+    let d = boot_with(seed_db, |_| {}).await;
+    let mut c = Client::connect(&d.sock);
+    c.write(&hook_notice(&from_spike(
+        hook_line("UserPromptSubmit", ago(2000), 1),
+        "%1",
+    )));
+    c.hello();
+    assert_eq!(display(&mut c), "working");
+    Client::connect(&d.sock).write(&hook_notice(&from_spike(
+        hook_line("Stop", ago(1000), 2),
+        "%1",
+    )));
+    // Idle, with its reply not yet seen.
+    let idle = wait_for(WAIT, || (display(&mut c) == "done").then_some(()));
+    assert!(idle.is_some(), "{}", display(&mut c));
+}
+
+/// The seeded session's conversations in the store, oldest first: id and reason.
+fn conversation_rows(paths: &Paths) -> Vec<(String, String)> {
+    let store = Store::open_read_only(&paths.db("default")).unwrap();
+    let mut stmt = store
+        .conn()
+        .prepare(
+            "SELECT conversation_id, reason FROM conversations WHERE session_id = ?1
+             ORDER BY first_seen_at, conversation_id",
+        )
+        .unwrap();
+    stmt.query_map([S], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Spec §6.7: a `/clear` in a spike-launched agent starts a conversation moa has never
+/// seen, still with no `MOA_SESSION`. The session's tab binding, on the daemon's own
+/// terminal server, ties it to the session, which gains a `clear` conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_in_a_spike_sessions_bound_tab_adds_a_conversation() {
+    const NEXT: &str = "b2c3d4e5-0000-4000-8000-000000000002";
+    let rig = common::rig::Rig::new(&[]);
+    // A first start writes the server's config, which the server starts with.
+    rig.start().await.stop().await;
+    common::create_server(&rig.tb, &rig.paths);
+    let id: moa_core::model::SessionId = S.parse().unwrap();
+    let opened = rig.tmux(&[
+        "new-window",
+        "-d",
+        "-t",
+        "=moa:",
+        "-P",
+        "-F",
+        "#{pane_id} #{pane_pid}",
+        "sleep 600",
+    ]);
+    let (pane, pid) = opened.split_once(' ').expect("a pane and its pid");
+    rig.tmux(&["set-option", "-p", "-t", pane, "@moa_session", S]);
+    let mut rows = session_rows(id, C);
+    rows.push(rig.bind(id, pane, pid));
+    rig.write(&rows);
+    let up = rig.start().await;
+    up.link();
+    let mut start = from_spike(hook_line("SessionStart", ago(1000), 1), pane);
+    start["payload"]["session_id"] = json!(NEXT);
+    start["payload"]["source"] = json!("clear");
+    start["env"]["claude_session_id"] = json!(NEXT);
+    up.hook(&start);
+    let want = vec![
+        (C.to_string(), "start".to_string()),
+        (NEXT.to_string(), "clear".to_string()),
+    ];
+    let rotated = wait_for(WAIT, || {
+        (conversation_rows(&rig.paths) == want).then_some(())
+    });
+    assert!(rotated.is_some(), "{:?}", conversation_rows(&rig.paths));
+    up.stop().await;
+}

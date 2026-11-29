@@ -109,7 +109,20 @@ fn resolve(state: &State, env: &HookEnvelope) -> Result<SessionId, &'static str>
     state
         .conversation_of_agent(env.agent, &env.conversation_id)
         .map(|c| c.session_id)
+        .or_else(|| rotated_in_its_tab(state, env))
         .ok_or("a hook event for an unknown session was dropped")
+}
+
+/// The session bound to the tab of a start under a new conversation (`/clear`, a
+/// compaction, a resume or a fork) that carries no `MOA_SESSION`: a spike-launched agent's
+/// (spec §6.7). Only a binding counts, never a spike pane's row: a hook doesn't say which
+/// server its tab is on. A `Startup` is a fresh agent in the tab, not the session's.
+fn rotated_in_its_tab(state: &State, env: &HookEnvelope) -> Option<SessionId> {
+    match env.kind {
+        HookKind::SessionStarted { source } if source != StartSource::Startup => {}
+        _ => return None,
+    }
+    bound_session(state, env.pane.as_deref()?.parse::<PaneId>().ok()?)
 }
 
 /// The session an event's `MOA_SESSION` names, if it is one.

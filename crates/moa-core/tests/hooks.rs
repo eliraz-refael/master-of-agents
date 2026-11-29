@@ -1459,3 +1459,60 @@ proptest! {
         prop_assert_eq!(session(&st).activity_at, Some(newest.at));
     }
 }
+
+/// The conversation a `/clear` (or a compaction, a resume or a fork) moves to.
+const NEXT: &str = "b2c3d4e5-0000-4000-8000-000000000002";
+
+/// A spike-launched agent's start in tab `pane`, under the new conversation: no
+/// `MOA_SESSION`, since the spike launched it, so the conversation id is all it says.
+fn spike_start(pane: &str, source: StartSource) -> HookEnvelope {
+    HookEnvelope {
+        slot: None,
+        pane: Some(pane.into()),
+        conversation_id: NEXT.into(),
+        ..started(1, 1500, source)
+    }
+}
+
+/// Spec §6.7: a spike-launched session has no `MOA_SESSION`. Its `/clear` starts a new
+/// conversation, which only its tab's binding ties to the session.
+#[test]
+fn a_bound_tabs_start_without_a_slot_rotates_its_session() {
+    for (source, reason) in [
+        (StartSource::Clear, ConversationReason::Clear),
+        (StartSource::Compact, ConversationReason::Clear),
+        (StartSource::Resume, ConversationReason::Resume),
+        (StartSource::Fork, ConversationReason::Fork),
+    ] {
+        let mut st = seeded_with(vec![pane_binding(10)]);
+        link_up(&mut st);
+        feed(&mut st, spike_start("%5", source));
+        let cs = conversations(&st);
+        assert_eq!(cs.len(), 2, "{source:?}");
+        assert_eq!(cs[1].conversation_id, NEXT);
+        assert_eq!(cs[1].reason, reason, "{source:?}");
+        assert_eq!(session(&st).lifecycle, Lifecycle::Live);
+        assert_eq!(st.handle_of(sid()), &NEXT[..8]);
+    }
+}
+
+/// The same start from a tab no session is bound to is for no known session.
+#[test]
+fn an_unbound_tabs_start_without_a_slot_is_dropped() {
+    let mut st = seeded_with(vec![pane_binding(10)]);
+    link_up(&mut st);
+    let fx = feed(&mut st, spike_start("%6", StartSource::Clear));
+    assert_eq!((persists(&fx), logs(&fx)), (0, 1));
+    assert_eq!(conversations(&st).len(), 1);
+}
+
+/// A fresh `claude` in a bound tab is a new session, not the tab's: a `Startup` isn't tied to
+/// the tab's session by its binding.
+#[test]
+fn a_startup_in_a_bound_tab_without_a_slot_is_dropped() {
+    let mut st = seeded_with(vec![pane_binding(10)]);
+    link_up(&mut st);
+    let fx = feed(&mut st, spike_start("%5", StartSource::Startup));
+    assert_eq!((persists(&fx), logs(&fx)), (0, 1));
+    assert_eq!(conversations(&st).len(), 1);
+}
