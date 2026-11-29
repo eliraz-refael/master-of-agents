@@ -1158,3 +1158,38 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
         err(&again)
     );
 }
+
+/// A progress file that can't be written before the flag stops the switch at that step
+/// (here step 1, whose `switch/current` can't be written: a folder is in its place), and the
+/// switch undoes itself: only the backups are left.
+#[test]
+fn an_unsaved_progress_before_the_flag_stops_the_switch() {
+    let r = rig();
+    r.spike_servers();
+    let current = r.tb.paths().data_dir().join("switch/current");
+    fs::create_dir_all(&current).unwrap();
+    let consoles = [
+        ("default", r.console("default")),
+        ("work", r.console("work")),
+    ];
+
+    let o = r.switch(&[]);
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains("step 1/9 failed: the switch's progress couldn't be saved\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("step 2/9"), "{stdout}");
+    assert!(
+        stdout.contains("undo of step 1/9: the backups stay in"),
+        "{stdout}"
+    );
+    assert!(err(&o).contains("the switch was undone"), "{}", err(&o));
+    assert!(!r.flag().exists());
+    assert!(!r.moa_toml().exists());
+    assert!(r.v1_dbs().is_empty());
+    for (b, before) in &consoles {
+        assert_eq!(&r.console(b), before, "{b}: the console was touched");
+    }
+}

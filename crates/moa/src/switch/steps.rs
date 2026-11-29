@@ -44,6 +44,9 @@ const IDLE: &str = "sleep 2147483647";
 /// back` starts it again with.
 pub const START_OPTION: &str = "@moa_switch_start";
 
+/// What a progress file that can't be written before the flag stops the switch with.
+const PROGRESS_UNSAVED: &str = "the switch's progress couldn't be saved";
+
 /// How long step 6 waits for a daemon the service manager starts before starting it itself.
 const SERVICE_WAIT: Duration = Duration::from_secs(10);
 
@@ -118,11 +121,14 @@ pub struct Record {
 }
 
 impl SwitchCtx {
-    /// Writes where the switch is to `switch/<stamp>/progress`. Best effort: a switch isn't
-    /// stopped for it, but it says so once.
-    fn save(&self, state: State, step: u8) {
+    /// Writes where the switch is to `switch/<stamp>/progress`. Before the flag is written a
+    /// write that fails is the step's failure (`Err`): the switch stops and undoes itself,
+    /// leaving only the backups, rather than go on without a record for `moa switch back`.
+    /// Once the flag is up, stopping would leave more half-state than going on, so it says so
+    /// and goes on.
+    fn save(&self, state: State, step: u8) -> Result<(), String> {
         let Some(dir) = &self.record.backups else {
-            return;
+            return Ok(());
         };
         let r = &self.record;
         let p = Progress {
@@ -142,9 +148,14 @@ impl SwitchCtx {
             scope_bak: r.scope_bak.clone(),
             consoles: r.consoles.clone(),
         };
-        if progress::save(dir, &p).is_err() {
-            self.log
-                .line("  the switch's progress couldn't be saved; it goes on");
+        match progress::save(dir, &p) {
+            Ok(()) => Ok(()),
+            Err(_) if !self.record.flag_written => Err(PROGRESS_UNSAVED.into()),
+            Err(_) => {
+                self.log
+                    .line("  the switch's progress couldn't be saved; it goes on");
+                Ok(())
+            }
         }
     }
 
@@ -266,8 +277,11 @@ impl Step {
 pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
     for (i, step) in Step::ALL.iter().enumerate() {
         let n = step.n();
-        ctx.save(State::Running, n);
-        let stop = match step.run(ctx) {
+        let ran = ctx
+            .save(State::Running, n)
+            .map_err(Stop::Failed)
+            .and_then(|()| step.run(ctx));
+        let stop = match ran {
             Ok(said) => {
                 ctx.log.line(&format!("step {n}/9: {}", said.line));
                 for d in &said.details {
@@ -290,7 +304,7 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
         // ones before it, last to first.
         let Undo::Done(line) = step.undo(ctx) else {
             ctx.log.line("moa switch back undoes it");
-            ctx.save(State::Stopped, n);
+            let _ = ctx.save(State::Stopped, n);
             let closing = format!("the switch stopped at step {n}/9; moa switch back undoes it");
             ctx.log.file_only(&closing);
             return Err(closing);
@@ -301,12 +315,13 @@ pub fn run_all(ctx: &mut SwitchCtx) -> Result<(), String> {
                 say_undone(ctx, *earlier, &line);
             }
         }
-        ctx.save(State::Undone, n);
+        // Unsaved, it reads "running": the next switch refuses, the safe side.
+        let _ = ctx.save(State::Undone, n);
         let closing = "the switch was undone; the spike runs as before";
         ctx.log.file_only(closing);
         return Err(closing.into());
     }
-    ctx.save(State::Done, 9);
+    let _ = ctx.save(State::Done, 9);
     Ok(())
 }
 
@@ -333,9 +348,8 @@ fn backups(ctx: &mut SwitchCtx) -> Result<Said, Stop> {
     ensure_private_dir(&dir).map_err(|e| format!("the backup folder couldn't be made: {e}"))?;
     ctx.record.backups = Some(dir.clone());
     // The progress first, then the pointer to it: `current` never names a folder without.
-    ctx.save(State::Running, 1);
-    progress::point(&ctx.paths, &ctx.stamp)
-        .map_err(|_| "the switch's progress couldn't be saved".to_string())?;
+    ctx.save(State::Running, 1)?;
+    progress::point(&ctx.paths, &ctx.stamp).map_err(|_| PROGRESS_UNSAVED.to_string())?;
     for at in &ctx.plan.brains {
         let b = &at.name;
         snapshot_spike(&at.db, &dir.join(format!("{b}.brain.db"))).map_err(|e| {
@@ -467,7 +481,7 @@ fn flag(ctx: &mut SwitchCtx) -> Result<Said, String> {
         fs::rename(&file, &bak).map_err(|_| "the old moa.toml couldn't be moved aside")?;
         details.push(format!("the old moa.toml is moa.toml.bak-{}", ctx.stamp));
         ctx.record.toml_bak = Some(bak);
-        ctx.save(State::Running, 3);
+        ctx.save(State::Running, 3)?;
     }
     ctx.record.toml_written = true;
     write_if_changed(&file, &text).map_err(|_| "moa.toml couldn't be written")?;
@@ -595,7 +609,7 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
                 pane: console.pane.clone(),
                 file,
             });
-            ctx.save(State::Running, 4);
+            ctx.save(State::Running, 4)?;
             server
                 .run(&["respawn-pane", "-k", "-t", &console.pane, IDLE])
                 .map_err(|_| failed())?;
@@ -688,7 +702,7 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
             if sessions == 1 { "session" } else { "sessions" }
         ));
         ctx.record.imported.push((at.name.clone(), db, report));
-        ctx.save(State::Running, 5);
+        ctx.save(State::Running, 5)?;
     }
     if let Some(at) = ctx
         .plan
@@ -708,7 +722,7 @@ fn import(ctx: &mut SwitchCtx) -> Result<Said, String> {
                     .join(format!("default.md.bak-{}", ctx.stamp));
                 fs::rename(&to, &bak).map_err(|_| "default.md couldn't be moved aside")?;
                 ctx.record.scope_bak = Some(bak);
-                ctx.save(State::Running, 5);
+                ctx.save(State::Running, 5)?;
             }
             ctx.record.scope = Some(to.clone());
             copy(&to).map_err(|_| "the default brain's scope file couldn't be copied")?;
@@ -761,7 +775,7 @@ fn set_aside(ctx: &mut SwitchCtx, b: &BrainName, db: &Path) -> Result<(), String
         fs::rename(&from, &target)
             .map_err(|_| format!("the {b} brain's old moa.db couldn't be moved aside"))?;
         ctx.record.set_aside.push((from, target));
-        ctx.save(State::Running, 5);
+        ctx.save(State::Running, 5)?;
     }
     Ok(())
 }
@@ -1112,6 +1126,65 @@ fn verify(ctx: &mut SwitchCtx) -> Result<Said, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch's context with nothing to switch, its backups in `root`'s `switch/<stamp>/`.
+    fn bare_ctx(root: &Path) -> SwitchCtx {
+        use super::super::spike::SpikeHome;
+        use super::super::toml::Proposal;
+        let paths = Paths::with_root(root);
+        let stamp = "20261129T000000Z".to_string();
+        let dir = progress::switch_dir(&paths).join(&stamp);
+        ensure_private_dir(&dir).unwrap();
+        SwitchCtx {
+            log: SwitchLog::open(&paths),
+            plan: Plan {
+                home: SpikeHome {
+                    spike: root.join("spike"),
+                    home: root.to_path_buf(),
+                },
+                brains: Vec::new(),
+                proposal: Proposal {
+                    brains: Vec::new(),
+                    accounts: Vec::new(),
+                    skipped: Vec::new(),
+                },
+                exe: root.join("bin/moa"),
+                tz: (jiff::tz::TimeZone::UTC, None),
+            },
+            paths,
+            tmux: PathBuf::from("/nonexistent/tmux"),
+            stamp,
+            snapshots: Vec::new(),
+            record: Record {
+                backups: Some(dir),
+                ..Record::default()
+            },
+        }
+    }
+
+    /// Before the flag a progress file that can't be written is a step's failure; once the
+    /// flag is up the switch says so and goes on.
+    #[test]
+    fn an_unsaved_progress_stops_the_switch_only_before_the_flag() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let mut ctx = bare_ctx(root.path());
+        assert_eq!(ctx.save(State::Running, 2), Ok(()));
+        let dir = ctx.record.backups.clone().unwrap();
+        assert!(dir.join("progress").is_file());
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let before_flag = ctx.save(State::Running, 3);
+        ctx.record.flag_written = true;
+        let after_flag = ctx.save(State::Running, 4);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(before_flag, Err(PROGRESS_UNSAVED.to_string()));
+        assert_eq!(after_flag, Ok(()));
+        // The one written before the folder was closed is still the last.
+        let p: Progress =
+            serde_json::from_str(&fs::read_to_string(dir.join("progress")).unwrap()).unwrap();
+        assert_eq!(p.step, 2);
+    }
 
     #[test]
     fn the_steps_are_numbered_in_order() {
