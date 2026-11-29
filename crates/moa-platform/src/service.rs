@@ -274,12 +274,14 @@ fn install_plan(
 /// What to run when a registration failed, so what was there before runs again: before the
 /// file is put back as it was (or a new one removed), and after. Their failures don't hide
 /// the registration's.
-/// - systemd, a new unit: `disable` takes off the wants link `enable --now` may have left,
-///   then a reload forgets the unit.
+/// - systemd, a new unit: `disable --now` takes off the wants link `enable --now` may have
+///   left and stops a unit it started that is failing (`Restart=on-failure`), then a reload
+///   forgets the unit.
 /// - systemd, a changed unit: a reload reads the old file again, and a restart runs the old
 ///   daemon.
 /// - launchd, a changed job: `bootout` already stopped the old one, so the old file is
-///   bootstrapped again. A new job's failed bootstrap loaded nothing.
+///   bootstrapped again, with the install's retries (the old job may still be going away).
+///   A new job's failed bootstrap loaded nothing.
 fn rollback_steps(
     existed: bool,
     mac: bool,
@@ -293,13 +295,17 @@ fn rollback_steps(
         (true, true) => {
             let domain = format!("gui/{uid}");
             let file = file.to_string_lossy();
-            (
-                vec![],
-                vec![step(&["launchctl", "bootstrap", &domain, &file], true)],
-            )
+            let bootstrap = Step {
+                tries: BOOTSTRAP_TRIES,
+                ..step(&["launchctl", "bootstrap", &domain, &file], true)
+            };
+            (vec![], vec![bootstrap])
         }
         (false, false) => (
-            vec![step(&["systemctl", "--user", "disable", &unit], true)],
+            vec![step(
+                &["systemctl", "--user", "disable", "--now", &unit],
+                true,
+            )],
             vec![step(&["systemctl", "--user", "daemon-reload"], true)],
         ),
         (false, true) => (
@@ -611,18 +617,27 @@ mod tests {
             rollback(true, true),
             (
                 vec![],
-                vec![step(
-                    &["launchctl", "bootstrap", "gui/501", &f.to_string_lossy()],
-                    true
-                )]
+                vec![Step {
+                    tries: BOOTSTRAP_TRIES,
+                    ..step(
+                        &["launchctl", "bootstrap", "gui/501", &f.to_string_lossy()],
+                        true
+                    )
+                }]
             )
         );
-        // A new unit's wants link goes, then systemd forgets the unit.
+        // A new unit's wants link goes and a unit it started stops, then systemd forgets it.
         assert_eq!(
             rollback(false, false),
             (
                 vec![step(
-                    &["systemctl", "--user", "disable", "moa-work.service"],
+                    &[
+                        "systemctl",
+                        "--user",
+                        "disable",
+                        "--now",
+                        "moa-work.service"
+                    ],
                     true
                 )],
                 vec![step(&["systemctl", "--user", "daemon-reload"], true)]
