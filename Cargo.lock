@@ -1312,6 +1312,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "unicode-width",
 ]
