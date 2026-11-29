@@ -3,6 +3,7 @@
 //! (L4), and what would stop it; and the switch itself (L6): the preflight, the moa.toml
 //! confirmed, then the nine steps (`steps`).
 
+pub mod back;
 mod dry;
 mod log;
 mod overrides;
@@ -236,7 +237,7 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
 pub fn switch(args: &SwitchArgs) -> Result<(), String> {
     let paths = Paths::from_env().map_err(|e| e.to_string())?;
     if args.back.is_some() {
-        return Err("moa switch back isn't in this build yet".into());
+        return back::run(args, &paths);
     }
     if args.dry_run {
         return dry::dry_run(args, &paths);

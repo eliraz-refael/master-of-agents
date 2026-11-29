@@ -12,7 +12,7 @@ use moa_core::UtcMs;
 use moa_core::config::BrainName;
 use moa_platform::{Paths, PathsError, canonical, ensure_private_dir, try_hold};
 use moa_store::accounts::AccountMap;
-use moa_store::export::{ExportEnv, ExportError, export_spike};
+use moa_store::export::{ExportEnv, ExportError, ExportReport, export_spike};
 use moa_store::import::{
     IdSource, ImportEnv, ImportError, ImportReport, import_spike, recorded_zone,
 };
@@ -220,7 +220,7 @@ pub fn refuse_running(paths: &Paths, brain: &BrainName) -> Result<(), String> {
 /// Tests only (debug builds, or the `test-pause` feature for the flake's release-profile
 /// tests; never the package): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
 /// once the brain's lock is held, so a test can act while a run is under way.
-fn pause_for_tests() {
+pub(crate) fn pause_for_tests() {
     #[cfg(any(debug_assertions, feature = "test-pause"))]
     if let Some(fifo) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
         let _ = std::fs::read(fifo);
@@ -413,13 +413,51 @@ pub fn export(args: &ExportArgs) -> Result<(), String> {
     refuse_same_file(&args.from, &args.into)?;
     let _lock = hold_brain(&args.from)?;
     pause_for_tests();
+    let skipped = (!args.setup_skipped.is_empty()).then(|| args.setup_skipped.clone());
+    let report =
+        export_locked(&args.from, &args.into, accounts, given, skipped).map_err(|e| match e {
+            ExportFailed::Export(e) => export_err(e),
+            ExportFailed::Other(line) => line,
+        })?;
+    print!("{}", report.render_text());
+    Ok(())
+}
+
+/// Why an export stopped: the export's own error, as `export_spike` says it, or a line.
+#[derive(Debug)]
+pub enum ExportFailed {
+    Export(ExportError),
+    Other(String),
+}
+
+/// [`export`]'s work, for a caller that holds the brain's lock already (`moa switch back`
+/// holds every brain's from its moa's stop to the flag's removal): the v1 brain `from`
+/// written for the spike at `into`, in the zone the import recorded (else `given`, else
+/// this machine's), its accounts named through `accounts`.
+pub fn export_held(
+    from: &Path,
+    into: &Path,
+    accounts: AccountMap,
+    given: Option<(TimeZone, Option<String>)>,
+    _held: &File,
+) -> Result<ExportReport, ExportFailed> {
+    export_locked(from, into, accounts, given, None)
+}
+
+fn export_locked(
+    from: &Path,
+    into: &Path,
+    accounts: AccountMap,
+    given: Option<(TimeZone, Option<String>)>,
+    setup_skipped: Option<Vec<String>>,
+) -> Result<ExportReport, ExportFailed> {
     // An existing target is `export_spike`'s to refuse (`ExportError::Exists`).
-    refuse_sidecar_name(&args.into)?;
-    let store = Store::open_read_only(&args.from).map_err(|e| match e {
-        StoreError::NotABrain => {
-            format!("{} isn't a moa brain", file_name_of(&args.from))
-        }
-        other => store_err(other),
+    refuse_sidecar_name(into).map_err(ExportFailed::Other)?;
+    let store = Store::open_read_only(from).map_err(|e| {
+        ExportFailed::Other(match e {
+            StoreError::NotABrain => format!("{} isn't a moa brain", file_name_of(from)),
+            other => store_err(other),
+        })
     })?;
     // The spike's times are read in the zone the import used; only a missing record falls
     // back to this machine's zone.
@@ -438,17 +476,15 @@ pub fn export(args: &ExportArgs) -> Result<(), String> {
                 eprintln!(
                     "note: the time zone the import used isn't known here; using this machine's"
                 );
-                zone(None)?.0
+                zone(None).map_err(ExportFailed::Other)?.0
             }
-            None => zone(None)?.0,
+            None => zone(None).map_err(ExportFailed::Other)?.0,
         },
     };
     let env = ExportEnv {
         tz,
         accounts,
-        setup_skipped: (!args.setup_skipped.is_empty()).then(|| args.setup_skipped.clone()),
+        setup_skipped,
     };
-    let report = export_spike(&store, &args.into, &env).map_err(export_err)?;
-    print!("{}", report.render_text());
-    Ok(())
+    export_spike(&store, into, &env).map_err(ExportFailed::Export)
 }

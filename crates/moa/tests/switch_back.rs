@@ -1,0 +1,672 @@
+//! `moa switch back` (L7, call 21): from every state a switch can leave, the spike runs as
+//! before, no agent is killed and no record is lost.
+//!
+//! The switched states are made by Task 11's real `moa switch` on its spike-like rig
+//! (`switch_rig`): a TempBrain root, the spike copied into it, sandbox servers by the spike's
+//! own names. The spike's own `layout apply` runs from that copy, its console on a fake ACP
+//! adapter. Nothing runs outside the test's /tmp root.
+
+mod switch_rig;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+use moa_testkit::{ids, wait_for};
+use rusqlite::Connection;
+use serde_json::json;
+use switch_rig::*;
+
+/// A switch run to its end.
+fn switched(r: &Rig) {
+    let o = r.switch(&[]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+}
+
+/// The stamp of the last switch.
+fn stamp(r: &Rig) -> String {
+    r.progress()["stamp"].as_str().unwrap().to_string()
+}
+
+fn stamp_dir(r: &Rig) -> PathBuf {
+    r.tb.paths().data_dir().join("switch").join(stamp(r))
+}
+
+/// `<db>` with `end` after its name.
+fn with_end(db: &Path, end: &str) -> PathBuf {
+    let mut s = db.as_os_str().to_owned();
+    s.push(end);
+    PathBuf::from(s)
+}
+
+/// The agents of brain `b`'s server: untagged panes, and the one in the spot (`agent`).
+fn agents(r: &Rig, b: &str) -> Vec<Pane> {
+    r.panes(b)
+        .into_iter()
+        .filter(|p| p.panel.is_empty() || p.panel == "agent")
+        .collect()
+}
+
+/// Every `@moa_view` on brain `b`'s server, unset ones left out.
+fn views(r: &Rig, b: &str) -> Vec<String> {
+    r.spike_tmux(b, &["list-panes", "-a", "-F", "#{@moa_view}"])
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The service files a sandbox switch wrote (it registers none).
+fn service_files(r: &Rig) -> Vec<PathBuf> {
+    let paths = r.tb.paths();
+    [paths.launch_agents_dir(), paths.systemd_user_dir()]
+        .iter()
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().contains("moa"))
+        .collect()
+}
+
+/// `sqlite3 .dump` of a database and the files beside it, read from a copy so nothing is left
+/// beside the original.
+fn dump(db: &Path) -> String {
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let copy = dir.path().join("copy.db");
+    fs::copy(db, &copy).unwrap();
+    for end in ["-wal", "-shm"] {
+        if with_end(db, end).exists() {
+            fs::copy(with_end(db, end), with_end(&copy, end)).unwrap();
+        }
+    }
+    let o = Command::new("sqlite3")
+        .arg(&copy)
+        .arg(".dump")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    out(&o)
+}
+
+/// A hash and inode of each of the spike's own DB files: what a switch back that never
+/// touches them leaves.
+fn spike_files(r: &Rig) -> BTreeMap<PathBuf, (u64, Vec<u8>)> {
+    let mut out = BTreeMap::new();
+    for db in r.dbs() {
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let p = with_end(&db, end);
+            if let Ok(meta) = fs::metadata(&p) {
+                out.insert(p.clone(), (meta.ino(), fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+/// Files named `<spike db>.frozen-*` beside either spike DB.
+fn frozen_files(r: &Rig) -> Vec<PathBuf> {
+    r.dbs()
+        .iter()
+        .flat_map(|db| {
+            let name = db.file_name().unwrap().to_string_lossy().into_owned();
+            fs::read_dir(db.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(move |p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(&format!("{name}.frozen-"))
+                })
+        })
+        .collect()
+}
+
+/// A switch paused at its first import (the default brain's), with the flag set and the
+/// spike's consoles stopped.
+fn paused_switch(r: &Rig) -> (Child, PathBuf) {
+    let fifo = r.root().join("pause");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = r.command(&[]);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    let mut switch = cmd.spawn().unwrap();
+    let paused = wait_for(LIMIT, || {
+        if r.flag().exists() {
+            Some(true)
+        } else {
+            switch.try_wait().unwrap().map(|_| false)
+        }
+    });
+    assert_eq!(paused, Some(true), "the switch never set the flag");
+    // At step 5, past the consoles' stop: the import waits for the test.
+    let importing = wait_for(LIMIT, || (r.progress()["step"] == 5).then_some(()));
+    assert!(importing.is_some(), "{}", r.progress());
+    (switch, fifo)
+}
+
+/// What a Ctrl-C does to a switch: it ends where it is, and no undo runs.
+fn cut_short(mut switch: Child) {
+    switch.kill().unwrap();
+    switch.wait().unwrap();
+}
+
+/// The closing line of every switch back that went through.
+const BACK: &str = "the spike is back: run moa (and moa <brain>) in a new terminal tab";
+
+/// The full way back, from a switch that went through: the spike's DBs are exports of v1's,
+/// the frozen ones kept beside them and backed up; the flag, the daemons and their services
+/// gone; every agent where it was, the same process; no panel of moa's left; and the spike's
+/// cockpit built again by its own `layout apply`.
+#[test]
+fn switch_back_restores_the_spike_files() {
+    let r = rig();
+    r.spike_servers();
+    let before: BTreeMap<&str, Vec<Pane>> = ["default", "work"].map(|b| (b, agents(&r, b))).into();
+    switched(&r);
+    assert!(
+        !service_files(&r).is_empty(),
+        "the switch wrote no service file"
+    );
+    let stamp = stamp(&r);
+    let dir = stamp_dir(&r);
+    let sessions = |db: &Path| -> i64 {
+        let c =
+            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        c.query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+            .unwrap()
+    };
+    let had: Vec<i64> = r.dbs().iter().map(|db| sessions(db)).collect();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(stdout.contains(BACK), "{stdout}");
+
+    // The spike's files.
+    for ((db, b), n) in r.dbs().iter().zip(["default", "work"]).zip(&had) {
+        let frozen = with_end(db, &format!(".frozen-{stamp}"));
+        assert!(frozen.exists(), "{b}: no {}", frozen.display());
+        assert!(dir.join(format!("{b}.frozen.db")).exists(), "{b}");
+        // An export of v1's brain, in the spike's own format, with every session.
+        assert_eq!(sessions(db), *n, "{b}");
+        assert_ne!(
+            fs::metadata(db).unwrap().ino(),
+            fs::metadata(&frozen).unwrap().ino()
+        );
+    }
+    // The flag, the daemons and their services.
+    assert!(!r.flag().exists());
+    for b in ["default", "work"] {
+        assert!(
+            !r.tb.paths().socket(b).unwrap().exists(),
+            "{b}: moa still runs"
+        );
+    }
+    assert!(service_files(&r).is_empty(), "{:?}", service_files(&r));
+    // The cockpit: every agent kept its pane and its process; no panel of moa's is left.
+    for (b, was) in &before {
+        let now = r.panes(b);
+        for a in was {
+            assert!(
+                now.iter().any(|p| p.id == a.id && p.pid == a.pid),
+                "{b}: {a:?} gone from {now:?}"
+            );
+        }
+        assert!(views(&r, b).is_empty(), "{b}: {:?}", views(&r, b));
+        // No panel of moa's runs anywhere, nor its hidden session's shell.
+        let moa = r.root().join("bin/moa");
+        let panel = format!("{} panel ", moa.display());
+        for p in r.panes(b) {
+            assert!(!p.start.contains(&panel), "{b}: {p:?}");
+            assert_ne!(p.start.trim(), "/bin/sh -s", "{b}: {p:?}");
+        }
+        let sessions = r.spike_tmux(b, &["list-sessions", "-F", "#{session_name}"]);
+        assert!(!sessions.lines().any(|s| s == "_moa"), "{b}: {sessions}");
+        // The spike's own commands built its cockpit again.
+        assert!(
+            r.panes(b).iter().any(|p| p.panel == "console"),
+            "{b}: no console in {:?}",
+            r.panes(b)
+        );
+    }
+    let progress = r.progress();
+    assert_eq!(progress["state"], "undone", "{progress}");
+    // Only names, steps and counts: no record of the spike's.
+    let log = fs::read_to_string(r.tb.paths().log_dir().join("switch.log")).unwrap();
+    assert!(log.contains(BACK), "{log}");
+    for token in moa_testkit::SpikeFixture::brain(moa_testkit::Scenario::Typical).tokens() {
+        assert!(!stdout.contains(&token), "{token:?} in:\n{stdout}");
+    }
+}
+
+/// Review Focus 3: a second switch back says so and changes nothing.
+#[test]
+fn switch_back_twice_is_fine() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    // What moa keeps, leaving out what the spike's own running panels write.
+    let kept = || {
+        r.tree()
+            .into_iter()
+            .filter(|(p, _)| {
+                let s = p.to_string_lossy();
+                !(s.contains("brain.db") && !s.contains("frozen")) && !s.ends_with(".err")
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = kept();
+    let panes: BTreeMap<&str, Vec<Pane>> = ["default", "work"].map(|b| (b, r.panes(b))).into();
+
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains("the spike is already back"), "{}", out(&o));
+    assert!(!out(&o).contains("step "), "{}", out(&o));
+    assert_eq!(kept(), before);
+    for (b, was) in &panes {
+        let now = r.panes(b);
+        for p in was {
+            assert!(
+                now.iter().any(|n| n.id == p.id && n.pid == p.pid),
+                "{b}: {p:?}"
+            );
+        }
+    }
+}
+
+/// A stray `brain.db-shm` at a spike path, there once the frozen DB has moved (a spike program
+/// that still had it open): the export refuses and writes nothing, the flag stays, and a run
+/// after the file is gone completes.
+#[test]
+fn switch_back_stops_on_a_leftover_file() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    let fifo = r.root().join("pause");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = r.back_command();
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
+    let mut back = cmd.spawn().unwrap();
+    // Both spike DBs frozen: the next thing is the default brain's export, which waits.
+    let frozen = wait_for(LIMIT, || {
+        if frozen_files(&r).len() >= 2 {
+            Some(true)
+        } else {
+            back.try_wait().unwrap().map(|_| false)
+        }
+    });
+    assert_eq!(frozen, Some(true), "the spike's DBs were never frozen");
+    let stray = with_end(&r.dbs()[0], "-shm");
+    fs::write(&stray, b"").unwrap();
+    assert!(release(&fifo, &mut back), "the export never paused");
+    let o = ended(back);
+    let stdout = out(&o);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains("brain.db-shm is in the way; nothing was written"),
+        "{stdout}"
+    );
+    assert!(!r.dbs()[0].exists(), "something was written: {stdout}");
+    assert!(r.flag().exists(), "the flag went: {stdout}");
+    assert_eq!(fs::read(&stray).unwrap(), b"");
+
+    fs::remove_file(&stray).unwrap();
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(out(&o).contains(BACK), "{}", out(&o));
+    assert!(r.dbs()[0].exists());
+    assert!(!r.flag().exists());
+}
+
+/// Before a frozen DB moves, its own `VACUUM INTO` copy is made: the same records.
+#[test]
+fn the_frozen_db_is_backed_up_before_it_moves() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let stamp = stamp(&r);
+    for (db, b) in r.dbs().iter().zip(["default", "work"]) {
+        let frozen = with_end(db, &format!(".frozen-{stamp}"));
+        let backup = stamp_dir(&r).join(format!("{b}.frozen.db"));
+        let (a, f) = (dump(&backup), dump(&frozen));
+        assert!(f.contains("CREATE TABLE"), "{b}: {f}");
+        assert_eq!(a, f, "{b}");
+        // A backup alone, with nothing beside it.
+        assert!(!with_end(&backup, "-wal").exists(), "{b}");
+    }
+}
+
+/// A home that was never switched: no flag, and no progress or only one that changed
+/// nothing. Switch back says so and touches nothing; above all it never freezes a spike DB
+/// that has no v1 brain behind it.
+#[test]
+fn a_home_never_switched_is_already_back() {
+    let r = rig_with_asks();
+    r.spike_servers();
+    let check = |r: &Rig| {
+        let before = r.tree();
+        let spike = spike_files(r);
+        let consoles = [r.console("default"), r.console("work")];
+        let o = r.back();
+        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        assert!(out(&o).contains("the spike is already back"), "{}", out(&o));
+        assert_eq!(r.tree(), before);
+        assert_eq!(spike_files(r), spike);
+        assert!(frozen_files(r).is_empty());
+        assert_eq!([r.console("default"), r.console("work")], consoles);
+    };
+    // Never switched at all.
+    check(&r);
+    // A switch refused at step 2 (asks waiting): it changed nothing.
+    let o = r.switch(&[]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
+    check(&r);
+    // A switch cut short in step 2, as its progress says, with no flag.
+    let switch = r.tb.paths().data_dir().join("switch");
+    let dir = switch.join("20261129T000000Z");
+    fs::create_dir_all(&dir).unwrap();
+    let p = json!({
+        "stamp": "20261129T000000Z", "state": "running", "step": 2, "imported": [],
+        "set_aside": [], "toml_bak": null, "scope_bak": null, "consoles": [],
+    });
+    fs::write(dir.join("progress"), p.to_string()).unwrap();
+    fs::write(switch.join("current"), "20261129T000000Z\n").unwrap();
+    check(&r);
+}
+
+/// (a) A switch cut short with the flag up and no brain imported: the consoles run their own
+/// command again, the old moa.toml is back, the flag is gone, no spike DB is touched, and the
+/// hooks that came meanwhile are kept with the backups, never played into the spike.
+#[test]
+fn switch_back_from_the_flag_before_any_import() {
+    let r = rig();
+    r.spike_servers();
+    let consoles = [
+        ("default", r.console("default")),
+        ("work", r.console("work")),
+    ];
+    let old = "# an earlier moa.toml\n";
+    fs::write(r.moa_toml(), old).unwrap();
+    let spike = spike_files(&r);
+    let (switch, _fifo) = paused_switch(&r);
+    forwarded_stop(&r, &r.dbs()[1], ids::S1_WORKING);
+    let spool = r.tb.paths().spool("work");
+    let held = fs::read(&spool).expect("the work brain's spool");
+    cut_short(switch);
+    assert_ne!(
+        r.console("default").start,
+        consoles[0].1.start,
+        "not stopped"
+    );
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(stdout.contains(BACK), "{stdout}");
+    assert!(
+        stdout.contains("the spike's own brains were never changed"),
+        "{stdout}"
+    );
+    for (b, before) in &consoles {
+        let now = r.console(b);
+        assert_eq!(now.id, before.id, "{b}");
+        assert_eq!(now.start, before.start, "{b}");
+        let option = r.spike_tmux(
+            b,
+            &["show-options", "-pqv", "-t", &now.id, "@moa_switch_start"],
+        );
+        assert_eq!(option, "", "{b}");
+    }
+    assert!(!r.flag().exists());
+    assert_eq!(fs::read_to_string(r.moa_toml()).unwrap(), old);
+    let baks: Vec<_> = fs::read_dir(r.tb.paths().config_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".bak-"))
+        .collect();
+    assert!(baks.is_empty(), "{baks:?}");
+    assert_eq!(spike_files(&r), spike);
+    assert!(frozen_files(&r).is_empty());
+    assert!(r.v1_dbs().is_empty(), "{:?}", r.v1_dbs());
+    // The hook is kept, not played into the spike.
+    assert!(!spool.exists());
+    let kept: Vec<Vec<u8>> = fs::read_dir(stamp_dir(&r))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("work.spool"))
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect();
+    assert_eq!(kept, [held]);
+    assert_eq!(r.progress()["state"], "undone");
+    // And the spike is the user's again: a second switch back has nothing to do.
+    let o = r.back();
+    assert!(out(&o).contains("the spike is already back"), "{}", out(&o));
+}
+
+/// (b) A switch cut short in the work brain's import, after the default brain's went in and
+/// an old v1 brain of work's was set aside. No v1 moa ran, so nothing is exported over the
+/// spike: the imported brain and the half-made one go to the switch's folder, the old one
+/// comes back, and the spike's DBs are as they were.
+#[test]
+fn switch_back_from_the_middle_of_the_import() {
+    let r = rig();
+    r.spike_servers();
+    let consoles = [
+        ("default", r.console("default")),
+        ("work", r.console("work")),
+    ];
+    let work_db = r.tb.paths().db("work");
+    fs::write(&work_db, b"an older v1 brain").unwrap();
+    let spike = spike_files(&r);
+    let (mut switch, fifo) = paused_switch(&r);
+    assert!(
+        release(&fifo, &mut switch),
+        "the default import never paused"
+    );
+    // The work brain's old DB is set aside: the switch is at its import.
+    let aside = wait_for(LIMIT, || {
+        let p = r.progress();
+        (p["set_aside"].as_array().is_some_and(|a| !a.is_empty())
+            && p["imported"] == json!(["default"]))
+        .then_some(())
+    });
+    assert!(aside.is_some(), "{}", r.progress());
+    cut_short(switch);
+    // What the import had made of the work brain when it was cut short.
+    fs::write(&work_db, b"half an import").unwrap();
+    let default_db = fs::read(r.tb.paths().db("default")).unwrap();
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(
+        stdout.contains("the spike's own brains were never changed"),
+        "{stdout}"
+    );
+    assert_eq!(spike_files(&r), spike);
+    assert!(frozen_files(&r).is_empty());
+    let dir = stamp_dir(&r);
+    assert_eq!(
+        fs::read(dir.join("default.imported.db")).unwrap(),
+        default_db
+    );
+    assert_eq!(
+        fs::read(dir.join("work.unfinished.db")).unwrap(),
+        b"half an import"
+    );
+    assert!(!r.tb.paths().db("default").exists());
+    assert_eq!(fs::read(&work_db).unwrap(), b"an older v1 brain");
+    for (b, before) in &consoles {
+        let now = r.console(b);
+        assert_eq!(
+            (now.id.as_str(), now.start.as_str()),
+            (before.id.as_str(), before.start.as_str())
+        );
+    }
+    assert!(!r.flag().exists());
+    assert!(!r.moa_toml().exists());
+}
+
+/// A switch stopped at step 6 has had moa's daemons and needs its brains exported, but step
+/// 7 never ended the spike's panels. One of them holding the spike DB open would go on using
+/// the frozen file, and its close would take the new DB's `-wal` with it. Switch back ends
+/// the panels step 1 saw, and waits for them, before it freezes anything.
+#[test]
+fn a_live_spike_panel_is_ended_before_the_freeze() {
+    let r = rig();
+    r.spike_servers();
+    // A spike panel holding the default brain's DB open (WAL), as `picture.py` does; it
+    // closes it cleanly when it's ended.
+    let ready = r.root().join("panel-ready");
+    let script = format!(
+        "import signal, sqlite3, sys, time\n\
+         c = sqlite3.connect({db:?})\n\
+         c.execute('SELECT count(*) FROM sessions').fetchall()\n\
+         def bye(*_):\n    c.close()\n    sys.exit(0)\n\
+         signal.signal(signal.SIGHUP, bye)\n\
+         signal.signal(signal.SIGTERM, bye)\n\
+         open({ready:?}, 'w').close()\n\
+         while True:\n    time.sleep(1)\n",
+        db = r.dbs()[0].display().to_string(),
+        ready = ready.display().to_string(),
+    );
+    let file = r.root().join("panel.py");
+    fs::write(&file, script).unwrap();
+    let panel = r.spike_tmux(
+        "default",
+        &[
+            "split-window",
+            "-d",
+            "-t",
+            "moa:moa.0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            &format!("python3 {}", file.display()),
+        ],
+    );
+    r.spike_tmux(
+        "default",
+        &["set", "-p", "-t", &panel, "@moa_panel", "plan"],
+    );
+    wait_for(LIMIT, || ready.exists().then_some(())).expect("the panel opened the DB");
+    let pid: u32 = r
+        .spike_tmux(
+            "default",
+            &["display-message", "-p", "-t", &panel, "#{pane_pid}"],
+        )
+        .parse()
+        .unwrap();
+    assert!(
+        with_end(&r.dbs()[0], "-wal").exists(),
+        "the panel holds no WAL"
+    );
+    let spot = agents(&r, "default");
+    assert!(spot.iter().any(|a| a.panel == "agent"), "{spot:?}");
+    // Step 6 can't register the services: the switch stops there.
+    let services = if cfg!(target_os = "macos") {
+        r.tb.paths().launch_agents_dir()
+    } else {
+        r.tb.paths().systemd_user_dir()
+    };
+    fs::create_dir_all(&services).unwrap();
+    fs::set_permissions(&services, fs::Permissions::from_mode(0o500)).unwrap();
+    let o = r.switch(&[]);
+    fs::set_permissions(&services, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        out(&o).contains("step 6/9 failed: "),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    assert_eq!(r.progress()["state"], "stopped");
+    let listed = r.progress()["panels"].clone();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pane"] == panel.as_str()),
+        "{listed}"
+    );
+    assert!(
+        moa_platform::pid_alive(pid),
+        "the panel was ended by the switch"
+    );
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(!moa_platform::pid_alive(pid), "the panel still runs");
+    // The agent in the spike's spot (moa never built its own cockpit) is out of it, the
+    // same pane and process.
+    let now = r.panes("default");
+    for a in &spot {
+        assert!(
+            now.iter().any(|p| p.id == a.id && p.pid == a.pid),
+            "{a:?} gone from {now:?}"
+        );
+    }
+    // It closed the DB before it moved: nothing of it beside the frozen file.
+    let frozen = with_end(&r.dbs()[0], &format!(".frozen-{}", stamp(&r)));
+    assert!(frozen.exists());
+    assert!(!with_end(&frozen, "-wal").exists(), "{stdout}");
+    assert!(!with_end(&frozen, "-shm").exists(), "{stdout}");
+
+    // The spike writes its new DB; a program that held the old one can't take its -wal.
+    let c = Connection::open(&r.dbs()[0]).unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute("INSERT INTO events(kind, text) VALUES('ui', 'probe')", [])
+        .unwrap();
+    let seen = || {
+        let o = Command::new("sqlite3")
+            .arg(&r.dbs()[0])
+            .arg("SELECT count(*) FROM events WHERE text = 'probe'")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    assert_eq!(seen(), "1");
+    drop(c);
+    assert_eq!(seen(), "1");
+}
+
+/// The report's sample: a fixture's full switch back, as the user sees it.
+#[test]
+fn the_way_back_is_logged() {
+    let r = rig();
+    r.spike_servers();
+    switched(&r);
+    let o: Output = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    let steps = step_lines(&stdout);
+    assert_eq!(steps.len(), 6, "{stdout}");
+    for (i, line) in steps.iter().enumerate() {
+        assert!(line.starts_with(&format!("step {}/6: ", i + 1)), "{stdout}");
+    }
+    let log = fs::read_to_string(r.tb.paths().log_dir().join("switch.log")).unwrap();
+    for line in &steps {
+        assert!(log.contains(line), "{line:?} not in:\n{log}");
+    }
+    println!("{stdout}");
+}

@@ -32,12 +32,12 @@ use tokio::time::timeout;
 
 use super::Plan;
 use super::log::SwitchLog;
-use super::progress::{self, Console, Moved, Progress, State};
+use super::progress::{self, Console, Moved, Panel, Progress, State};
 use super::spike_tmux::{self, PanesSnapshot, Server, busy_console, cleanup_cmds, spike_panels};
 use crate::adopt;
 
 /// What a stopped console's pane runs until moa's daemon takes it over: nothing.
-const IDLE: &str = "sleep 2147483647";
+pub const IDLE: &str = "sleep 2147483647";
 
 /// The pane option step 4 keeps a stopped spike console's own command in (as tmux prints it,
 /// `#{pane_start_command}`), beside `switch/<stamp>/console-<b>.cmd`: what `moa switch
@@ -147,6 +147,16 @@ impl SwitchCtx {
             toml_bak: r.toml_bak.clone(),
             scope_bak: r.scope_bak.clone(),
             consoles: r.consoles.clone(),
+            panels: self
+                .snapshots
+                .iter()
+                .flat_map(|snap| {
+                    spike_panels(snap).into_iter().map(|pane| Panel {
+                        brain: snap.brain.to_string(),
+                        pane,
+                    })
+                })
+                .collect(),
         };
         match progress::save(dir, &p) {
             Ok(()) => Ok(()),
@@ -389,6 +399,8 @@ fn backups(ctx: &mut SwitchCtx) -> Result<Said, Stop> {
         snapshots.push(spike_tmux::snapshot(&server, &at.name)?);
     }
     ctx.snapshots = snapshots;
+    // The panels seen, for a switch back this run's memory doesn't reach.
+    ctx.save(State::Running, 1)?;
     let running = ctx.snapshots.iter().filter(|s| s.running()).count();
     Ok(Said::new(format!(
         "backed up the spike's brains and settings in {}/",

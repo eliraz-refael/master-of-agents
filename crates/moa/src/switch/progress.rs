@@ -54,6 +54,18 @@ pub struct Progress {
     /// The old `default.md`, moved aside at step 5.
     pub scope_bak: Option<PathBuf>,
     pub consoles: Vec<Console>,
+    /// The spike's panels step 1 saw (every tagged pane but an agent in the cockpit's spot):
+    /// what step 7 ends, and what `moa switch back` ends before it freezes a spike DB they
+    /// may hold open.
+    #[serde(default)]
+    pub panels: Vec<Panel>,
+}
+
+/// A spike panel step 1 saw: its brain and its pane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    pub brain: String,
+    pub pane: String,
 }
 
 /// `switch/`, where every switch's folder is.
@@ -92,12 +104,23 @@ pub fn current(paths: &Paths) -> Result<Option<Progress>, ()> {
     serde_json::from_str(&text).map(Some).map_err(drop)
 }
 
+/// Whether the switch flag is there: `Err` when moa can't look (its folder can't be read),
+/// which is never taken for no flag.
+pub fn flag_state(paths: &Paths) -> Result<bool, ()> {
+    match paths.live_flag().symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+    }
+}
+
 /// Whether `p` stopped before it changed anything but its backups: in step 1 or 2 (a
-/// Ctrl-C, or an `undone` that couldn't be saved), with no flag.
-fn changed_nothing(p: &Progress, paths: &Paths) -> bool {
+/// Ctrl-C, or an `undone` that couldn't be saved), with no flag. A flag moa can't look at
+/// may be there, so it changed something.
+pub fn changed_nothing(p: &Progress, paths: &Paths) -> bool {
     matches!(p.state, State::Running | State::Stopped)
         && p.step <= 2
-        && paths.live_flag().symlink_metadata().is_err()
+        && flag_state(paths) == Ok(false)
 }
 
 /// What the preflight says when the last switch stopped part-way: neither done nor undone,
@@ -161,6 +184,7 @@ mod tests {
             toml_bak: Some(root.path().join(".config/moa/moa.toml.bak-x")),
             scope_bak: None,
             consoles: vec![],
+            panels: vec![],
         };
         save(&dir, &p).unwrap();
         point(&paths, &p.stamp).unwrap();
@@ -198,6 +222,7 @@ mod tests {
             toml_bak: None,
             scope_bak: None,
             consoles: vec![],
+            panels: vec![],
         };
         let dir = switch_dir(paths).join(&p.stamp);
         std::fs::create_dir_all(&dir).unwrap();
@@ -243,5 +268,25 @@ mod tests {
         // The flag up, even an early stop is switch back's.
         running_at(&paths, 2);
         assert!(refusal(&paths).is_some());
+    }
+
+    /// Only a flag that isn't there is no flag: one moa can't look at (its folder unreadable)
+    /// might be there, so an early stop is still sent to switch back.
+    #[test]
+    fn a_flag_that_cant_be_looked_at_isnt_taken_for_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let paths = Paths::with_root(root.path());
+        running_at(&paths, 2);
+        assert_eq!(refusal(&paths), None);
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(paths.state_dir(), locked).unwrap();
+        let refused = refusal(&paths);
+        let noted = note(&paths);
+        let open = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(paths.state_dir(), open).unwrap();
+        assert!(refused.is_some(), "{refused:?}");
+        assert_eq!(noted, None);
     }
 }

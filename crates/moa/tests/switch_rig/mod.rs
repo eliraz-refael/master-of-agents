@@ -1,0 +1,538 @@
+//! The spike-like rig `moa switch` and `moa switch back` are tested on.
+//!
+//! Each test copies the repo's spike into a TempBrain root (`HOME` and `MOA_ROOT`), at
+//! `<root>/private/master-of-agents/spike`, and never runs its code in place. The spike's
+//! brains are Typical fixtures: the default brain in the spike's own folder and `work` under
+//! `~/.local/share/moa`. Their terminal servers are sandbox servers made to look like the
+//! spike's: started by their real names (`-L moa`, `-L moa-work`) in the sandbox's own folder
+//! with the copied spike's `tmux.conf`, their panels tagged `@moa_panel`, and their agents
+//! fake (`sleep`).
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
+
+use moa_testkit::brain::TYPICAL_TZ;
+use moa_testkit::{Scenario, SpikeFixture, TempBrain, wait_for};
+use rusqlite::Connection;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+pub const MOA: &str = env!("CARGO_BIN_EXE_moa");
+pub const LIMIT: Duration = Duration::from_secs(10);
+
+/// The fake spike console: what it shows, then it sits there.
+pub const CONSOLE: &str = "sh -c 'printf \"moa console\\n\"; exec sleep 2147483647'";
+pub const THINKING: &str = "sh -c 'printf \"\\342\\227\\220 moa is thinking\\342\\200\\246 Esc cancels\\n\"; exec sleep 2147483647'";
+/// A spike panel that isn't the console, and a fake agent.
+pub const TREE: &str = "sh -c 'printf \"sessions\\n\"; exec sleep 2147483647'";
+pub const AGENT: &str = "sh -c 'printf \"agent\\n\"; exec sleep 2147483647'";
+
+pub struct Rig {
+    pub tb: TempBrain,
+    pub spike: PathBuf,
+}
+
+impl Drop for Rig {
+    /// No switch reached for the service managers or the real `claude`.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let log = self.escape_log();
+            assert!(
+                !log.exists(),
+                "escaped: {}",
+                fs::read_to_string(&log).unwrap_or_default()
+            );
+        }
+    }
+}
+
+/// The repo's spike, which is only ever read.
+pub fn repo_spike() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spike")
+}
+
+/// Copies the spike to `to`, without a brain DB, error logs or Python caches.
+pub fn copy_spike(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("brain.db") || name.ends_with(".err") || name == "__pycache__" {
+            continue;
+        }
+        let (src, dst) = (entry.path(), to.join(&name));
+        if entry.file_type().unwrap().is_dir() {
+            copy_spike(&src, &dst);
+        } else {
+            fs::copy(&src, &dst).unwrap();
+            let mode = fs::metadata(&src).unwrap().permissions().mode() | 0o600;
+            fs::set_permissions(&dst, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+}
+
+/// The spike's brains and config, no servers yet. Every ask is answered, so step 2 passes.
+pub fn rig() -> Rig {
+    let r = rig_with_asks();
+    for db in r.dbs() {
+        settle_asks(&db);
+    }
+    r
+}
+
+/// [`rig`], with the Typical fixtures' asks as they are: two waiting in each brain.
+pub fn rig_with_asks() -> Rig {
+    let tb = TempBrain::new(None);
+    let root = tb.root().to_path_buf();
+    let spike = root.join("private/master-of-agents/spike");
+    copy_spike(&repo_spike(), &spike);
+    SpikeFixture::write(
+        &spike.join("master-chat/brain.db"),
+        Scenario::Typical,
+        &root,
+    )
+    .unwrap();
+    let work = root.join(".local/share/moa/work/brain.db");
+    fs::create_dir_all(work.parent().unwrap()).unwrap();
+    SpikeFixture::write(&work, Scenario::Typical, &root).unwrap();
+    let rig = Rig { tb, spike };
+    rig.guard();
+    rig.env_file("default", "MOA_ACCOUNT=acct-b\nMOA_OPEN_ACCOUNT=acct-b\n");
+    rig.env_file("work", "MOA_ACCOUNT=acct-a\n");
+    fs::create_dir_all(root.join(".codex")).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink(MOA, bin.join("moa")).unwrap();
+    symlink(MOA, bin.join("moactl")).unwrap();
+    let codex = bin.join("codex");
+    fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    rig
+}
+
+/// Marks every ask in flight in a spike DB answered.
+pub fn settle_asks(db: &Path) {
+    let c = Connection::open(db).unwrap();
+    c.execute(
+        "UPDATE asks SET status = 'answered' WHERE status IN ('pending', 'sent', 'received')",
+        [],
+    )
+    .unwrap();
+}
+
+pub fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+pub fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// One pane of a spike server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pane {
+    pub id: String,
+    pub pid: String,
+    pub panel: String,
+    pub start: String,
+}
+
+impl Rig {
+    pub fn root(&self) -> &Path {
+        self.tb.root()
+    }
+
+    pub fn env_file(&self, b: &str, text: &str) {
+        let p = self.root().join(format!(".config/moa/{b}.env"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    pub fn dbs(&self) -> [PathBuf; 2] {
+        [
+            self.spike.join("master-chat/brain.db"),
+            self.root().join(".local/share/moa/work/brain.db"),
+        ]
+    }
+
+    /// `tmux -L <brain's server name>` in the sandbox's folder, as the spike reaches its own.
+    pub fn spike_tmux(&self, b: &str, args: &[&str]) -> String {
+        self.tb
+            .tmux_by_name(b, args)
+            .unwrap_or_else(|e| panic!("tmux {args:?} on the {b} brain's server: {e}"))
+    }
+
+    /// Starts brain `b`'s spike server: the copied spike's `tmux.conf`, a `moa` session whose
+    /// cockpit holds the console (`console` the command it runs) and a tree panel, and a fake
+    /// agent in a window of its own. The default brain's cockpit also holds an agent in its
+    /// spot, tagged as the spike tags it.
+    pub fn spike_server(&self, b: &str, console: &str) {
+        moa_platform::ensure_private_dir(&self.tb.paths().run_dir()).unwrap();
+        let conf = self.spike.join("moa-proto/tmux.conf");
+        let conf = conf.to_str().unwrap();
+        self.spike_tmux(
+            b,
+            &[
+                "-f",
+                conf,
+                "new-session",
+                "-d",
+                "-s",
+                "moa",
+                "-n",
+                "moa",
+                "-x",
+                "160",
+                "-y",
+                "48",
+                console,
+            ],
+        );
+        let pane = |args: &[&str]| self.spike_tmux(b, args);
+        // What the spike's launcher leaves in its server's environment (`brain.sh`), for the
+        // panels the spike's own `layout apply` starts; and the guarded `PATH` and a fake
+        // ACP adapter, so a spike console never reaches the real one.
+        let (name, tmux, db, scope) = if b == "default" {
+            (
+                String::new(),
+                "moa".to_string(),
+                self.dbs()[0].clone(),
+                self.spike.join("master-chat/private-scope.md"),
+            )
+        } else {
+            (
+                b.to_string(),
+                format!("moa-{b}"),
+                self.root().join(format!(".local/share/moa/{b}/brain.db")),
+                self.root().join(format!(".config/moa/{b}.md")),
+            )
+        };
+        let acp = self.fake_acp();
+        for (k, v) in [
+            ("PATH", self.path_env()),
+            ("MOA_ACP", acp.display().to_string()),
+            ("MOA_BRAIN", name),
+            ("MOA_TMUX", tmux),
+            ("MOA_DB", db.display().to_string()),
+            ("MOA_SCOPE", scope.display().to_string()),
+        ] {
+            pane(&["set-environment", "-g", k, &v]);
+        }
+        pane(&["set", "-p", "-t", "moa:moa.0", "@moa_panel", "console"]);
+        let tree = pane(&[
+            "split-window",
+            "-d",
+            "-h",
+            "-t",
+            "moa:moa.0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            TREE,
+        ]);
+        pane(&["set", "-p", "-t", &tree, "@moa_panel", "tree"]);
+        if b == "default" {
+            let spot = pane(&[
+                "split-window",
+                "-d",
+                "-v",
+                "-t",
+                &tree,
+                "-P",
+                "-F",
+                "#{pane_id}",
+                AGENT,
+            ]);
+            pane(&["set", "-p", "-t", &spot, "@moa_panel", "agent"]);
+        }
+        pane(&["new-window", "-d", "-t", "moa:", "-n", "lamp", AGENT]);
+        // What the spike's panels set as they run (`picture.py`).
+        pane(&["set", "-g", "@moa_status", "1 working"]);
+        pane(&["set", "-g", "@moa_wake", "/tmp/nowhere/wake"]);
+        // A key of an older spike's that v1 has no binding for.
+        pane(&["bind-key", "-T", "moa", "F12", "display-message", "spike"]);
+        // The spike's own hooks and keys are there, from its tmux.conf.
+        assert!(pane(&["show-hooks", "-g"]).contains("@moa_wake"));
+        assert!(pane(&["list-keys"]).contains("moa-proto"));
+    }
+
+    pub fn spike_servers(&self) {
+        self.spike_server("default", CONSOLE);
+        self.spike_server("work", CONSOLE);
+    }
+
+    pub fn panes(&self, b: &str) -> Vec<Pane> {
+        let f = "#{pane_id}\t#{pane_pid}\t#{@moa_panel}\t#{pane_start_command}";
+        self.spike_tmux(b, &["list-panes", "-a", "-F", f])
+            .lines()
+            .map(|l| {
+                let mut it = l.splitn(4, '\t').map(str::to_string);
+                Pane {
+                    id: it.next().unwrap(),
+                    pid: it.next().unwrap(),
+                    panel: it.next().unwrap(),
+                    start: it.next().unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn console(&self, b: &str) -> Pane {
+        self.panes(b)
+            .into_iter()
+            .find(|p| p.panel == "console")
+            .unwrap_or_else(|| panic!("no console on the {b} brain's server"))
+    }
+
+    /// `moa switch --yes` with the spike and the stable `moa` given, and `more`. `PATH` leads
+    /// with the guard folder ([`Rig::guard`]), then the root's `bin`, then the runner's.
+    pub fn command(&self, more: &[&OsStr]) -> Command {
+        let mut cmd = Command::new(MOA);
+        cmd.env_clear()
+            .envs(self.tb.env())
+            .env("PATH", self.path_env())
+            .args(["switch", "--yes", "--tz", TYPICAL_TZ])
+            .arg("--spike")
+            .arg(&self.spike);
+        if !more.contains(&OsStr::new("--exe")) {
+            cmd.arg("--exe").arg(self.root().join("bin/moa"));
+        }
+        cmd.args(more)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    /// The `PATH` every run gets: the guard folder ([`Rig::guard`]), then the root's `bin`,
+    /// then the runner's.
+    pub fn path_env(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.guard().display(),
+            self.root().join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
+    /// `moa switch back`, with the switch's environment.
+    pub fn back_command(&self) -> Command {
+        let mut cmd = Command::new(MOA);
+        cmd.env_clear()
+            .envs(self.tb.env())
+            .env("PATH", self.path_env())
+            .args(["switch", "back"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    pub fn back(&self) -> Output {
+        ended(self.back_command().spawn().unwrap())
+    }
+
+    /// The fake ACP adapter a spike console the spike's own `layout apply` starts runs
+    /// (`MOA_ACP`): it sits there.
+    pub fn fake_acp(&self) -> PathBuf {
+        let acp = self.root().join("fake/acp");
+        if !acp.exists() {
+            fs::create_dir_all(acp.parent().unwrap()).unwrap();
+            fs::write(&acp, "#!/bin/sh\nexec sleep 2147483647\n").unwrap();
+            fs::set_permissions(&acp, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        acp
+    }
+
+    /// The guard folder: `launchctl`, `systemctl` and `claude` stubs that only write their
+    /// call to `<root>/escape.log` and fail, so a switch that reached for one is seen.
+    pub fn guard(&self) -> PathBuf {
+        let guard = self.root().join("guard");
+        if !guard.exists() {
+            fs::create_dir_all(&guard).unwrap();
+            for name in ["launchctl", "systemctl", "claude", "claude-agent-acp"] {
+                let stub = guard.join(name);
+                let log = self.escape_log();
+                fs::write(
+                    &stub,
+                    format!(
+                        "#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit 1\n",
+                        log.display()
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        guard
+    }
+
+    pub fn escape_log(&self) -> PathBuf {
+        self.root().join("escape.log")
+    }
+
+    /// The switch's progress file and the stamp `switch/current` names.
+    pub fn progress(&self) -> serde_json::Value {
+        let switch = self.tb.paths().data_dir().join("switch");
+        let stamp = fs::read_to_string(switch.join("current")).unwrap();
+        let text = fs::read_to_string(switch.join(stamp.trim()).join("progress")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    pub fn switch(&self, more: &[&OsStr]) -> Output {
+        ended(self.command(more).spawn().unwrap())
+    }
+
+    pub fn flag(&self) -> PathBuf {
+        self.tb.paths().live_flag()
+    }
+
+    pub fn moa_toml(&self) -> PathBuf {
+        self.tb.paths().config_file()
+    }
+
+    /// The v1 DBs under the root.
+    pub fn v1_dbs(&self) -> Vec<PathBuf> {
+        let data = self.tb.paths().data_dir();
+        fs::read_dir(&data)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("moa.db"))
+            .filter(|p| p.exists())
+            .collect()
+    }
+
+    /// `moa sql` on brain `b`: the rows after the header.
+    pub fn sql(&self, b: &str, query: &str) -> Vec<String> {
+        let o = Command::new(MOA)
+            .env_clear()
+            .envs(self.tb.env())
+            .args(["sql", "--brain", b, query])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}{}", out(&o), err(&o));
+        out(&o).lines().skip(1).map(str::to_string).collect()
+    }
+
+    /// Every file, folder and link under the root: its kind and, for a file, a hash of its
+    /// bytes and its mode. Sockets are left out.
+    pub fn tree(&self) -> BTreeMap<PathBuf, String> {
+        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, String>) {
+            for e in fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                let p = e.path();
+                let rel = p.strip_prefix(root).unwrap().to_path_buf();
+                let meta = fs::symlink_metadata(&p).unwrap();
+                let what = if meta.file_type().is_socket() {
+                    continue;
+                } else if meta.file_type().is_symlink() {
+                    format!("link {}", fs::read_link(&p).unwrap().display())
+                } else if meta.is_dir() {
+                    walk(&p, root, out);
+                    format!("dir {:o}", meta.permissions().mode())
+                } else {
+                    format!(
+                        "file {:o} {:x}",
+                        meta.permissions().mode(),
+                        Sha256::digest(fs::read(&p).unwrap())
+                    )
+                };
+                out.insert(rel, what);
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(self.root(), self.root(), &mut out);
+        out
+    }
+}
+
+/// `child` run to its end, or killed when it hasn't ended within the limit.
+pub fn ended(mut child: Child) -> Output {
+    let done = wait_for(LIMIT, || child.try_wait().unwrap());
+    if done.is_none() {
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        panic!("still running after {LIMIT:?}: {}{}", out(&o), err(&o));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// How many switches' folders `switch/` holds (beside its `current`).
+pub fn stamp_dirs(switch: &Path) -> usize {
+    fs::read_dir(switch)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count()
+}
+
+/// The `step N/9` lines of a run's output, in order.
+pub fn step_lines(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| l.starts_with("step ")).collect()
+}
+
+/// A Stop hook as the spike's `track.sh` forwards it, for conversation `conv`, whose spike
+/// DB is `db`.
+pub fn forwarded_stop(r: &Rig, db: &Path, conv: &str) {
+    let payload = json!({
+        "hook_event_name": "Stop",
+        "session_id": conv,
+        "cwd": r.root().join("private/lantern"),
+        "transcript_path": r.root().join("nowhere.jsonl"),
+    });
+    let mut child = Command::new(MOA)
+        .env_clear()
+        .envs(r.tb.env())
+        .env("MOA_DB", db)
+        .args(["hook", "claude", "--from-spike"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    assert!(ended(child).status.success());
+}
+
+/// The milliseconds since the epoch, now.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Opens `fifo` to write, once the switch reads it (it pauses in each brain's import, with
+/// the flag set), and closes it: the switch goes on. `false` when the switch ended first.
+pub fn release(fifo: &Path, switch: &mut Child) -> bool {
+    let writer = {
+        let fifo = fifo.to_path_buf();
+        std::thread::spawn(move || OpenOptions::new().write(true).open(fifo).map(drop))
+    };
+    let reading = wait_for(LIMIT, || {
+        if writer.is_finished() {
+            Some(true)
+        } else {
+            switch.try_wait().unwrap().map(|_| false)
+        }
+    });
+    if reading != Some(true) {
+        // Let the writer's open go through, so its thread ends.
+        let _ = File::open(fifo);
+        return false;
+    }
+    writer.join().unwrap().is_ok()
+}
