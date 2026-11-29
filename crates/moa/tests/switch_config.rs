@@ -86,9 +86,11 @@ impl Home {
         self.r(rel).to_str().unwrap().to_string()
     }
 
-    /// A spike brain DB with sessions on `accounts` and, when given, the setup's skipped list.
+    /// A spike brain DB with sessions on `accounts` and, when given, the setup's skipped
+    /// list, in place of any there.
     fn db(&self, db: &Path, accounts: &[&str], skipped: Option<&[&str]>) {
         fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(db);
         let conn = rusqlite::Connection::open(db).unwrap();
         conn.execute_batch(moa_store::spike::SCHEMA_SQL).unwrap();
         for (i, a) in accounts.iter().enumerate() {
@@ -125,12 +127,13 @@ impl Home {
         fs::write(p, text).unwrap();
     }
 
-    /// An account store, with the spike's hook in its settings when `hooked`, and `env`.
-    fn store(&self, name: &str, hooked: bool, env: &[(&str, String)]) {
+    /// An account store, with the spike's hook in its settings when `hooked` (its command
+    /// starting with `prefix`, the limits as the spike's setup writes them there), and `env`.
+    fn store(&self, name: &str, hooked: bool, prefix: &str, env: &[(&str, String)]) {
         let dir = self.r(&format!(".{name}"));
         fs::create_dir_all(&dir).unwrap();
         let command = format!(
-            "bash {}/master-chat/hooks/track.sh # moa-spike",
+            "{prefix}bash '{}/master-chat/hooks/track.sh' # moa-spike",
             self.spike.display()
         );
         let mut s = json!({});
@@ -156,9 +159,11 @@ impl Home {
         let b_path = self.rs(".claude-acct-b");
         self.default_db(&["claude-acct-a", &b_path], Some(&["claude-x"]));
         self.brain_db("work", &["claude-acct-a"], Some(&["claude-y", "claude-x"]));
+        // As the spike's setup writes them: in the hook command and again in `env`.
         self.store(
             "claude-acct-a",
             true,
+            "MOA_EXCEPT_UNDER=\"$HOME/private\" MOA_ACCOUNT_BRAIN=work ",
             &[
                 ("MOA_ACCOUNT_BRAIN", "work".into()),
                 ("MOA_EXCEPT_UNDER", self.rs("private")),
@@ -167,6 +172,7 @@ impl Home {
         self.store(
             "claude-acct-b",
             true,
+            "MOA_ONLY_UNDER=\"$HOME/private\" ",
             &[("MOA_ONLY_UNDER", self.rs("private"))],
         );
         self.env(
@@ -300,6 +306,12 @@ fn the_spike_is_found_from_the_moa_on_path() {
     executable(&h.bin.join("moa"));
     assert!(SpikeHome::find(None, &h.root, Some(&path)).is_err());
     assert!(SpikeHome::find(Some(&h.root), &h.root, None).is_err());
+
+    // A spike with no brain DB at all has nothing to switch.
+    fs::remove_file(h.spike.join("master-chat/brain.db")).unwrap();
+    fs::remove_file(h.r(".local/share/moa/work/brain.db")).unwrap();
+    let all = h.build(&no_overrides(), true).unwrap_err().join("\n");
+    assert!(all.contains("the spike has no brains"), "{all}");
 }
 
 #[test]
@@ -307,8 +319,8 @@ fn accounts_come_from_the_tables_and_the_hooked_stores() {
     let h = Home::new();
     h.typical();
     // A third store with the spike's hook that no table names, and one without the hook.
-    h.store("claude-acct-c", true, &[]);
-    h.store("claude-acct-d", false, &[]);
+    h.store("claude-acct-c", true, "", &[]);
+    h.store("claude-acct-d", false, "", &[]);
     executable(&h.bin.join("claude-acct-a"));
 
     let p = h.build(&no_overrides(), true).unwrap();
@@ -486,4 +498,120 @@ fn a_brain_without_moa_account_is_refused() {
     h.env("work", "MOA_OPEN_ACCOUNT=x\nMOA_ACCOUNT=\"x\n");
     let all = h.build(&no_overrides(), true).unwrap_err().join("\n");
     assert!(all.contains("work.env line 2"), "{all}");
+}
+
+#[test]
+fn the_limits_are_read_where_the_spike_reads_them() {
+    let h = Home::new();
+    h.typical();
+    // Set up before the plugin: the limits only in the hook command, `$HOME` and the
+    // setup's `\$` escape in it.
+    h.store(
+        "claude-acct-a",
+        true,
+        "MOA_EXCEPT_UNDER=\"$HOME/private:${HOME}/we\\$ird\" MOA_ACCOUNT_BRAIN='work' ",
+        &[],
+    );
+    h.store(
+        "claude-acct-b",
+        true,
+        "MOA_ONLY_UNDER=\"$HOME/private\" ",
+        &[],
+    );
+    let p = h.build(&no_overrides(), true).unwrap();
+    let a = &p.accounts[0];
+    assert_eq!(a.brain, Some(brain("work")));
+    assert_eq!(a.except, [h.r("private"), h.r("we$ird")]);
+    assert_eq!(p.accounts[1].only, [h.r("private")]);
+    let config = Config::parse(&p.to_toml(), &h.root).unwrap();
+    assert_eq!(
+        route(&config, Some(&acct("claude-acct-b")), &h.r("work/x"), None),
+        Route::NotAvailable,
+        "the fence holds"
+    );
+
+    // In both places and the same: the typical fixture, as the setup writes it.
+    h.typical();
+    let p = h.build(&no_overrides(), true).unwrap();
+    assert_eq!(p.accounts[0].except, [h.r("private")]);
+    assert_eq!(p.accounts[1].only, [h.r("private")]);
+
+    // Only in `env`: a command with no limits of its own falls back to it.
+    h.store(
+        "claude-acct-b",
+        true,
+        "",
+        &[("MOA_ONLY_UNDER", h.rs("private"))],
+    );
+    let p = h.build(&no_overrides(), true).unwrap();
+    assert_eq!(p.accounts[1].only, [h.r("private")]);
+
+    // In both and different: refused, the store a number unless names are shown.
+    h.store(
+        "claude-acct-b",
+        true,
+        "MOA_ONLY_UNDER=\"$HOME/private\" ",
+        &[("MOA_ONLY_UNDER", h.rs("private/lantern"))],
+    );
+    let all = h.build(&no_overrides(), false).unwrap_err().join("\n");
+    assert!(all.contains("account #2: "), "{all}");
+    assert!(all.contains("different folder limits"), "{all}");
+    assert!(!all.contains("acct-b") && !all.contains(".claude"), "{all}");
+    let named = h.build(&no_overrides(), true).unwrap_err().join("\n");
+    assert!(
+        named.contains(&format!("claude-acct-b ({})", h.rs(".claude-acct-b"))),
+        "{named}"
+    );
+
+    // A command bash would expand some other way can't be read.
+    h.store("claude-acct-b", true, "MOA_ONLY_UNDER=$(pwd) ", &[]);
+    let all = h.build(&no_overrides(), false).unwrap_err().join("\n");
+    assert!(
+        all.contains("account #2: its moa hook command can't be read"),
+        "{all}"
+    );
+}
+
+#[test]
+fn the_default_view_and_refusals_hold_no_path() {
+    let h = Home::new();
+    h.typical();
+    executable(&h.bin.join("claude-acct-a"));
+    // Every part of the root: its folder's name is unique to it.
+    let base = h.root.file_name().unwrap().to_str().unwrap().to_string();
+    let clean = |line: &str| !line.contains(&base) && !line.contains("/tmp");
+
+    let p = h.build(&no_overrides(), true).unwrap();
+    let view = p.render(false);
+    assert!(clean(&view), "{view}");
+    assert!(view.contains("folder #1"), "{view}");
+    assert!(view.contains("(the spike's DB)"), "{view}");
+    // What is written still has every path.
+    assert!(p.to_toml().contains(&h.rs("private")));
+
+    // Refusals of each kind, without names.
+    h.default_db(&["claude-ghost"], None);
+    h.env("work", "MOA_ACCOUNT=\"x\n");
+    h.store(
+        "claude-acct-b",
+        true,
+        "MOA_ONLY_UNDER=\"$HOME/private\" ",
+        &[("MOA_ONLY_UNDER", h.rs("private/lantern"))],
+    );
+    let refusals = h.build(&no_overrides(), false).unwrap_err();
+    assert!(refusals.len() >= 3, "{refusals:?}");
+    for line in &refusals {
+        assert!(clean(line), "{line}");
+    }
+
+    // A moa.toml that doesn't load: one folder for two brains.
+    let h = Home::new();
+    h.typical();
+    let o =
+        Overrides::from_flags(&[], &[format!("work={}", h.rs("private"))], &[], &h.root).unwrap();
+    let refusals = h.build(&o, false).unwrap_err();
+    assert!(refusals[0].contains("folder #1"), "{refusals:?}");
+    for line in &refusals {
+        assert!(clean(line), "{line}");
+    }
 }

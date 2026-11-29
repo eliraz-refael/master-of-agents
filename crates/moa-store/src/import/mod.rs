@@ -153,7 +153,8 @@ impl From<io::Error> for ImportError {
     }
 }
 
-fn open_spike_read_only(path: &Path) -> Result<Connection, ImportError> {
+/// Opens a spike DB read-only, waiting up to 5 s for a writer.
+pub fn open_spike_read_only(path: &Path) -> Result<Connection, ImportError> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

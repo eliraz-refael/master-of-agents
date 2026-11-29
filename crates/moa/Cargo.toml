@@ -25,9 +25,9 @@ moa-tui = { path = "../moa-tui" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+toml.workspace = true
 tracing.workspace = true
 
 [features]

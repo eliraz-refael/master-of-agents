@@ -151,7 +151,8 @@ impl AccountMap {
     }
 }
 
-fn expand_tilde(s: &str, home: &Path) -> PathBuf {
+/// Expands a leading `~` or `~/` against `home`; any other text is a path as it is.
+pub fn expand_tilde(s: &str, home: &Path) -> PathBuf {
     if s == "~" {
         home.to_path_buf()
     } else if let Some(rest) = s.strip_prefix("~/") {

@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::str::Chars;
 
 use moa_core::config::BrainName;
 use moa_store::file_name_of;
-use rusqlite::{Connection, OpenFlags};
+use moa_store::import::open_spike_read_only;
 
 /// Where the spike is, and the home its brains and accounts live in.
 #[derive(Clone, Debug)]
@@ -118,7 +119,10 @@ impl SpikeHome {
             })
             .map(|e| e.path())
             .filter(|p| p.is_dir())
-            .filter(|p| read_settings(p).is_ok_and(|s| s.hooked))
+            .filter(|p| match read_settings(p, &self.home) {
+                Ok(s) => s.hooked,
+                Err(e) => e.hooked(),
+            })
             .collect();
         stores.sort();
         stores
@@ -126,7 +130,7 @@ impl SpikeHome {
 }
 
 /// What a store's `settings.json` says about the spike: whether its hook is installed, and
-/// the folder limits its setup wrote into `env`.
+/// the folder limits its hook runs with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreSettings {
     pub hooked: bool,
@@ -138,41 +142,132 @@ pub struct StoreSettings {
     pub only: Vec<PathBuf>,
 }
 
-/// Reads `<store>/settings.json`. No file is no hook and no limits; one that isn't JSON is
-/// an error.
-pub fn read_settings(store: &Path) -> Result<StoreSettings, String> {
+/// Why a store's `settings.json` can't say what its limits are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsError {
+    Unreadable,
+    NotJson,
+    /// A hook command of the spike's that isn't plain enough to read its limits from.
+    HookUnreadable,
+    /// The hook command and `env` give different limits.
+    Disagree,
+}
+
+impl SettingsError {
+    pub fn says(self) -> &'static str {
+        match self {
+            SettingsError::Unreadable => "its settings.json couldn't be read",
+            SettingsError::NotJson => "its settings.json isn't JSON",
+            SettingsError::HookUnreadable => {
+                "its moa hook command can't be read; set it up again with moactl setup"
+            }
+            SettingsError::Disagree => {
+                "its moa hook command and its settings.json env give different folder limits; \
+                 set it up again with moactl setup"
+            }
+        }
+    }
+
+    /// Whether the store has the spike's hook, though its limits can't be read.
+    pub fn hooked(self) -> bool {
+        matches!(
+            self,
+            SettingsError::HookUnreadable | SettingsError::Disagree
+        )
+    }
+}
+
+/// The limits one place gives: `MOA_ACCOUNT_BRAIN`, `MOA_EXCEPT_UNDER`, `MOA_ONLY_UNDER`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Limits {
+    brain: Option<String>,
+    except: Vec<PathBuf>,
+    only: Vec<PathBuf>,
+}
+
+impl Limits {
+    /// Sets `key` from its value, as `setup_hooks.py`'s `hook_state` reads it. Folders are
+    /// colon-separated; an empty entry matches nothing in the spike (`moa_under`). `false`
+    /// for another key.
+    fn set(&mut self, key: &str, value: &str) -> bool {
+        let folders = || {
+            value
+                .split(':')
+                .filter(|f| !f.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        };
+        match key {
+            "MOA_ACCOUNT_BRAIN" => self.brain = Some(value.to_string()).filter(|b| !b.is_empty()),
+            "MOA_EXCEPT_UNDER" => self.except = folders(),
+            "MOA_ONLY_UNDER" => self.only = folders(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Reads `<store>/settings.json`. No file is no hook and no limits.
+///
+/// The limits are read where the spike's hook gets them: the `VAR=…` words before the
+/// marker in its command, which is what `track.sh` runs with (`$HOME` expanded as bash
+/// does). Only a command with none of them falls back to the copy in `env`, which setups
+/// before the plugin didn't write. When both are there they must agree.
+pub fn read_settings(store: &Path, home: &Path) -> Result<StoreSettings, SettingsError> {
     let file = store.join("settings.json");
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoreSettings::default()),
-        Err(_) => return Err("its settings.json couldn't be read".into()),
+        Err(_) => return Err(SettingsError::Unreadable),
     };
-    let s: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| "its settings.json isn't JSON".to_string())?;
-    let hooked = s["hooks"].as_object().is_some_and(|events| {
-        events
-            .values()
-            .filter_map(|groups| groups.as_array())
-            .flatten()
-            .filter_map(|g| g["hooks"].as_array())
-            .flatten()
-            .filter_map(|h| h["command"].as_str())
-            .any(|c| c.contains(MARK) || c.contains(TRACK))
-    });
-    let env = |k: &str| s["env"][k].as_str().unwrap_or_default().to_string();
-    // Colon-separated; an empty entry matches nothing in the spike (`moa_under`).
-    let folders = |k: &str| {
-        env(k)
-            .split(':')
-            .filter(|f| !f.is_empty())
-            .map(PathBuf::from)
-            .collect()
+    let s: serde_json::Value = serde_json::from_str(&text).map_err(|_| SettingsError::NotJson)?;
+    let commands: Vec<&str> = s["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(|groups| groups.as_array())
+        .flatten()
+        .filter_map(|g| g["hooks"].as_array())
+        .flatten()
+        .filter_map(|h| h["command"].as_str())
+        .filter(|c| c.contains(MARK) || c.contains(TRACK))
+        .collect();
+    let mut from_command: Option<Limits> = None;
+    for c in &commands {
+        let prefix = c.split(MARK).next().unwrap_or_default();
+        let words = shell_words(prefix, Some(home), false).ok_or(SettingsError::HookUnreadable)?;
+        let mut limits = Limits::default();
+        let mut any = false;
+        for w in &words {
+            if let Some((k, v)) = w.split_once('=') {
+                any |= limits.set(k, v);
+            }
+        }
+        if !any {
+            continue;
+        }
+        match &from_command {
+            Some(earlier) if *earlier != limits => return Err(SettingsError::Disagree),
+            _ => from_command = Some(limits),
+        }
+    }
+    let mut from_env = Limits::default();
+    let mut env_any = false;
+    for (k, v) in s["env"].as_object().into_iter().flatten() {
+        if let Some(v) = v.as_str() {
+            env_any |= from_env.set(k, v);
+        }
+    }
+    let limits = match from_command {
+        Some(c) if env_any && c != from_env => return Err(SettingsError::Disagree),
+        Some(c) => c,
+        None => from_env,
     };
     Ok(StoreSettings {
-        hooked,
-        brain: Some(env("MOA_ACCOUNT_BRAIN")).filter(|b| !b.is_empty()),
-        except: folders("MOA_EXCEPT_UNDER"),
-        only: folders("MOA_ONLY_UNDER"),
+        hooked: !commands.is_empty(),
+        brain: limits.brain,
+        except: limits.except,
+        only: limits.only,
     })
 }
 
@@ -186,24 +281,18 @@ pub struct DbAccounts {
 
 /// Reads [`DbAccounts`] from a spike DB, opened read-only.
 pub fn read_db_accounts(db: &Path) -> Result<DbAccounts, String> {
-    let unreadable = |_| format!("{} couldn't be read", file_name_of(db));
-    let conn = Connection::open_with_flags(
-        db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(unreadable)?;
-    conn.busy_timeout(Duration::from_millis(5000))
-        .map_err(unreadable)?;
+    let unreadable = || format!("{} couldn't be read", file_name_of(db));
+    let conn = open_spike_read_only(db).map_err(|_| unreadable())?;
     let mut stmt = conn
         .prepare(
             "SELECT account FROM sessions WHERE trim(coalesce(account, '')) <> '' \
              GROUP BY account ORDER BY min(rowid)",
         )
-        .map_err(unreadable)?;
+        .map_err(|_| unreadable())?;
     let sessions = stmt
         .query_map([], |r| r.get::<_, String>(0))
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        .map_err(unreadable)?;
+        .map_err(|_| unreadable())?;
     // A brain from before the meta table, or with no setup yet, skipped nobody.
     let skipped = conn
         .query_row(
@@ -234,7 +323,11 @@ pub fn read_env_file(text: &str) -> Result<BTreeMap<String, String>, usize> {
         if !is_name(key) {
             return Err(n);
         }
-        out.insert(key.to_string(), shell_word(value).ok_or(n)?);
+        let mut words = shell_words(value, None, true).ok_or(n)?;
+        if words.len() != 1 {
+            return Err(n);
+        }
+        out.insert(key.to_string(), words.remove(0));
     }
     Ok(out)
 }
@@ -247,52 +340,103 @@ fn is_name(s: &str) -> bool {
         && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// One shell word, the value of an assignment, then nothing but blanks or a comment.
-/// `None` for anything else.
-fn shell_word(s: &str) -> Option<String> {
-    let mut out: Vec<u8> = Vec::new();
+/// Splits `s` into shell words as bash would: blanks between words, `\\` escapes, `'…'`,
+/// `$'…'` and, from `#` at a word's start, a comment. `in_word` starts inside a word, as an
+/// assignment's value does (`A=` is one empty word, `A=#x` is `#x`).
+///
+/// With `home`, `"…"` and `$HOME` (or `${HOME}`) are read too, as in a hook command; without
+/// it, as in an `.env` file, they are refused. Anything else bash would run or expand is
+/// refused: `None`.
+fn shell_words(s: &str, home: Option<&Path>, in_word: bool) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut cur: Option<Vec<u8>> = in_word.then(Vec::new);
     let mut it = s.chars().peekable();
-    let push = |out: &mut Vec<u8>, c: char| {
-        let mut buf = [0; 4];
-        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-    };
     while let Some(c) = it.next() {
         match c {
             ' ' | '\t' => {
-                let rest: String = it.collect();
-                let rest = rest.trim_start_matches([' ', '\t']);
-                if rest.is_empty() || rest.starts_with('#') {
-                    break;
+                if let Some(w) = cur.take() {
+                    words.push(String::from_utf8(w).ok()?);
                 }
-                return None;
             }
-            '\\' => push(&mut out, it.next()?),
-            '\'' => loop {
-                match it.next()? {
-                    '\'' => break,
-                    c => push(&mut out, c),
+            '#' if cur.is_none() => break,
+            c => {
+                let w = cur.get_or_insert_with(Vec::new);
+                match c {
+                    '\\' => push(w, it.next()?),
+                    '\'' => loop {
+                        match it.next()? {
+                            '\'' => break,
+                            c => push(w, c),
+                        }
+                    },
+                    '$' if it.peek() == Some(&'\'') => {
+                        it.next();
+                        ansi_c(&mut it, w)?;
+                    }
+                    '$' => w.extend_from_slice(dollar_home(&mut it, home?)?.as_bytes()),
+                    '"' => double_quoted(&mut it, w, home?)?,
+                    '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => return None,
+                    c => push(w, c),
                 }
-            },
-            '$' if it.peek() == Some(&'\'') => {
-                it.next();
-                ansi_c(&mut it, &mut out)?;
             }
-            '"' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' => return None,
-            c => push(&mut out, c),
         }
     }
-    String::from_utf8(out).ok()
+    if let Some(w) = cur {
+        words.push(String::from_utf8(w).ok()?);
+    }
+    Some(words)
+}
+
+fn push(out: &mut Vec<u8>, c: char) {
+    let mut buf = [0; 4];
+    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+}
+
+/// After a `$`: `HOME` or `{HOME}`, as `home`. Any other expansion is `None`.
+fn dollar_home<'h>(it: &mut Peekable<Chars<'_>>, home: &'h Path) -> Option<&'h str> {
+    let braced = it.peek() == Some(&'{');
+    if braced {
+        it.next();
+    }
+    let mut name = String::new();
+    while let Some(&c) = it
+        .peek()
+        .filter(|c| c.is_ascii_alphanumeric() || **c == '_')
+    {
+        name.push(c);
+        it.next();
+    }
+    if braced && it.next() != Some('}') {
+        return None;
+    }
+    (name == "HOME").then(|| home.to_str()).flatten()
+}
+
+/// The rest of a `"…"` word, up to its closing quote: `\\` escapes only `$`, `` ` ``, `"`
+/// and itself, and `$HOME` expands.
+fn double_quoted(it: &mut Peekable<Chars<'_>>, w: &mut Vec<u8>, home: &Path) -> Option<()> {
+    loop {
+        match it.next()? {
+            '"' => return Some(()),
+            '\\' => match it.next()? {
+                c @ ('$' | '`' | '"' | '\\') => push(w, c),
+                c => {
+                    push(w, '\\');
+                    push(w, c);
+                }
+            },
+            '$' => w.extend_from_slice(dollar_home(it, home)?.as_bytes()),
+            '`' => return None,
+            c => push(w, c),
+        }
+    }
 }
 
 /// The rest of a `$'…'` word, up to its closing quote, with bash's escapes.
-fn ansi_c(it: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut Vec<u8>) -> Option<()> {
-    let push = |out: &mut Vec<u8>, c: char| {
-        let mut buf = [0; 4];
-        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-    };
+fn ansi_c(it: &mut Peekable<Chars<'_>>, out: &mut Vec<u8>) -> Option<()> {
     // Up to `max` digits of `radix` that follow.
     fn digits(
-        it: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        it: &mut Peekable<Chars<'_>>,
         radix: u32,
         max: usize,
         first: Option<u32>,

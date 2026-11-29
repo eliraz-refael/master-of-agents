@@ -156,6 +156,12 @@ impl Proposal {
         path_env: Option<&OsStr>,
         names: bool,
     ) -> Result<Proposal, Vec<String>> {
+        if brains.is_empty() {
+            return Err(vec![
+                "the spike has no brains: no brain.db in its master-chat folder or in ~/.local/share/moa"
+                    .into(),
+            ]);
+        }
         let mut refusals = Vec::new();
         let known: BTreeSet<&BrainName> = brains.iter().map(|b| &b.name).collect();
         for (flag, b) in overrides
@@ -246,10 +252,16 @@ impl Proposal {
                 ));
                 continue;
             };
-            let settings = match read_settings(store) {
+            let settings = match read_settings(store, &home.home) {
                 Ok(s) => s,
                 Err(e) => {
-                    refusals.push(format!("{who}: {e}"));
+                    // The store's path only with names: it carries the login name.
+                    let whose = if names {
+                        format!("{who} ({})", store.display())
+                    } else {
+                        who
+                    };
+                    refusals.push(format!("{whose}: {}", e.says()));
                     continue;
                 }
             };
@@ -369,19 +381,59 @@ impl Proposal {
         label(false, i, name)
     }
 
-    /// `text` with every account name and store in it replaced by its label, longest first.
+    /// The folders the proposal names (brains' `folders`, then accounts' `except` and
+    /// `only`), each once: `folder #n` is the n-th.
+    fn folders(&self) -> Vec<&PathBuf> {
+        let mut out: Vec<&PathBuf> = Vec::new();
+        let all = self.brains.iter().flat_map(|b| &b.folders).chain(
+            self.accounts
+                .iter()
+                .flat_map(|a| a.except.iter().chain(&a.only)),
+        );
+        for f in all {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    /// `folder #n` for a folder of the proposal's.
+    fn folder_label(&self, f: &Path) -> String {
+        let n = self.folders().iter().position(|x| x.as_path() == f);
+        format!("folder #{}", n.map_or(0, |n| n + 1))
+    }
+
+    /// `text` with every account name, store, launcher, folder and spike DB in it replaced
+    /// by its label, longest first.
     fn hide_names(&self, text: &str) -> String {
+        let shown = |p: &Path| p.display().to_string();
         let mut words: Vec<(String, String)> = self
             .accounts
             .iter()
             .flat_map(|a| {
                 let l = self.label_of(a.name.as_str());
                 [
-                    (a.store.display().to_string(), format!("{l}'s folder")),
-                    (a.name.as_str().to_string(), l),
+                    Some((shown(&a.store), format!("{l}'s store"))),
+                    a.launcher
+                        .as_deref()
+                        .map(|p| (shown(p), format!("{l}'s launcher"))),
+                    Some((a.name.as_str().to_string(), l)),
                 ]
+                .into_iter()
+                .flatten()
             })
             .chain(self.skipped.iter().map(|n| (n.clone(), self.label_of(n))))
+            .chain(
+                self.folders()
+                    .into_iter()
+                    .map(|f| (shown(f), self.folder_label(f))),
+            )
+            .chain(
+                self.brains
+                    .iter()
+                    .map(|b| (shown(&b.spike_db), "(the spike's DB)".to_string())),
+            )
             .collect();
         words.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
         words
@@ -394,8 +446,9 @@ impl Proposal {
         self.file(&|n| n.to_string(), true).to_toml()
     }
 
-    /// The moa.toml for the user to read. Without `names`, accounts are `account #n` and
-    /// their stores and launchers are hidden.
+    /// The moa.toml for the user to read. Without `names`, accounts are `account #n`,
+    /// folders `folder #n`, and stores, launchers and spike DBs are hidden: that view can be
+    /// shared, and a path carries the login name.
     pub fn render(&self, names: bool) -> String {
         if names {
             return format!("# moa.toml, from the spike's config\n{}", self.to_toml());
@@ -403,13 +456,16 @@ impl Proposal {
         let text = self.file(&|n| self.label_of(n), false).to_toml();
         format!(
             "# moa.toml, from the spike's config\n\
-             # accounts are numbered and their folders hidden; --names shows them\n{text}"
+             # accounts and folders are numbered and paths hidden; --names shows them\n{text}"
         )
     }
 
     fn file(&self, name: &dyn Fn(&str) -> String, shown: bool) -> FileOut {
         let path = |p: &Path| p.to_string_lossy().into_owned();
-        let paths = |v: &[PathBuf]| v.iter().map(|p| path(p)).collect();
+        let folder = |p: &Path| {
+            if shown { path(p) } else { self.folder_label(p) }
+        };
+        let paths = |v: &[PathBuf]| v.iter().map(|p| folder(p)).collect();
         FileOut {
             brains: Ordered(
                 self.brains
@@ -419,7 +475,11 @@ impl Proposal {
                             folders: paths(&b.folders),
                             moa_account: name(b.moa_account.as_str()),
                             open_account: b.open_account.as_ref().map(|a| name(a.as_str())),
-                            spike_db: path(&b.spike_db),
+                            spike_db: if shown {
+                                path(&b.spike_db)
+                            } else {
+                                "(the spike's DB)".into()
+                            },
                         };
                         (b.name.to_string(), out)
                     })
@@ -468,8 +528,7 @@ struct FileOut {
 
 impl FileOut {
     fn to_toml(&self) -> String {
-        // Only strings, arrays of strings and tables: nothing TOML can't hold.
-        ::toml::to_string(self).unwrap_or_default()
+        ::toml::to_string(self).expect("moa.toml holds only strings, arrays and tables")
     }
 }
 

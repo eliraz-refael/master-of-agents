@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use moa_core::config::BrainName;
-use moa_store::accounts::AccountMap;
+use moa_store::accounts::{AccountMap, expand_tilde};
 
 /// What the switch's flags change in the moa.toml it proposes.
 #[derive(Clone, Debug, Default)]
@@ -62,12 +62,4 @@ fn brain_flag<'a>(flag: &'a str, what: &str, form: &str) -> Result<(BrainName, &
         .ok_or_else(|| format!("{what} is written {form}"))?;
     let b = BrainName::parse(b).map_err(|_| format!("{what}: that isn't a brain's name"))?;
     Ok((b, rest))
-}
-
-fn expand_tilde(s: &str, home: &Path) -> PathBuf {
-    match s.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        None if s == "~" => home.to_path_buf(),
-        None => PathBuf::from(s),
-    }
 }
