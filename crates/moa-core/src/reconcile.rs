@@ -611,12 +611,15 @@ fn spike_candidate(state: &State, pane: PaneId, socket: &str) -> Option<SessionI
 /// How a spike pane's recorded server is told to be the daemon's own.
 #[derive(Clone, Copy, Debug)]
 pub enum ServerRule {
-    /// The last parts of the two socket paths are the same (the spike's `on_this_server`):
-    /// a real home, whose servers are `moa` and `moa-<b>` in tmux's own folder.
+    /// The last parts of the two socket paths are the same, and a pane that names no server
+    /// is on the default one, this (the spike's `on_this_server`): a real home, whose
+    /// servers are `moa` and `moa-<b>` in tmux's own folder.
     LastPart,
     /// The two socket paths are the same, both made canonical by the function given (the
-    /// shell's, [`crate::state::Deps::canonical`]): a sandbox, whose servers have the real
-    /// names in its own folder (L9), so a real server's socket ends the same way.
+    /// shell's, [`crate::state::Deps::canonical`]), and a pane that names no server isn't
+    /// on it: a sandbox, whose servers have the real names in its own folder (L9), so a
+    /// real server's socket ends the same way. A sandbox claims only the panes it can prove
+    /// are its own.
     Path(fn(&Path) -> PathBuf),
 }
 
@@ -632,26 +635,27 @@ impl ServerRule {
     }
 }
 
-/// Whether a spike pane whose `tmux` column is `spike_tmux` is on the server at `socket`:
-/// it names no server, or its socket is the server's by `rule`.
+/// Whether a spike pane whose `tmux` column is `spike_tmux` is on the server at `socket`, by
+/// `rule`.
 // Public only for an e2e test (`a_named_server_in_the_sandbox_folder_is_the_sandboxes`).
 #[doc(hidden)]
 pub fn on_this_server(spike_tmux: Option<&str>, socket: &str, rule: ServerRule) -> bool {
-    match spike_tmux.filter(|t| !t.is_empty()) {
-        None => true,
-        Some(t) => match rule {
-            ServerRule::LastPart => last_part(t) == last_part(socket),
-            ServerRule::Path(canonical) => canonical(Path::new(t)) == canonical(Path::new(socket)),
-        },
+    match (spike_tmux.filter(|t| !t.is_empty()), rule) {
+        (None, ServerRule::LastPart) => true,
+        (None, ServerRule::Path(_)) => false,
+        (Some(t), ServerRule::LastPart) => last_part(t) == last_part(socket),
+        (Some(t), ServerRule::Path(canonical)) => {
+            canonical(Path::new(t)) == canonical(Path::new(socket))
+        }
     }
 }
 
 /// [`on_this_server`], when the server's socket may be unknown (the link never connected):
-/// then only a spike pane that names no server is on it.
+/// then only a spike pane that names no server is on it, and only in a real home.
 fn on_server(spike_tmux: Option<&str>, socket: Option<&str>, rule: ServerRule) -> bool {
     match socket {
         Some(socket) => on_this_server(spike_tmux, socket, rule),
-        None => spike_tmux.is_none_or(str::is_empty),
+        None => matches!(rule, ServerRule::LastPart) && spike_tmux.is_none_or(str::is_empty),
     }
 }
 
@@ -793,7 +797,8 @@ mod tests {
     }
 
     /// L9: a sandbox's server is `moa` too, in its own folder, so a pane on the real `moa`
-    /// isn't on it by the last part alone; one on its own socket is, in either spelling.
+    /// isn't on it by the last part alone; one on its own socket is, in either spelling. One
+    /// naming no server isn't: a sandbox claims only the panes it can prove are its own.
     #[test]
     fn a_sandboxes_spike_pane_is_on_its_server_by_the_whole_path() {
         let ours = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
@@ -807,8 +812,10 @@ mod tests {
         assert!(on(Some(
             "/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"
         )));
-        assert!(on(None));
-        assert!(on(Some("")));
+        // A pane that names no server can't be proven to be on the sandbox's.
+        assert!(!on(None));
+        assert!(!on(Some("")));
+        assert!(!on_server(None, None, ServerRule::Path(private_tmp)));
     }
 
     #[test]

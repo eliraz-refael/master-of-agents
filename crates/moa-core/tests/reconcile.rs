@@ -978,20 +978,21 @@ fn private_tmp(p: &Path) -> PathBuf {
     }
 }
 
-/// E's and F's spike panes each run an agent naming no conversation.
+/// E's, F's and G's spike panes each run an agent naming no conversation.
 fn spike_agents_naming_none(pid: i64, _: &[String]) -> Inspected {
-    Inspected::from(matches!(pid, 404 | 505).then(|| claude(None, None)))
+    Inspected::from(matches!(pid, 404 | 505 | 606).then(|| claude(None, None)))
 }
 
 /// L9: a sandbox's server is named `moa` too, in the sandbox's own folder. A copy of a real
 /// brain records E's spike pane on the real `moa`: the sandbox doesn't take that pane id on
 /// its own server for E's, nor clear it. F's, recorded on the sandbox's own socket (as
-/// tmux spells it, canonical), is its own.
+/// tmux spells it, canonical), is its own. G's names no server: a real home's default, which
+/// the sandbox can't prove is its own, so it leaves it as E's.
 #[test]
 fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
     const OURS: &str = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
     let mut w = World::new();
-    for n in [E, F] {
+    for n in [E, F, G] {
         w.add(n);
     }
     w.snap.spike_panes = vec![
@@ -1001,6 +1002,7 @@ fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
             5,
             Some("/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"),
         ),
+        spike(G, 6, None),
     ];
     let mut r = w.load_with(Deps {
         inspect: spike_agents_naming_none,
@@ -1012,20 +1014,29 @@ fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
     r.connect_at(1, G1, OURS);
     let b = &r.b;
     let mut lines = abc(b);
-    lines.extend([pane(4, "", &cwd(b, E)), pane(5, "", &cwd(b, F))]);
+    lines.extend([
+        pane(4, "", &cwd(b, E)),
+        pane(5, "", &cwd(b, F)),
+        pane(6, "", &cwd(b, G)),
+    ]);
     r.listed(&lines, &[]);
 
-    assert!(r.bound_to(E).is_none(), "{:?}", r.bound_to(E));
-    assert!(r.is_live(E));
+    for n in [E, G] {
+        assert!(r.bound_to(n).is_none(), "{n}: {:?}", r.bound_to(n));
+        assert!(r.is_live(n), "{n}");
+    }
     let f = r.bound_to(F).unwrap();
     assert_eq!((f.pane_id.as_str(), f.tracked), ("%5", true));
     let left: Vec<SessionId> = r.st.spike_panes().map(|p| p.session_id).collect();
-    assert_eq!(left, [id(E)]);
+    assert_eq!(left, [id(E), id(G)]);
 
-    // Its server gone, the sandbox doesn't put E to sleep: E's agent may run on the other.
+    // Its server gone, the sandbox doesn't put E or G to sleep: their agents may run on
+    // another server.
     r.input(Input::Tmux(TmuxIn::Down(Down::NoServer)));
-    assert!(r.is_live(E));
-    assert_eq!(r.st.spike_panes().count(), 1);
+    for n in [E, G] {
+        assert!(r.is_live(n), "{n}");
+    }
+    assert_eq!(r.st.spike_panes().count(), 2);
 }
 
 #[test]

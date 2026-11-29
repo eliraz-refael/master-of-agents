@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::paths::{Paths, PathsError, ensure_private_dir};
+use crate::paths::{Paths, PathsError, ensure_private_dir, which};
 use crate::spawn::Spawner;
 use crate::sys;
 
@@ -350,6 +350,11 @@ fn manager(mac: bool) -> &'static str {
     if mac { "launchd" } else { "systemd" }
 }
 
+/// The command that talks to [`manager`].
+fn manager_program(mac: bool) -> &'static str {
+    if mac { "launchctl" } else { "systemctl" }
+}
+
 /// Writes the brain's service file and registers it (only for the real home), with the
 /// installer's `PATH` in it (L10).
 pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome, ServiceError> {
@@ -425,31 +430,49 @@ pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceEr
             message: "not installed".into(),
         });
     }
-    let real = !paths.is_sandboxed();
-    let (before, after) = if real {
-        uninstall_steps(mac, sys::current_uid(), brain)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    run_steps(&before)?;
-    fs::remove_file(&file)?;
-    // The unit is already disabled and its file gone: a failed reload only leaves systemd
-    // remembering it until its next one, so it doesn't fail the uninstall (which, run
-    // again, would find nothing to remove).
-    let reload = run_steps(&after).err();
-    let message = if real {
-        let note = reload.map_or_else(String::new, |e| format!(" ({e})"));
-        format!(
-            "removed {}; unregistered from {}{note}",
-            file.display(),
-            manager(mac)
-        )
-    } else {
-        format!(
+    if paths.is_sandboxed() {
+        fs::remove_file(&file)?;
+        let message = format!(
             "sandbox: removed {}; nothing to unregister from {}",
             file.display(),
             manager(mac)
-        )
+        );
+        return Ok(ServiceOutcome {
+            file,
+            registered: false,
+            message,
+        });
+    }
+    let (before, after) = uninstall_steps(mac, sys::current_uid(), brain);
+    // A manager that can't be reached, or won't let go of the unit, doesn't keep its file:
+    // the file goes, as asked, and the line says the manager wasn't told. (launchd's
+    // `bootout` fails when nothing is loaded, so only its absence is heard of.)
+    let program = manager_program(mac);
+    let unregistered = if which(program, std::env::var_os("PATH").as_deref()).is_some() {
+        run_steps(&before).map_err(|e| e.to_string())
+    } else {
+        Err(format!("{program} wasn't found"))
+    };
+    fs::remove_file(&file)?;
+    let message = match unregistered {
+        Ok(()) => {
+            // The unit is already disabled and its file gone: a failed reload only leaves
+            // systemd remembering it until its next one, so it doesn't fail the uninstall
+            // (which, run again, would find nothing to remove).
+            let note = run_steps(&after)
+                .err()
+                .map_or_else(String::new, |e| format!(" ({e})"));
+            format!(
+                "removed {}; unregistered from {}{note}",
+                file.display(),
+                manager(mac)
+            )
+        }
+        Err(why) => format!(
+            "removed {}; not unregistered from {}: {why}",
+            file.display(),
+            manager(mac)
+        ),
     };
     Ok(ServiceOutcome {
         file,
@@ -561,6 +584,10 @@ mod tests {
                 all.extend(install_plan(same, existed, mac, 501, "work", f));
             }
             let (before, after) = uninstall_steps(mac, 501, "work");
+            // Uninstall looks for the manager's program before it runs these.
+            for s in before.iter().chain(&after) {
+                assert_eq!(s.args[0], manager_program(mac), "{:?}", s.args);
+            }
             all.extend(before);
             all.extend(after);
             all.extend(rollback_steps(mac));
