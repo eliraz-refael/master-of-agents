@@ -281,7 +281,8 @@ fn attach_lines(text: &str) -> Vec<&str> {
 
 /// The `-f` file: the user's own config first, then moa's. `-f` replaces tmux's own search,
 /// so this loads what tmux would, in its order and each file quietly: `/etc/tmux.conf`,
-/// `brew` (Homebrew's tmux reads its `<prefix>/etc/tmux.conf`, [`homebrew_conf`]),
+/// `brew` (Homebrew's tmux looks for its system file in `<prefix>/etc/tmux.conf`,
+/// [`homebrew_conf`]; `/etc/tmux.conf` is still sourced first, quietly, when it exists),
 /// `~/.tmux.conf`, `$XDG_CONFIG_HOME/tmux/tmux.conf` and `~/.config/tmux/tmux.conf`. tmux
 /// loads all that exist, and a file twice named (`$XDG_CONFIG_HOME` is `~/.config`) once, so
 /// the XDG line is skipped when the variable is empty or is `~/.config`.

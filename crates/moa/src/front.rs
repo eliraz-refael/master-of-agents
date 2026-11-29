@@ -244,13 +244,23 @@ fn make_moa_session(
     Err(failed(stderr.lines().next().unwrap_or("").trim()))
 }
 
+/// `s` as one shell word to paste: bare when it's only `[A-Za-z0-9/._-]`, else in single
+/// quotes, with `'` written `'\''`.
+fn shell_word(s: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    if !s.is_empty() && s.chars().all(bare) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 /// The line for a `moa` run inside another terminal server: the command that opens this
 /// brain from a terminal of its own, with `--sandbox` or `MOA_ROOT` as the paths were chosen.
 fn elsewhere(brain: &BrainName, how: &How) -> String {
     let mut open_it = match how {
         How::Real => String::from("moa"),
         How::Flag => String::from("moa --sandbox"),
-        How::Root(root) => format!("MOA_ROOT={} moa", root.display()),
+        How::Root(root) => format!("MOA_ROOT={} moa", shell_word(&root.to_string_lossy())),
     };
     if *brain != BrainName::default_brain() {
         open_it.push(' ');
@@ -332,6 +342,9 @@ fn unused(list_clients_out: &str) -> bool {
 /// Stops the server this `moa` just created, unless a user's terminal is attached to it: a
 /// second `moa` may have joined meanwhile (roadmap slice 8 item 10). Best effort: the error
 /// being reported matters more, and a server whose clients can't be listed is left.
+///
+/// A window remains between the check and the kill: a terminal that attaches in those few
+/// milliseconds is still lost. tmux offers nothing atomic for it.
 fn kill_server_if_unused(paths: &Paths, tmux: &Path, socket: &TmuxSocket) {
     let mut list = Command::new(tmux);
     list.args(socket.args())
@@ -656,6 +669,12 @@ mod tests {
         assert_eq!(elsewhere(&work, &How::Flag), said("moa --sandbox work"));
         assert_eq!(elsewhere(&default, &root), said("MOA_ROOT=/tmp/r moa"));
         assert_eq!(elsewhere(&work, &root), said("MOA_ROOT=/tmp/r moa work"));
+        // A root that isn't one plain word is quoted, to paste as it is.
+        let odd = How::Root("/tmp/my root/it's".into());
+        assert_eq!(
+            elsewhere(&work, &odd),
+            said(r"MOA_ROOT='/tmp/my root/it'\''s' moa work")
+        );
     }
 
     #[test]

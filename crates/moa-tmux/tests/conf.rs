@@ -136,7 +136,7 @@ fn tmux_conf_loads_the_users_files_as_tmux_would_then_moas() {
     assert_eq!(order_with_xdg(Some(".config")).trim(), "home dotconfig moa");
 }
 
-/// Homebrew's tmux reads `<prefix>/etc/tmux.conf` in place of `/etc/tmux.conf`; its prefix
+/// Homebrew's tmux looks for its system file in `<prefix>/etc/tmux.conf`; its prefix
 /// is where its real path's `Cellar` is.
 #[test]
 fn homebrews_config_is_found_from_its_cellar() {

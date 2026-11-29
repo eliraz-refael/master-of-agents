@@ -149,9 +149,15 @@ fn moa_inside_its_server_moves_the_terminal_that_ran_it() {
         (on(&first) == "one" && on(&second) == "two").then_some(())
     });
     assert!(seen.is_some(), "{} {}", on(&first), on(&second));
-    // The first was used last: without the caller's pane, tmux would move it.
-    first.press(b" \x7f");
-    std::thread::sleep(Duration::from_millis(200));
+    // The first is used last: without the caller's pane, tmux would move it. Once its shell
+    // shows the key, tmux has handled it.
+    const KEY: &str = "zq9";
+    first.press(KEY.as_bytes());
+    let pressed = wait_for(SHOWS, || {
+        let screen = tmux(&tb, &["capture-pane", "-p", "-t", "=one:"]);
+        screen.contains(KEY).then_some(())
+    });
+    assert!(pressed.is_some(), "the first terminal's key never showed");
 
     let pane = tmux(&tb, &["display-message", "-p", "-t", "=two:", "#{pane_id}"]);
     let line = format!("'{MOA}' </dev/null");
