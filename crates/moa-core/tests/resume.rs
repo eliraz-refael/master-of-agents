@@ -680,6 +680,27 @@ fn resume_refuses_a_spike_pane_on_another_server() {
     );
 }
 
+/// A sandbox forgets, at its reconcile, the spike panes it can't prove are on its own server
+/// (on another server, or naming none), so their sessions open there; a real home refuses
+/// them (above).
+#[test]
+fn a_sandbox_resumes_a_session_whose_spike_pane_it_cant_prove() {
+    for tmux in [Some("/tmp/tmux-501/other"), Some("/tmp/tmux-501/moa"), None] {
+        let mut w = World::new();
+        w.deps.sandboxed = true;
+        w.spike = Some(SpikePane {
+            session_id: s_id(),
+            pane_id: "%3".into(),
+            tmux: tmux.map(str::to_string),
+            imported_at: UtcMs(1),
+        });
+        let mut r = w.reconciled();
+        assert_eq!(r.st.spike_panes().count(), 0, "{tmux:?}");
+        let fx = r.resume(1, false);
+        assert!(queried(&fx), "{tmux:?}: {fx:?}");
+    }
+}
+
 /// Rule 3: never "the latest conversation in this folder".
 #[test]
 fn resume_refuses_with_no_conversation() {

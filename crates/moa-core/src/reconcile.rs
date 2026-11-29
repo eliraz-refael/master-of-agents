@@ -111,6 +111,7 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
     };
     let (generation, socket) = (*generation, socket.clone());
     let listed: BTreeMap<PaneId, &PaneInfo> = panes.iter().map(|p| (p.pane, p)).collect();
+    let spike = SpikePanes::sort(state, Some(&socket)).settling();
 
     // 1. The bindings that hold their pane, newest first per pane. `holds` keeps only the
     // binding of the session a pane's tag names, so two can share a pane only when it has
@@ -184,7 +185,7 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
         if info.dead || held.contains(&info.pane) || vacating.contains(&info.pane) {
             continue;
         }
-        match match_tab(state, now.wall, info, &socket, |id| free(id, &bound)) {
+        match match_tab(state, now.wall, info, &spike, |id| free(id, &bound)) {
             TabMatch::Nobody => {}
             TabMatch::Stale => stale_tags.push(info.pane),
             TabMatch::Unread(named) => {
@@ -215,14 +216,8 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
     }
 
     // 4. The spike's panes on this server: bound above when they still run their agent. One
-    // that couldn't be read stays, for the next look.
-    let rule = ServerRule::of(state);
-    let spike_gone: Vec<SessionId> = state
-        .spike_panes()
-        .filter(|p| on_this_server(p.tmux.as_deref(), &socket, rule))
-        .map(|p| p.session_id)
-        .filter(|id| !left_alone.contains(id))
-        .collect();
+    // that couldn't be read stays, for the next look. A sandbox forgets the rest too.
+    let spike_gone: Vec<SessionId> = spike.gone().filter(|id| !left_alone.contains(id)).collect();
 
     // 5. Asleep, or live again.
     let mut sessions: Vec<Session> = Vec::new();
@@ -238,7 +233,7 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
         } else if !kept.contains(&s.id)
             && !left_alone.contains(&s.id)
             && !(unread_unnamed && state.binding(s.id).is_none())
-            && sleeps(state, s, &waiting, Some(&socket))
+            && sleeps(s, &waiting, &spike)
         {
             sessions.push(asleep(s, now.wall));
             slept += 1;
@@ -348,7 +343,7 @@ pub(crate) fn match_tab(
     state: &State,
     now: UtcMs,
     info: &PaneInfo,
-    socket: &str,
+    spike: &SpikePanes,
     free: impl Fn(SessionId) -> bool,
 ) -> TabMatch {
     let inspect = state.deps().inspect;
@@ -377,7 +372,7 @@ pub(crate) fn match_tab(
             }
         }
         Tag::Unset => {
-            let spike = spike_candidate(state, info.pane, socket);
+            let spike = spike.candidate(info.pane);
             let agent = match inspect(info.pid, &info.start) {
                 Inspected::Unknown => return TabMatch::Unread(spike),
                 found => found.into_agent(),
@@ -542,13 +537,14 @@ pub(crate) fn tagged_for(info: &PaneInfo, id: SessionId) -> bool {
 /// The link found no server (R2, R4): no pane is left, so every binding goes, and every
 /// live session goes to sleep, bound or not, except as in [`run`]'s step 5. The spike's
 /// panes on this server go too. Only once the start drain has run; the panes stay
-/// unreconciled, since there's no connection.
+/// unreconciled, since there's no connection. A sandbox forgets the spike panes it can't
+/// prove are its own only at a reconcile ([`SpikePanes::settling`]): until it has a server
+/// to look at, their sessions are left as they are.
 pub(crate) fn no_server(state: &mut State, now: &Now) -> Vec<Effect> {
     if !state.tmux().drained {
         return Vec::new();
     }
-    let socket = state.tmux().last_socket().map(str::to_string);
-    let rule = ServerRule::of(state);
+    let spike = SpikePanes::sort(state, state.tmux().last_socket());
     let waiting: BTreeSet<SessionId> = state.tmux().waiting_opens().collect();
     let mut changes: Vec<Change> = state
         .pane_bindings()
@@ -557,17 +553,12 @@ pub(crate) fn no_server(state: &mut State, now: &Now) -> Vec<Effect> {
     let dropped = changes.len();
     let sleepers: Vec<Session> = state
         .sessions()
-        .filter(|s| sleeps(state, s, &waiting, socket.as_deref()))
+        .filter(|s| sleeps(s, &waiting, &spike))
         .map(|s| asleep(s, now.wall))
         .collect();
     let slept = sleepers.len();
     changes.extend(sleepers.into_iter().map(Change::Session));
-    changes.extend(
-        state
-            .spike_panes()
-            .filter(|p| on_server(p.tmux.as_deref(), socket.as_deref(), rule))
-            .map(|p| Change::DeleteSpikePane(p.session_id)),
-    );
+    changes.extend(spike.gone().map(Change::DeleteSpikePane));
     if changes.is_empty() {
         return Vec::new();
     }
@@ -589,23 +580,85 @@ pub(crate) fn no_server(state: &mut State, now: &Now) -> Vec<Effect> {
 /// Whether a live session left without a binding goes to sleep (R5): not one somewhere
 /// else, not one whose launch is waiting, and not one whose spike pane is on another
 /// server, which may still run its agent.
-fn sleeps(state: &State, s: &Session, waiting: &BTreeSet<SessionId>, socket: Option<&str>) -> bool {
-    let rule = ServerRule::of(state);
+fn sleeps(s: &Session, waiting: &BTreeSet<SessionId>, spike: &SpikePanes) -> bool {
     s.lifecycle == Lifecycle::Live
         && s.location != Location::Elsewhere
         && !waiting.contains(&s.id)
-        && !state
-            .spike_panes()
-            .any(|p| p.session_id == s.id && !on_server(p.tmux.as_deref(), socket, rule))
+        && !spike.keeps_awake(s.id)
 }
 
-/// The session whose spike pane is `pane` on this server.
-fn spike_candidate(state: &State, pane: PaneId, socket: &str) -> Option<SessionId> {
-    let rule = ServerRule::of(state);
-    state
-        .spike_panes()
-        .find(|p| p.pane_id.parse() == Ok(pane) && on_this_server(p.tmux.as_deref(), socket, rule))
-        .map(|p| p.session_id)
+/// The spike's panes, sorted once per pass by whether they are on the daemon's server: the
+/// server's socket and each pane's are made canonical once (L9).
+pub(crate) struct SpikePanes {
+    /// A sandbox's: it claims only the panes it can prove are its own.
+    sandboxed: bool,
+    /// A sandbox's reconcile: it forgets the panes it can't prove are its own.
+    forget_unproven: bool,
+    /// The sessions whose spike pane is on this server, in the brain's order, with the
+    /// pane's id (`None`: one that isn't a pane id).
+    here: Vec<(SessionId, Option<PaneId>)>,
+    /// The sessions whose spike pane isn't, or can't be proven to be.
+    elsewhere: BTreeSet<SessionId>,
+}
+
+impl SpikePanes {
+    /// The brain's spike panes, against the server at `socket` (`None`: the link never
+    /// connected, so only a pane that names no server is on it, and only in a real home).
+    pub(crate) fn sort(state: &State, socket: Option<&str>) -> SpikePanes {
+        let rule = ServerRule::of(state);
+        let server = socket.map(|s| ThisServer::new(s, rule));
+        let mut here = Vec::new();
+        let mut elsewhere = BTreeSet::new();
+        for p in state.spike_panes() {
+            let tmux = p.tmux.as_deref();
+            let on = match &server {
+                Some(server) => server.holds(tmux),
+                None => matches!(rule, ServerRule::LastPart) && tmux.is_none_or(str::is_empty),
+            };
+            if on {
+                here.push((p.session_id, p.pane_id.parse().ok()));
+            } else {
+                elsewhere.insert(p.session_id);
+            }
+        }
+        SpikePanes {
+            sandboxed: matches!(rule, ServerRule::Path(_)),
+            forget_unproven: false,
+            here,
+            elsewhere,
+        }
+    }
+
+    /// For a reconcile: a sandbox forgets the spike panes it can't prove are its own (on
+    /// another server, or naming none), which would otherwise keep their sessions from
+    /// opening anywhere. Forgetting a row kills nothing. A real home keeps them.
+    pub(crate) fn settling(self) -> SpikePanes {
+        SpikePanes {
+            forget_unproven: self.sandboxed,
+            ..self
+        }
+    }
+
+    /// The session whose spike pane is `pane` on this server.
+    fn candidate(&self, pane: PaneId) -> Option<SessionId> {
+        self.here
+            .iter()
+            .find(|(_, p)| *p == Some(pane))
+            .map(|(id, _)| *id)
+    }
+
+    /// The sessions whose spike rows go: those on this server (bound, or their agent gone)
+    /// and the ones [`SpikePanes::settling`] forgets.
+    fn gone(&self) -> impl Iterator<Item = SessionId> + '_ {
+        let rest = self.elsewhere.iter().filter(|_| self.forget_unproven);
+        self.here.iter().map(|(id, _)| *id).chain(rest.copied())
+    }
+
+    /// Whether session `id` stays awake for its spike pane on another server, which may
+    /// still run its agent: not when that pane is being forgotten.
+    fn keeps_awake(&self, id: SessionId) -> bool {
+        !self.forget_unproven && self.elsewhere.contains(&id)
+    }
 }
 
 /// How a spike pane's recorded server is told to be the daemon's own.
@@ -635,28 +688,46 @@ impl ServerRule {
     }
 }
 
-/// Whether a spike pane whose `tmux` column is `spike_tmux` is on the server at `socket`, by
-/// `rule`.
-// Public only for an e2e test (`a_named_server_in_the_sandbox_folder_is_the_sandboxes`).
-#[doc(hidden)]
-pub fn on_this_server(spike_tmux: Option<&str>, socket: &str, rule: ServerRule) -> bool {
-    match (spike_tmux.filter(|t| !t.is_empty()), rule) {
-        (None, ServerRule::LastPart) => true,
-        (None, ServerRule::Path(_)) => false,
-        (Some(t), ServerRule::LastPart) => last_part(t) == last_part(socket),
-        (Some(t), ServerRule::Path(canonical)) => {
-            canonical(Path::new(t)) == canonical(Path::new(socket))
+/// The daemon's server, as spike panes are matched with it: its socket made canonical once,
+/// under [`ServerRule::Path`].
+pub(crate) struct ThisServer<'a> {
+    socket: &'a str,
+    rule: ServerRule,
+    canonical: Option<PathBuf>,
+}
+
+impl<'a> ThisServer<'a> {
+    pub(crate) fn new(socket: &'a str, rule: ServerRule) -> ThisServer<'a> {
+        let canonical = match rule {
+            ServerRule::LastPart => None,
+            ServerRule::Path(canonical) => Some(canonical(Path::new(socket))),
+        };
+        ThisServer {
+            socket,
+            rule,
+            canonical,
+        }
+    }
+
+    /// Whether a spike pane whose `tmux` column is `spike_tmux` is on this server.
+    pub(crate) fn holds(&self, spike_tmux: Option<&str>) -> bool {
+        match (spike_tmux.filter(|t| !t.is_empty()), self.rule) {
+            (None, ServerRule::LastPart) => true,
+            (None, ServerRule::Path(_)) => false,
+            (Some(t), ServerRule::LastPart) => last_part(t) == last_part(self.socket),
+            (Some(t), ServerRule::Path(canonical)) => {
+                self.canonical.as_deref() == Some(canonical(Path::new(t)).as_path())
+            }
         }
     }
 }
 
-/// [`on_this_server`], when the server's socket may be unknown (the link never connected):
-/// then only a spike pane that names no server is on it, and only in a real home.
-fn on_server(spike_tmux: Option<&str>, socket: Option<&str>, rule: ServerRule) -> bool {
-    match socket {
-        Some(socket) => on_this_server(spike_tmux, socket, rule),
-        None => matches!(rule, ServerRule::LastPart) && spike_tmux.is_none_or(str::is_empty),
-    }
+/// Whether a spike pane whose `tmux` column is `spike_tmux` is on the server at `socket`, by
+/// `rule` ([`ThisServer::holds`]).
+// Public only for tests (`a_named_server_in_the_sandbox_folder_is_the_sandboxes`).
+#[doc(hidden)]
+pub fn on_this_server(spike_tmux: Option<&str>, socket: &str, rule: ServerRule) -> bool {
+    ThisServer::new(socket, rule).holds(spike_tmux)
 }
 
 fn last_part(path: &str) -> &str {
@@ -772,51 +843,6 @@ fn related(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_spike_pane_is_on_this_server_by_its_sockets_last_part() {
-        let on = |t, socket| on_this_server(t, socket, ServerRule::LastPart);
-        assert!(on(None, "/run/tmux-default"));
-        assert!(on(Some(""), "moa"));
-        assert!(on(Some("/tmp/tmux-501/moa"), "moa"));
-        assert!(on(Some("/tmp/tmux-501/moa"), "/x/y/moa"));
-        assert!(!on(Some("/tmp/tmux-501/moa-other"), "moa"));
-        assert!(!on(Some("/tmp/tmux-501/moa"), "/run/tmux-default"));
-        // With no known server, only a pane that names none is on it.
-        let rule = ServerRule::LastPart;
-        assert!(on_server(None, None, rule));
-        assert!(!on_server(Some("/tmp/tmux-501/moa"), None, rule));
-    }
-
-    /// macOS's `/tmp`, a link to `/private/tmp`, as the shell's canonical form sees it.
-    fn private_tmp(p: &Path) -> PathBuf {
-        match p.strip_prefix("/tmp") {
-            Ok(rest) => Path::new("/private/tmp").join(rest),
-            Err(_) => p.to_path_buf(),
-        }
-    }
-
-    /// L9: a sandbox's server is `moa` too, in its own folder, so a pane on the real `moa`
-    /// isn't on it by the last part alone; one on its own socket is, in either spelling. One
-    /// naming no server isn't: a sandbox claims only the panes it can prove are its own.
-    #[test]
-    fn a_sandboxes_spike_pane_is_on_its_server_by_the_whole_path() {
-        let ours = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
-        let on = |t| on_this_server(t, ours, ServerRule::Path(private_tmp));
-        assert!(!on(Some("/private/tmp/tmux-501/moa")));
-        assert!(!on(Some("/tmp/tmux-501/moa")));
-        assert!(!on(Some(
-            "/tmp/sbx/.local/state/moa/run/tmux-501/moa-other"
-        )));
-        assert!(on(Some(ours)));
-        assert!(on(Some(
-            "/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"
-        )));
-        // A pane that names no server can't be proven to be on the sandbox's.
-        assert!(!on(None));
-        assert!(!on(Some("")));
-        assert!(!on_server(None, None, ServerRule::Path(private_tmp)));
-    }
 
     #[test]
     fn related_folders_are_equal_or_one_inside_the_other() {

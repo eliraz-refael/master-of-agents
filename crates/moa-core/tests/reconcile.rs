@@ -26,7 +26,7 @@ use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::{ClientName, Generation, PaneId};
 use moa_core::tmux::link::{Link, NOT_READY, ready};
 use moa_core::tmux::panes::list_panes;
-use moa_core::{Now, UtcMs};
+use moa_core::{Now, ServerRule, UtcMs, on_this_server};
 use moa_testkit::brain::TypicalBrain;
 use proptest::prelude::*;
 
@@ -983,13 +983,44 @@ fn spike_agents_naming_none(pid: i64, _: &[String]) -> Inspected {
     Inspected::from(matches!(pid, 404 | 505 | 606).then(|| claude(None, None)))
 }
 
-/// L9: a sandbox's server is named `moa` too, in the sandbox's own folder. A copy of a real
-/// brain records E's spike pane on the real `moa`: the sandbox doesn't take that pane id on
-/// its own server for E's, nor clear it. F's, recorded on the sandbox's own socket (as
-/// tmux spells it, canonical), is its own. G's names no server: a real home's default, which
-/// the sandbox can't prove is its own, so it leaves it as E's.
 #[test]
-fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
+fn a_spike_pane_is_on_this_server_by_its_sockets_last_part() {
+    let on = |t, socket| on_this_server(t, socket, ServerRule::LastPart);
+    assert!(on(None, "/run/tmux-default"));
+    assert!(on(Some(""), "moa"));
+    assert!(on(Some("/tmp/tmux-501/moa"), "moa"));
+    assert!(on(Some("/tmp/tmux-501/moa"), "/x/y/moa"));
+    assert!(!on(Some("/tmp/tmux-501/moa-other"), "moa"));
+    assert!(!on(Some("/tmp/tmux-501/moa"), "/run/tmux-default"));
+}
+
+/// L9: a sandbox's server is `moa` too, in its own folder, so a pane on the real `moa` isn't
+/// on it by the last part alone; one on its own socket is, in either spelling. One naming no
+/// server isn't: a sandbox claims only the panes it can prove are its own.
+#[test]
+fn a_sandboxes_spike_pane_is_on_its_server_by_the_whole_path() {
+    let ours = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
+    let on = |t| on_this_server(t, ours, ServerRule::Path(private_tmp));
+    assert!(!on(Some("/private/tmp/tmux-501/moa")));
+    assert!(!on(Some("/tmp/tmux-501/moa")));
+    assert!(!on(Some(
+        "/tmp/sbx/.local/state/moa/run/tmux-501/moa-other"
+    )));
+    assert!(on(Some(ours)));
+    assert!(on(Some(
+        "/private/tmp/sbx/.local/state/moa/run/tmux-501/moa"
+    )));
+    assert!(!on(None));
+    assert!(!on(Some("")));
+}
+
+/// L9: a sandbox's server is named `moa` too, in the sandbox's own folder. A copy of a real
+/// brain records E's spike pane on the real `moa`, and G's on no server (a real home's
+/// default): the sandbox doesn't take those pane ids on its own server for E's or G's. It
+/// forgets those rows instead, so E and G go to sleep and can be resumed here. F's, recorded
+/// on the sandbox's own socket (as tmux spells it, canonical), is its own.
+#[test]
+fn a_sandbox_claims_only_its_own_servers_spike_panes() {
     const OURS: &str = "/tmp/sbx/.local/state/moa/run/tmux-501/moa";
     let mut w = World::new();
     for n in [E, F, G] {
@@ -1019,22 +1050,44 @@ fn a_sandbox_keeps_to_its_own_servers_spike_panes() {
         pane(5, "", &cwd(b, F)),
         pane(6, "", &cwd(b, G)),
     ]);
-    r.listed(&lines, &[]);
+    let fx = r.listed(&lines, &[]);
 
     for n in [E, G] {
         assert!(r.bound_to(n).is_none(), "{n}: {:?}", r.bound_to(n));
-        assert!(r.is_live(n), "{n}");
+        assert!(r.is_asleep(n), "{n}: {:?}", r.session(n));
     }
     let f = r.bound_to(F).unwrap();
     assert_eq!((f.pane_id.as_str(), f.tracked), ("%5", true));
-    let left: Vec<SessionId> = r.st.spike_panes().map(|p| p.session_id).collect();
-    assert_eq!(left, [id(E), id(G)]);
+    assert_eq!(r.st.spike_panes().count(), 0);
+    assert!(
+        has_log(&fx, "reconciled the tabs: 3 kept, 1 bound, 2 put to sleep"),
+        "{fx:?}"
+    );
+}
 
-    // Its server gone, the sandbox doesn't put E or G to sleep: their agents may run on
-    // another server.
+/// A sandbox forgets the spike panes it can't prove are its own only at a reconcile: with
+/// no server to look at, E's and G's are left as they are, their sessions awake.
+#[test]
+fn a_sandbox_with_no_server_leaves_the_spike_panes_it_cant_prove() {
+    let mut w = World::new();
+    for n in [E, G] {
+        w.add(n);
+    }
+    w.snap.spike_panes = vec![
+        spike(E, 4, Some("/private/tmp/tmux-501/moa")),
+        spike(G, 6, None),
+    ];
+    let mut r = w.load_with(Deps {
+        inspect: no_agent,
+        canonical: private_tmp,
+        sandboxed: true,
+        ..Deps::default()
+    });
+    r.input(Input::StartDrained);
+    r.connect_at(1, G1, "/tmp/sbx/.local/state/moa/run/tmux-501/moa");
     r.input(Input::Tmux(TmuxIn::Down(Down::NoServer)));
     for n in [E, G] {
-        assert!(r.is_live(n), "{n}");
+        assert!(r.is_live(n), "{n}: {:?}", r.session(n));
     }
     assert_eq!(r.st.spike_panes().count(), 2);
 }
