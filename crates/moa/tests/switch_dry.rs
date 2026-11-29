@@ -356,7 +356,7 @@ fn a_dry_run_with_names_shows_the_accounts() {
     assert_eq!(brains[0]["compare"]["differences"], serde_json::json!([]));
     assert_eq!(
         brains[0]["import"]["accounts"][0],
-        serde_json::json!([1, "acct-a"])
+        serde_json::json!({"n": 1, "name": "acct-a"})
     );
     assert!(
         v["moa_toml"]

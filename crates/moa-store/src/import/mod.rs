@@ -171,31 +171,80 @@ pub fn open_spike_read_only(path: &Path) -> Result<Connection, ImportError> {
     Ok(conn)
 }
 
-/// Runs `read` on the spike DB at `path`, opened read-only, and leaves no file beside it.
+/// How many times [`read_spike`] reads before it gives up on a DB that keeps changing.
+const READ_ATTEMPTS: usize = 3;
+
+/// What [`read_spike`] looks at, before and after an `immutable` read, to tell that nothing
+/// wrote the DB meanwhile: the main file's length, change time and inode, and whether a
+/// `-wal` or a `-journal` is beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    /// `(len, mtime in ns, inode)`, or `None` with no file.
+    file: Option<(u64, i128, u64)>,
+    wal: bool,
+    journal: bool,
+}
+
+impl Seen {
+    fn of(path: &Path) -> Seen {
+        use std::os::unix::fs::MetadataExt;
+        let [wal, _, journal] = crate::sidecars(path);
+        let there = |p: &Path| p.symlink_metadata().is_ok();
+        Seen {
+            file: std::fs::metadata(path)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| {
+                    let mtime = i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec());
+                    (m.len(), mtime, m.ino())
+                }),
+            wal: there(&wal),
+            journal: there(&journal),
+        }
+    }
+
+    /// No connection has the DB open (no `-wal`), no write was cut short (no `-journal`),
+    /// and the file is there: the main file holds every commit.
+    fn quiescent(&self) -> bool {
+        self.file.is_some() && !self.wal && !self.journal
+    }
+}
+
+/// Runs `read` on the spike DB at `path`, opened read-only, never changing the DB or its
+/// `-wal`.
 ///
-/// With a `-wal` there (a connection has the DB open, or one ended without cleaning up) it is
-/// a plain read-only open, which makes nothing new. With no `-wal` and no `-journal`, no
-/// connection has it open and the main file holds every commit, so it is opened `immutable`
-/// (no locks, no `-shm` or `-wal` made). A spike that opens the DB meanwhile could checkpoint
-/// under that read and tear it, and it would leave a `-wal`: then the result is thrown away
-/// and the DB read once more, the same way. When that read can't be trusted either, it is
-/// [`ImportError::Changed`]. `read` is told which attempt it is (0, then 1).
+/// - **A quiescent DB** (no `-wal`, no `-journal`) is opened `immutable`: no locks, and no
+///   `-shm` or `-wal` made, where a plain read-only open would leave both. Being lock-free,
+///   that read could be torn by a spike connection that opens, writes, checkpoints into the
+///   main file and goes away meanwhile. So the main file's length, change time and inode, and
+///   the sidecars' presence, are compared before and after: any change throws the result away
+///   and reads again, with the open that fits then.
+/// - **With a `-wal` there** (a connection has the DB open, or one ended without cleaning up)
+///   it is a plain read-only open, which reads under SQLite's own WAL locks and is
+///   consistent. It can make a missing `-shm`, and while it holds the DB the spike's own
+///   last-close cleanup of its `-wal` waits; it never checkpoints, and changes neither the
+///   DB nor the `-wal`'s contents.
+///
+/// After [`READ_ATTEMPTS`] reads that changed under it, it is [`ImportError::Changed`]. What
+/// the comparison can't see: a write that leaves the length, the change time (to the
+/// nanosecond the file system keeps) and the inode as they were. `read` is told which
+/// attempt it is (0, 1, …).
 pub fn read_spike<T>(
     path: &Path,
     read: impl FnMut(&Connection, usize) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    read_spike_with(path, read, |wal| wal.symlink_metadata().is_ok())
+    read_spike_with(path, read, Seen::of)
 }
 
-/// [`read_spike`], with how to tell that a `-wal` is there given (a seam for tests).
+/// [`read_spike`], with how the DB is looked at given (a seam for tests).
 fn read_spike_with<T>(
     path: &Path,
     mut read: impl FnMut(&Connection, usize) -> Result<T, ImportError>,
-    wal_there: impl Fn(&Path) -> bool,
+    seen: impl Fn(&Path) -> Seen,
 ) -> Result<T, ImportError> {
-    let [wal, _, journal] = crate::sidecars(path);
-    for attempt in 0..2 {
-        if wal_there(&wal) || journal.symlink_metadata().is_ok() || !path.is_file() {
+    for attempt in 0..READ_ATTEMPTS {
+        let before = seen(path);
+        if !before.quiescent() {
             let conn = open_spike_read_only(path)?;
             return read(&conn, attempt);
         }
@@ -207,7 +256,8 @@ fn read_spike_with<T>(
         )?;
         let out = read(&conn, attempt);
         drop(conn);
-        if !wal_there(&wal) {
+        // Nothing wrote the DB between the two looks.
+        if seen(path) == before {
             return out;
         }
     }
@@ -229,29 +279,53 @@ fn immutable_uri(path: &Path) -> String {
 }
 
 /// Copies the spike DB to `dest` with `VACUUM INTO`, through [`read_spike`], and checks the
-/// copy (`PRAGMA quick_check`): a copy that fails it is [`ImportError::Changed`]. The spike
-/// DB is never created or changed: a missing one is `SpikeMissing`. Rows that live only in
-/// its `-wal` are copied.
+/// copy (`PRAGMA quick_check`): a copy that fails it is [`ImportError::Changed`]. On
+/// `Changed` the copy, and any file beside it, is removed. The spike DB is never created or
+/// changed: a missing one is `SpikeMissing`. Rows that live only in its `-wal` are copied.
 pub fn snapshot_spike(src: &Path, dest: &Path) -> Result<(), ImportError> {
+    snapshot_spike_with(src, dest, Seen::of)
+}
+
+fn snapshot_spike_with(
+    src: &Path,
+    dest: &Path,
+    seen: impl Fn(&Path) -> Seen,
+) -> Result<(), ImportError> {
     if !src.exists() {
         return Err(ImportError::SpikeMissing(src.to_path_buf()));
     }
-    read_spike(src, |conn, attempt| {
-        if attempt > 0 {
-            // The first attempt's copy, thrown away.
-            for p in std::iter::once(dest.to_path_buf()).chain(crate::sidecars(dest)) {
-                let _ = std::fs::remove_file(p);
-            }
+    // Refused before anything is read, so what is removed below is only ever this run's.
+    crate::backup::refuse_taken(crate::backup::occupied_names(dest))?;
+    let remove = || {
+        for p in std::iter::once(dest.to_path_buf()).chain(crate::sidecars(dest)) {
+            let _ = std::fs::remove_file(p);
         }
-        crate::backup::vacuum_into(conn, dest)?;
-        Ok(())
-    })?;
-    let copy = open_spike_read_only(dest)?;
-    let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if check != "ok" {
-        return Err(ImportError::Changed);
+    };
+    let made = read_spike_with(
+        src,
+        |conn, attempt| {
+            if attempt > 0 {
+                // The last attempt's copy, thrown away.
+                remove();
+            }
+            crate::backup::vacuum_into(conn, dest)?;
+            Ok(())
+        },
+        seen,
+    );
+    let checked = made.and_then(|()| {
+        let copy = open_spike_read_only(dest)?;
+        let check: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check == "ok" {
+            Ok(())
+        } else {
+            Err(ImportError::Changed)
+        }
+    });
+    if let Err(ImportError::Changed) = &checked {
+        remove();
     }
-    Ok(())
+    checked
 }
 
 /// One row of a spike table, read by column name.
@@ -640,8 +714,8 @@ mod tests {
         assert!(!sidecars_there(&db).is_empty());
     }
 
-    /// The `-wal` seen at each check, in turn: before a read, then after it.
-    fn wal_answers(answers: &[bool]) -> impl Fn(&Path) -> bool + '_ {
+    /// What the DB looks like at each look, in turn: before a read, then after it.
+    fn looks(answers: &[Seen]) -> impl Fn(&Path) -> Seen + '_ {
         let next = std::cell::Cell::new(0);
         move |_| {
             let i = next.get();
@@ -650,39 +724,91 @@ mod tests {
         }
     }
 
+    /// A quiescent DB file of this length and change time.
+    fn file(len: u64, mtime: i128) -> Seen {
+        Seen {
+            file: Some((len, mtime, 7)),
+            wal: false,
+            journal: false,
+        }
+    }
+
+    fn with_wal(s: Seen) -> Seen {
+        Seen { wal: true, ..s }
+    }
+
+    fn reads(db: &Path, answers: &[Seen]) -> (Result<i64, ImportError>, Vec<usize>) {
+        let mut attempts = Vec::new();
+        let r = read_spike_with(
+            db,
+            |c, attempt| {
+                attempts.push(attempt);
+                count(c)
+            },
+            looks(answers),
+        );
+        (r, attempts)
+    }
+
     #[test]
     fn a_wal_that_appears_during_the_read_means_one_more_read() {
         let dir = tempfile::tempdir().unwrap();
         let db = quiescent_wal_db(dir.path());
-        let mut attempts = Vec::new();
-        // Before 0: none; after 0: one appeared; before 1: there, so a plain open, trusted.
-        let n = read_spike_with(
-            &db,
-            |c, attempt| {
-                attempts.push(attempt);
-                count(c)
-            },
-            wal_answers(&[false, true, true]),
-        )
-        .unwrap();
-        assert_eq!((n, attempts), (1, vec![0, 1]));
-
-        // A `-wal` that comes and goes around both reads: neither can be trusted.
-        let mut attempts = Vec::new();
-        let r = read_spike_with(
-            &db,
-            |c, attempt| {
-                attempts.push(attempt);
-                count(c)
-            },
-            wal_answers(&[false, true, false, true]),
-        );
-        assert!(matches!(r, Err(ImportError::Changed)), "{r:?}");
-        assert_eq!(attempts, [0, 1]);
+        let a = file(4096, 1);
+        // After 0 a `-wal` is there; before 1 too, so a plain open, under WAL locks.
+        let (n, attempts) = reads(&db, &[a, with_wal(a), with_wal(a)]);
+        assert_eq!((n.unwrap(), attempts), (1, vec![0, 1]));
         assert_eq!(
             ImportError::Changed.to_string(),
             "the spike's brain changed while it was read; run it again"
         );
+    }
+
+    /// A writer that opened, checkpointed into the main file and went away inside the read
+    /// leaves no `-wal`, but the main file's length or change time moved: read again.
+    #[test]
+    fn a_main_file_that_changed_during_the_read_means_one_more_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = quiescent_wal_db(dir.path());
+        let (a, longer, later) = (file(4096, 1), file(8192, 1), file(4096, 2));
+        for moved in [longer, later] {
+            let (n, attempts) = reads(&db, &[a, moved, moved, moved]);
+            assert_eq!((n.unwrap(), attempts), (1, vec![0, 1]), "{moved:?}");
+        }
+        // A new inode (the file replaced) is a change too.
+        let replaced = Seen {
+            file: Some((4096, 1, 8)),
+            ..a
+        };
+        let (_, attempts) = reads(&db, &[a, replaced, replaced, replaced]);
+        assert_eq!(attempts, [0, 1]);
+    }
+
+    /// Three reads that each changed under them: refused, and the copy is removed.
+    #[test]
+    fn three_changes_in_a_row_refuse_and_leave_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = quiescent_wal_db(dir.path());
+        let s = |t| file(4096, t);
+        let changing = [s(1), s(2), s(2), s(3), s(3), s(4)];
+        let (r, attempts) = reads(&db, &changing);
+        assert!(matches!(r, Err(ImportError::Changed)), "{r:?}");
+        assert_eq!(attempts, [0, 1, 2]);
+
+        let dest = dir.path().join("snap/brain.db");
+        let r = snapshot_spike_with(&db, &dest, looks(&changing));
+        assert!(matches!(r, Err(ImportError::Changed)), "{r:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("snap"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(sidecars_there(&db), Vec::<PathBuf>::new());
+
+        // A copy that is there already is refused before any read, and left alone.
+        std::fs::write(&dest, b"mine").unwrap();
+        assert!(snapshot_spike(&db, &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
     }
 
     #[test]

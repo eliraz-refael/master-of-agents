@@ -55,7 +55,12 @@ impl ImportReport {
     pub fn to_json(&self, names: bool) -> serde_json::Value {
         let mut v = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
         if names && let Some(o) = v.as_object_mut() {
-            o.insert("accounts".into(), serde_json::json!(self.accounts));
+            let accounts: Vec<_> = self
+                .accounts
+                .iter()
+                .map(|(n, name)| serde_json::json!({ "n": n, "name": name }))
+                .collect();
+            o.insert("accounts".into(), serde_json::json!(accounts));
             o.insert(
                 "setup_skipped".into(),
                 serde_json::json!(self.setup_skipped),

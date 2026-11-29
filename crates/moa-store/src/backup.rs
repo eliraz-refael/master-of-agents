@@ -29,7 +29,7 @@ pub fn vacuum_into(conn: &Connection, dest: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn occupied_names(dest: &Path) -> Vec<PathBuf> {
+pub(crate) fn occupied_names(dest: &Path) -> Vec<PathBuf> {
     let mut names = vec![dest.to_path_buf()];
     names.extend(sidecars(dest));
     names
@@ -42,7 +42,7 @@ fn already_exists(path: &Path) -> StoreError {
     ))
 }
 
-fn refuse_taken(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), StoreError> {
+pub(crate) fn refuse_taken(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), StoreError> {
     match paths.into_iter().find(|p| fs::symlink_metadata(p).is_ok()) {
         Some(taken) => Err(already_exists(&taken)),
         None => Ok(()),
