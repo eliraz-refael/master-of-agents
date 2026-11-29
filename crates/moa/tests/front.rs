@@ -106,6 +106,61 @@ fn moa_inside_its_own_server_switches_instead_of_nesting() {
     assert_eq!(Path::new(&path), home);
 }
 
+/// L13: inside its own server `moa` moves the terminal that ran it, which tmux finds by the
+/// caller's `TMUX_PANE`, not the terminal used last. Here `moa` has no terminal on its input
+/// (as from a script), so tmux can't find its pane by the terminal instead.
+#[test]
+fn moa_inside_its_server_moves_the_terminal_that_ran_it() {
+    let tb = TempBrain::new(None);
+    let first = open(&tb, &[], &[]);
+    assert!(first.wait_for_text(STATUS_LINE, SHOWS), "no status line");
+    clients_become(&tb, &["moa"]);
+    let second = open(&tb, &[], &[]);
+    assert!(second.wait_for_text(STATUS_LINE, SHOWS), "no status line");
+    clients_become(&tb, &["moa", "moa"]);
+    // Each terminal on a window of its own.
+    let root = tb.root().display().to_string();
+    for (term, name) in [(&first, "one"), (&second, "two")] {
+        tmux(&tb, &["new-session", "-d", "-s", name, "-c", &root]);
+        tmux(
+            &tb,
+            &[
+                "switch-client",
+                "-c",
+                &term.tty(),
+                "-t",
+                &format!("={name}"),
+            ],
+        );
+    }
+    // The session the terminal is on.
+    let on = |term: &moa_testkit::Terminal| {
+        let list = tmux(
+            &tb,
+            &["list-clients", "-F", "#{client_tty} #{session_name}"],
+        );
+        let tty = term.tty();
+        list.lines()
+            .find_map(|l| l.strip_prefix(tty.as_str())?.strip_prefix(' '))
+            .unwrap_or("")
+            .to_string()
+    };
+    let seen = wait_for(SHOWS, || {
+        (on(&first) == "one" && on(&second) == "two").then_some(())
+    });
+    assert!(seen.is_some(), "{} {}", on(&first), on(&second));
+    // The first was used last: without the caller's pane, tmux would move it.
+    first.press(b" \x7f");
+    std::thread::sleep(Duration::from_millis(200));
+
+    let pane = tmux(&tb, &["display-message", "-p", "-t", "=two:", "#{pane_id}"]);
+    let line = format!("'{MOA}' </dev/null");
+    tmux(&tb, &["send-keys", "-t", &pane, &line, "Enter"]);
+    let moved = wait_for(SHOWS, || (on(&second) == "moa").then_some(()));
+    assert!(moved.is_some(), "the second is on {}", on(&second));
+    assert_eq!(on(&first), "one", "the first was moved");
+}
+
 /// The `moa` session gone (its last shell exited) while `_moa` keeps the server: the next
 /// `moa` makes it again, from the user's terminal, so its first shell has the user's
 /// variables and starts in the home folder.
@@ -149,26 +204,27 @@ fn moa_makes_a_missing_moa_session_in_the_users_environment() {
     assert_eq!(Path::new(&path), home);
 }
 
+/// The line nested in another terminal server.
+const NESTED: &str =
+    "this terminal is inside another terminal server; open a new terminal tab and run:";
+
 #[test]
 fn moa_inside_another_tmux_refuses() {
+    // `MOA_ROOT` chose the root: the command names it, since a plain `moa` would refuse.
     let tb = TempBrain::new(None);
+    let root = tb.root().display().to_string();
     let o = run(&tb, &[], &[("TMUX", "/tmp/elsewhere/default,1,0")]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(
-        out(&o),
-        "the default moa is running; open it from a new terminal tab: moa\n"
-    );
+    assert_eq!(out(&o), format!("{NESTED} MOA_ROOT={root} moa\n"));
     assert!(!tmux_socket(&tb).exists());
     assert!(!tb.paths().socket(B).unwrap().exists());
 
     // A brain other than the default is named in the line.
     let tb = TempBrain::new(Some("[brains.work]\n"));
+    let root = tb.root().display().to_string();
     let o = run(&tb, &["work"], &[("TMUX", "/tmp/elsewhere/default,1,0")]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(
-        out(&o),
-        "the work moa is running; open it from a new terminal tab: moa work\n"
-    );
+    assert_eq!(out(&o), format!("{NESTED} MOA_ROOT={root} moa work\n"));
 
     // `--sandbox` points to the sandbox, not to a plain `moa` that refuses.
     let tb = TempBrain::sandbox_home();
@@ -183,10 +239,7 @@ fn moa_inside_another_tmux_refuses() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert_eq!(
-        out(&o),
-        "the default moa is running; open it from a new terminal tab: moa --sandbox\n"
-    );
+    assert_eq!(out(&o), format!("{NESTED} moa --sandbox\n"));
     assert!(!tmux_socket(&tb).exists());
 }
 

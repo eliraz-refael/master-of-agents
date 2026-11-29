@@ -45,6 +45,17 @@ pub enum Nesting {
     Other,
 }
 
+/// How the paths were chosen, for the lines that name the command to run again.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum How {
+    /// The real home.
+    Real,
+    /// `--sandbox`.
+    Flag,
+    /// `MOA_ROOT`, the root it names.
+    Root(PathBuf),
+}
+
 /// How the front door ends: a line to print, or the client to become.
 enum Next {
     Say(String),
@@ -70,10 +81,16 @@ pub fn front(args: &FrontArgs) -> ExitCode {
     }
 }
 
-/// The paths `moa` works in: the sandbox's root for `--sandbox`, else the environment's.
-fn paths(sandbox: bool) -> Result<Paths, String> {
+/// The paths `moa` works in, and how they were chosen: the sandbox's root for `--sandbox`,
+/// else the environment's.
+fn paths(sandbox: bool) -> Result<(Paths, How), String> {
     if !sandbox {
-        return Paths::from_env().map_err(|e| e.to_string());
+        let paths = Paths::from_env().map_err(|e| e.to_string())?;
+        let how = match paths.is_sandboxed() {
+            true => How::Root(paths.home().to_path_buf()),
+            false => How::Real,
+        };
+        return Ok((paths, how));
     }
     // A relative HOME would put the sandbox under the current folder.
     let home = std::env::var_os("HOME")
@@ -83,16 +100,23 @@ fn paths(sandbox: bool) -> Result<Paths, String> {
     // The sandbox's root is under the real home, so L8's tripwire looks at it too.
     refuse_outside_tmp_under_test(&root).map_err(|e| e.to_string())?;
     ensure_private_dir(&root).map_err(|e| e.to_string())?;
-    Paths::from_vars(Some(root.into()), Some(home), current_uid()).map_err(|e| e.to_string())
+    let paths = Paths::from_vars(Some(root.into()), Some(home), current_uid())
+        .map_err(|e| e.to_string())?;
+    Ok((paths, How::Flag))
 }
 
 /// The brain to open, which must be in `moa.toml`. A command's word (`moa --sandbox
-/// status`: after a flag clap takes it as a brain) gets a pointer to the command instead.
-fn pick_brain(paths: &Paths, name: Option<&str>) -> Result<BrainName, String> {
+/// status`: after a flag clap takes it as a brain) gets a pointer to the command instead,
+/// naming `--sandbox` only when it was typed.
+fn pick_brain(paths: &Paths, name: Option<&str>, how: &How) -> Result<BrainName, String> {
     let name = name.unwrap_or("default");
     if RESERVED_BRAIN_NAMES.contains(&name) {
+        let typed = match how {
+            How::Flag => "moa --sandbox",
+            How::Real | How::Root(_) => "moa",
+        };
         return Err(format!(
-            "moa --sandbox opens a brain; run moa {name} from a moa terminal"
+            "{typed} opens a brain; run moa {name} from a moa terminal"
         ));
     }
     let brain = BrainName::parse(name).map_err(|e| {
@@ -107,10 +131,10 @@ fn pick_brain(paths: &Paths, name: Option<&str>) -> Result<BrainName, String> {
 }
 
 fn open(args: &FrontArgs) -> Result<Next, String> {
-    let paths = paths(args.sandbox)?;
+    let (paths, how) = paths(args.sandbox)?;
     // L8: the real home's servers are the spike's until the switch flag says otherwise.
     paths.check_live().map_err(|e| e.to_string())?;
-    let brain = pick_brain(&paths, args.brain.as_deref())?;
+    let brain = pick_brain(&paths, args.brain.as_deref(), &how)?;
     let b = brain.as_str();
     let tmux = which("tmux", std::env::var_os("PATH").as_deref()).ok_or(NO_TMUX)?;
     let socket = paths.tmux_socket(b).map_err(|e| e.to_string())?;
@@ -118,7 +142,7 @@ fn open(args: &FrontArgs) -> Result<Next, String> {
     let socket_path = socket.path(tmux_tmpdir.as_deref().map(Path::new), current_uid());
     let inside = nesting(std::env::var_os("TMUX").as_deref(), &socket_path);
     if inside == Nesting::Other {
-        return Ok(Next::Say(elsewhere(&brain, args.sandbox)));
+        return Ok(Next::Say(elsewhere(&brain, &how)));
     }
 
     let rt = runtime()?;
@@ -134,7 +158,7 @@ fn open(args: &FrontArgs) -> Result<Next, String> {
             result => {
                 // Don't leave a server the daemon won't use for the next `moa` to find.
                 if created {
-                    kill_server(&paths, &tmux, &socket);
+                    kill_server_if_unused(&paths, &tmux, &socket);
                 }
                 result?;
                 return Err(format!(
@@ -159,12 +183,14 @@ fn open(args: &FrontArgs) -> Result<Next, String> {
         Nesting::Ours => {
             make_moa_session(&paths, &tmux, &socket, &home)?;
             cmd.args(["switch-client", "-t", "=moa"]);
+            cmd.env_clear()
+                .envs(switch_env(std::env::vars_os(), &paths));
         }
         _ => {
             cmd.args(moa_session_argv(false, &home));
+            cmd.env_clear().envs(front_env(std::env::vars_os(), &paths));
         }
     };
-    cmd.env_clear().envs(front_env(std::env::vars_os(), &paths));
     Ok(Next::Become(cmd))
 }
 
@@ -219,19 +245,20 @@ fn make_moa_session(
 }
 
 /// The line for a `moa` run inside another terminal server: the command that opens this
-/// brain from a terminal of its own, `--sandbox` included when it was given.
-fn elsewhere(brain: &BrainName, sandbox: bool) -> String {
-    let mut open_it = String::from("moa");
-    if sandbox {
-        open_it.push_str(" --sandbox");
-    }
+/// brain from a terminal of its own, with `--sandbox` or `MOA_ROOT` as the paths were chosen.
+fn elsewhere(brain: &BrainName, how: &How) -> String {
+    let mut open_it = match how {
+        How::Real => String::from("moa"),
+        How::Flag => String::from("moa --sandbox"),
+        How::Root(root) => format!("MOA_ROOT={} moa", root.display()),
+    };
     if *brain != BrainName::default_brain() {
         open_it.push(' ');
         open_it.push_str(brain.as_str());
     }
     format!(
-        "the {} moa is running; open it from a new terminal tab: {open_it}",
-        brain.as_str()
+        "this terminal is inside another terminal server; open a new terminal tab and run: \
+         {open_it}"
     )
 }
 
@@ -293,9 +320,36 @@ fn check_version(tmux: &Path) -> Result<(), String> {
     ))
 }
 
-/// Stops the server this `moa` just created. Best effort: the error being reported matters
-/// more.
-fn kill_server(paths: &Paths, tmux: &Path, socket: &TmuxSocket) {
+/// The format [`unused`] reads `list-clients` in.
+const CLIENTS_FORMAT: &str = "#{client_control_mode} #{client_name}";
+
+/// Whether `list-clients -F '#{client_control_mode} #{client_name}'` shows no user's
+/// terminal: no line starts `0 `. A control client (the daemon's link) doesn't count.
+fn unused(list_clients_out: &str) -> bool {
+    !list_clients_out.lines().any(|l| l.starts_with("0 "))
+}
+
+/// Stops the server this `moa` just created, unless a user's terminal is attached to it: a
+/// second `moa` may have joined meanwhile (roadmap slice 8 item 10). Best effort: the error
+/// being reported matters more, and a server whose clients can't be listed is left.
+fn kill_server_if_unused(paths: &Paths, tmux: &Path, socket: &TmuxSocket) {
+    let mut list = Command::new(tmux);
+    list.args(socket.args())
+        .args(["list-clients", "-F", CLIENTS_FORMAT])
+        .env_clear()
+        .envs(front_env(std::env::vars_os(), paths))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let clients = Spawner
+        .spawn(&mut list)
+        .and_then(|c| c.wait_with_output())
+        .ok()
+        .filter(|o| o.status.success());
+    let Some(clients) = clients else { return };
+    if !unused(&String::from_utf8_lossy(&clients.stdout)) {
+        return;
+    }
     let mut cmd = Command::new(tmux);
     cmd.args(socket.args())
         .arg("kill-server")
@@ -384,6 +438,24 @@ pub fn front_env(
     if paths.is_sandboxed() {
         env.push(("MOA_ROOT".into(), paths.home().into()));
     }
+    env
+}
+
+/// [`front_env`] plus the caller's `TMUX` and `TMUX_PANE`, for the `switch-client` only:
+/// with them tmux moves a client of the caller's own session, the terminal that ran `moa`,
+/// rather than the one used last (L13).
+pub fn switch_env(
+    parent: impl Iterator<Item = (OsString, OsString)>,
+    paths: &Paths,
+) -> Vec<(OsString, OsString)> {
+    let parent: Vec<(OsString, OsString)> = parent.collect();
+    let callers = parent
+        .iter()
+        .filter(|(k, _)| matches!(k.as_bytes(), b"TMUX" | b"TMUX_PANE"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut env = front_env(parent.into_iter(), paths);
+    env.extend(callers);
     env
 }
 
@@ -535,29 +607,114 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_keeps_the_callers_tmux_variables() {
+        let real = Paths::from_vars(None, Some("/home/u".into()), 501).unwrap();
+        let front = sorted(front_env(parent(), &real));
+        assert!(
+            !front
+                .iter()
+                .any(|v| v.starts_with("TMUX=") || v.starts_with("TMUX_PANE=")),
+            "{front:?}"
+        );
+        let mut want = front;
+        want.extend(["TMUX=/t,1,0".to_string(), "TMUX_PANE=%1".to_string()]);
+        want.sort();
+        assert_eq!(sorted(switch_env(parent(), &real)), want);
+    }
+
+    #[test]
     fn a_command_word_as_the_brain_points_to_the_command() {
         let paths = Paths::with_root(Path::new("/nonexistent"));
         assert_eq!(
-            pick_brain(&paths, Some("status")).unwrap_err(),
+            pick_brain(&paths, Some("status"), &How::Flag).unwrap_err(),
             "moa --sandbox opens a brain; run moa status from a moa terminal"
         );
+        // `--sandbox` is named only when it was typed.
+        for how in [How::Real, How::Root("/nonexistent".into())] {
+            assert_eq!(
+                pick_brain(&paths, Some("status"), &how).unwrap_err(),
+                "moa opens a brain; run moa status from a moa terminal",
+                "{how:?}"
+            );
+        }
     }
 
     #[test]
     fn the_line_elsewhere_names_the_command_that_opens_this_brain() {
         let work = BrainName::parse("work").unwrap();
         let default = BrainName::default_brain();
-        let line = |b: &BrainName, sandbox| {
-            elsewhere(b, sandbox)
-                .rsplit_once(": ")
-                .unwrap()
-                .1
-                .to_string()
+        let root = How::Root("/tmp/r".into());
+        let said = |cmd: &str| {
+            format!(
+                "this terminal is inside another terminal server; \
+                 open a new terminal tab and run: {cmd}"
+            )
         };
-        assert_eq!(line(&default, false), "moa");
-        assert_eq!(line(&work, false), "moa work");
-        assert_eq!(line(&default, true), "moa --sandbox");
-        assert_eq!(line(&work, true), "moa --sandbox work");
+        assert_eq!(elsewhere(&default, &How::Real), said("moa"));
+        assert_eq!(elsewhere(&work, &How::Real), said("moa work"));
+        assert_eq!(elsewhere(&default, &How::Flag), said("moa --sandbox"));
+        assert_eq!(elsewhere(&work, &How::Flag), said("moa --sandbox work"));
+        assert_eq!(elsewhere(&default, &root), said("MOA_ROOT=/tmp/r moa"));
+        assert_eq!(elsewhere(&work, &root), said("MOA_ROOT=/tmp/r moa work"));
+    }
+
+    #[test]
+    fn a_server_is_unused_while_only_control_clients_are_attached() {
+        assert!(unused(""));
+        assert!(unused("1 ctl\n"));
+        assert!(!unused("1 ctl\n0 /dev/ttys001\n"));
+        assert!(!unused("0 /dev/ttys001"));
+    }
+
+    /// Roadmap slice 8 item 10: a `moa` whose ensure failed after another `moa` attached to
+    /// the server it made leaves that terminal be. Once no terminal is attached, the server
+    /// goes.
+    #[test]
+    fn a_second_moa_never_kills_a_server_in_use() {
+        let tb = moa_testkit::TempBrain::new(None);
+        let paths = tb.paths();
+        let socket = paths.tmux_socket("default").unwrap();
+        let root = tb.root().to_string_lossy().into_owned();
+        let session = [
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "x",
+            "-c",
+            &root,
+        ];
+        tb.tmux("default", &session).unwrap();
+        let tmux = moa_testkit::tmux_path().unwrap();
+        let mut args: Vec<OsString> = socket.args().into();
+        args.extend(["attach", "-t", "=x"].map(OsString::from));
+        let term = moa_testkit::Terminal::spawn(&tmux, &args, &tb.env(), 80, 24).unwrap();
+        let users = || {
+            tb.tmux("default", &["list-clients", "-F", "#{client_control_mode}"])
+                .map(|out| out.lines().filter(|l| *l == "0").count())
+        };
+        let attached = moa_testkit::wait_for(Duration::from_secs(10), || {
+            (users().ok()? == 1).then_some(())
+        });
+        assert!(attached.is_some(), "the terminal never attached");
+
+        kill_server_if_unused(&paths, &tmux, &socket);
+        assert!(
+            tb.tmux("default", &["has-session", "-t", "=x"]).is_ok(),
+            "the server in use was killed"
+        );
+
+        drop(term);
+        let detached = moa_testkit::wait_for(Duration::from_secs(10), || {
+            (users().ok()? == 0).then_some(())
+        });
+        assert!(detached.is_some(), "the terminal never went");
+        kill_server_if_unused(&paths, &tmux, &socket);
+        let gone = moa_testkit::wait_for(Duration::from_secs(10), || {
+            tb.tmux("default", &["has-session"]).is_err().then_some(())
+        });
+        assert!(gone.is_some(), "the unused server is still there");
     }
 
     #[test]
