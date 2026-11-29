@@ -264,7 +264,7 @@ fn a_failed_second_import_removes_the_first() {
     );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut switch = cmd.spawn().unwrap();
+    let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
             Some(true)
@@ -311,7 +311,7 @@ fn a_hook_between_the_flag_and_the_daemon_lands_once() {
     );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut switch = cmd.spawn().unwrap();
+    let mut switch = Owned::spawn(&mut cmd);
 
     // Paused in the default brain's import: the flag and moa.toml are written, the work
     // brain isn't imported yet and no moa runs.
@@ -565,7 +565,7 @@ fn a_moactl_between_the_flag_and_the_import_starts_no_moa() {
     );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut switch = cmd.spawn().unwrap();
+    let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
             Some(true)
@@ -639,7 +639,7 @@ fn a_failure_after_step_5_is_left_to_switch_back() {
     );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut switch = cmd.spawn().unwrap();
+    let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
             Some(true)

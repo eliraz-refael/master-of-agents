@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use moa_testkit::{ids, wait_for};
 use rusqlite::Connection;
@@ -126,7 +126,7 @@ fn frozen_files(r: &Rig) -> Vec<PathBuf> {
 
 /// A switch paused at its first import (the default brain's), with the flag set and the
 /// spike's consoles stopped.
-fn paused_switch(r: &Rig) -> (Child, PathBuf) {
+fn paused_switch(r: &Rig) -> (Owned, PathBuf) {
     let fifo = r.root().join("pause");
     assert!(
         Command::new("mkfifo")
@@ -137,7 +137,7 @@ fn paused_switch(r: &Rig) -> (Child, PathBuf) {
     );
     let mut cmd = r.command(&[]);
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut switch = cmd.spawn().unwrap();
+    let mut switch = Owned::spawn(&mut cmd);
     let paused = wait_for(LIMIT, || {
         if r.flag().exists() {
             Some(true)
@@ -153,7 +153,7 @@ fn paused_switch(r: &Rig) -> (Child, PathBuf) {
 }
 
 /// What a Ctrl-C does to a switch: it ends where it is, and no undo runs.
-fn cut_short(mut switch: Child) {
+fn cut_short(mut switch: Owned) {
     switch.kill().unwrap();
     switch.wait().unwrap();
 }
@@ -302,7 +302,7 @@ fn switch_back_stops_on_a_leftover_file() {
     );
     let mut cmd = r.back_command();
     cmd.env("MOA_TEST_OFFLINE_PAUSE", &fifo);
-    let mut back = cmd.spawn().unwrap();
+    let mut back = Owned::spawn(&mut cmd);
     // Both spike DBs frozen: the next thing is the default brain's export, which waits.
     let frozen = wait_for(LIMIT, || {
         if frozen_files(&r).len() >= 2 {
@@ -836,7 +836,7 @@ fn no_tmux_stops_switch_back_before_the_freeze() {
         "PATH",
         format!("{}:{}", r.guard().display(), r.root().join("bin").display()),
     );
-    let o = ended(cmd.spawn().unwrap());
+    let o = ended(Owned::spawn(&mut cmd));
     assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
     assert!(
         out(&o).contains("step 1/6 failed: there's no tmux on your PATH"),
@@ -1408,4 +1408,24 @@ fn a_stale_hook_proves_no_spike_setup() {
         ),
         "{stdout}"
     );
+}
+
+/// The rig owns every child it spawns: a test that panics while its switch waits at the
+/// import's pause (here in a thread of its own) leaves no switch running.
+#[test]
+fn a_test_that_panics_leaves_no_switch_behind() {
+    let r = rig();
+    r.spike_servers();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = std::thread::scope(|s| {
+        s.spawn(|| {
+            let (switch, _fifo) = paused_switch(&r);
+            tx.send(switch.id()).unwrap();
+            panic!("a test failing while its switch waits");
+        })
+        .join()
+    });
+    assert!(failed.is_err());
+    let pid = rx.recv().unwrap();
+    assert!(!moa_platform::pid_alive(pid), "the switch {pid} still runs");
 }

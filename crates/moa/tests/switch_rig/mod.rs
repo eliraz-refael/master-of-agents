@@ -338,7 +338,7 @@ impl Rig {
     /// `moa switch back` run to its end: it stops moa's daemons and runs the spike's own
     /// `layout apply`, a loaded runner's time.
     pub fn back(&self) -> Output {
-        ended_within(self.back_command().spawn().unwrap(), LOADED)
+        ended_within(Owned::spawn(&mut self.back_command()), LOADED)
     }
 
     /// The fake ACP adapter a spike console the spike's own `layout apply` starts runs
@@ -390,7 +390,7 @@ impl Rig {
 
     /// `moa switch` run to its end: it starts moa's daemons, a loaded runner's time.
     pub fn switch(&self, more: &[&OsStr]) -> Output {
-        ended_within(self.command(more).spawn().unwrap(), LOADED)
+        ended_within(Owned::spawn(&mut self.command(more)), LOADED)
     }
 
     pub fn flag(&self) -> PathBuf {
@@ -457,8 +457,54 @@ impl Rig {
     }
 }
 
+/// A child the rig spawned, killed and waited for when it is dropped still running: a test
+/// that panics or times out (a switch paused in its import, a `moactl` waiting out a start)
+/// leaves no process behind. The daemons a switch starts are the `TempBrain`'s to stop.
+pub struct Owned(Option<Child>);
+
+impl Owned {
+    pub fn spawn(cmd: &mut Command) -> Owned {
+        Owned(Some(cmd.spawn().unwrap()))
+    }
+
+    /// The child, no longer owned: the caller waits for it.
+    fn into_child(mut self) -> Child {
+        self.0.take().unwrap()
+    }
+}
+
+impl From<Child> for Owned {
+    fn from(child: Child) -> Owned {
+        Owned(Some(child))
+    }
+}
+
+impl std::ops::Deref for Owned {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for Owned {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
 /// `child` run to its end, or killed when it hasn't ended within the limit.
-pub fn ended(child: Child) -> Output {
+pub fn ended(child: impl Into<Owned>) -> Output {
     ended_within(child, LIMIT)
 }
 
@@ -467,14 +513,15 @@ pub fn ended(child: Child) -> Output {
 pub const LOADED: Duration = Duration::from_secs(60);
 
 /// [`ended`], with its own deadline.
-pub fn ended_within(mut child: Child, limit: Duration) -> Output {
+pub fn ended_within(child: impl Into<Owned>, limit: Duration) -> Output {
+    let mut child = child.into();
     let done = wait_for(limit, || child.try_wait().unwrap());
     if done.is_none() {
         let _ = child.kill();
-        let o = child.wait_with_output().unwrap();
+        let o = child.into_child().wait_with_output().unwrap();
         panic!("still running after {limit:?}: {}{}", out(&o), err(&o));
     }
-    child.wait_with_output().unwrap()
+    child.into_child().wait_with_output().unwrap()
 }
 
 /// How many switches' folders `switch/` holds (beside its `current`).
@@ -500,16 +547,16 @@ pub fn forwarded_stop(r: &Rig, db: &Path, conv: &str) {
         "cwd": r.root().join("private/lantern"),
         "transcript_path": r.root().join("nowhere.jsonl"),
     });
-    let mut child = Command::new(MOA)
-        .env_clear()
-        .envs(r.tb.env())
-        .env("MOA_DB", db)
-        .args(["hook", "claude", "--from-spike"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = Owned::spawn(
+        Command::new(MOA)
+            .env_clear()
+            .envs(r.tb.env())
+            .env("MOA_DB", db)
+            .args(["hook", "claude", "--from-spike"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     child
         .stdin
         .take()
