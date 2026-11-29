@@ -9,8 +9,7 @@ use moa_core::config::BrainName;
 use moa_daemon::clock::SystemClock;
 use moa_daemon::{DaemonError, Exec, Ready, RunOptions, daemon_exe, load_config_with_text, run};
 use moa_platform::{
-    Inherited, Paths, PathsError, WallAlarm, ZoneWatch, build_id, close_inherited_except,
-    take_inherited,
+    Inherited, Paths, WallAlarm, ZoneWatch, build_id, close_inherited_except, take_inherited,
 };
 
 /// How many events a slow console may fall behind by before it is sent a fresh snapshot.
@@ -89,13 +88,6 @@ async fn go(args: &DaemonArgs, inherited: Option<Inherited>) -> ExitCode {
     };
     let paths = match Paths::from_env().and_then(|p| p.check_live().map(|()| p)) {
         Ok(p) => p,
-        // L8: no flag is a refusal, not a failure. It exits 0, so a service left registered
-        // isn't started again and again (launchd's `SuccessfulExit=false`, systemd's
-        // `Restart=on-failure`).
-        Err(e @ PathsError::NotSwitchedOver) => {
-            let _ = fail(notify, &e.to_string());
-            return ExitCode::SUCCESS;
-        }
         Err(e) => return fail(notify, &e.to_string()),
     };
     // With the text it was read from: the daemon's watch on moa.toml starts from it.

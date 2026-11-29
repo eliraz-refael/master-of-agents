@@ -361,7 +361,7 @@ pub fn refuse_outside_tmp_under_test(home: &Path) -> Result<(), PathsError> {
 }
 
 /// Run by the test runner: nextest sets `NEXTEST`, which a daemon a test starts keeps.
-fn under_test() -> bool {
+pub(crate) fn under_test() -> bool {
     std::env::var_os("NEXTEST").is_some()
 }
 

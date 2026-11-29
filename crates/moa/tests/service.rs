@@ -94,8 +94,9 @@ fn a_nix_store_exe_is_refused() {
     );
 }
 
-/// `moa service install` against the root as the real home (`HOME`, no `MOA_ROOT`), with
-/// `PATH` an empty folder: neither launchctl nor systemctl can be reached from here.
+/// `moa service install` against the root as the real home (`HOME`, no `MOA_ROOT`). Two
+/// guards keep launchctl and systemctl out of reach: the runner's `NEXTEST`, passed on so
+/// the service tripwire holds in the child, and `PATH` an empty folder.
 fn install_at_home(tb: &TempBrain) -> Output {
     service_at_home(tb, &["install", "--exe", "/opt/moa"])
 }
@@ -105,10 +106,12 @@ fn service_at_home(tb: &TempBrain, args: &[&str]) -> Output {
     let empty = tb.root().join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
     assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    let nextest = std::env::var_os("NEXTEST").expect("run the tests with cargo nextest");
     Command::new(MOA)
         .arg("service")
         .args(args)
         .env_clear()
+        .env("NEXTEST", nextest)
         .env("HOME", tb.root())
         .env("PATH", &empty)
         .current_dir(tb.root())
@@ -131,9 +134,14 @@ fn without_moa_root_it_is_the_d20_line() {
     assert!(!tb.root().join(".local").exists());
 }
 
+/// The service tripwire's line: under the test runner, launchctl and systemctl are never
+/// run, so no test reaches the developer's own services.
+const UNDER_TEST: &str = "moa won't register a service under the test runner";
+
 /// D20, L8: with the flag, an install for the real home goes to the service manager, which
-/// a `PATH` with nothing in it can't reach: the first command that must work is the one
-/// that fails, the file is taken back, and the log folder launchd needs was made first.
+/// the tests never reach: the tripwire refuses before anything is run (and `PATH` is an
+/// empty folder, a second guard). The file is taken back, and the log folder launchd needs
+/// was made first.
 #[test]
 fn service_install_without_moa_root_reaches_no_manager() {
     let tb = TempBrain::new(None);
@@ -142,17 +150,7 @@ fn service_install_without_moa_root_reaches_no_manager() {
     std::fs::write(state.join("v1-live"), "/opt/moa\n").unwrap();
     let o = install_at_home(&tb);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    let want = if cfg!(target_os = "macos") {
-        "launchctl bootstrap"
-    } else {
-        "systemctl --user daemon-reload"
-    };
-    let line = err(&o);
-    assert!(line.starts_with(want), "{line}");
-    // Not found (ENOENT): the manager was never run. One that ran and failed would say
-    // `… failed (exit status: …)` instead.
-    assert!(line.ends_with("(os error 2)"), "{line}");
-    assert_eq!(line.lines().count(), 1, "{line}");
+    assert_eq!(err(&o), UNDER_TEST);
     let file = if cfg!(target_os = "macos") {
         tb.root()
             .join("Library/LaunchAgents/moa.daemon.default.plist")
@@ -164,38 +162,25 @@ fn service_install_without_moa_root_reaches_no_manager() {
 }
 
 /// Removing a registration is always safe, so `uninstall` needs no flag: a service whose
-/// flag went missing (its daemon refusing at every start) can still be taken off. A manager
-/// that can't be reached (a `PATH` with nothing in it) doesn't keep the file: it is removed,
-/// and the line says the manager wasn't told.
+/// flag went missing (its daemon refusing at every start) can still be taken off. Here the
+/// tripwire stands for a manager that can't be reached: the file stays, so another
+/// uninstall can take the registration off.
 #[test]
-fn uninstall_without_the_flag_removes_the_service() {
+fn uninstall_without_the_flag_keeps_the_file_it_cant_unregister() {
     let tb = TempBrain::new(None);
-    let (file, manager, cmd) = if cfg!(target_os = "macos") {
-        (
-            tb.root()
-                .join("Library/LaunchAgents/moa.daemon.default.plist"),
-            "launchd",
-            "launchctl",
-        )
+    let file = if cfg!(target_os = "macos") {
+        tb.root()
+            .join("Library/LaunchAgents/moa.daemon.default.plist")
     } else {
-        (
-            tb.root().join(".config/systemd/user/moa-default.service"),
-            "systemd",
-            "systemctl",
-        )
+        tb.root().join(".config/systemd/user/moa-default.service")
     };
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "installed before the flag went\n").unwrap();
     assert!(!tb.root().join(".local/state/moa/v1-live").exists());
     let o = service_at_home(&tb, &["uninstall"]);
-    assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(
-        String::from_utf8_lossy(&o.stdout).trim(),
-        format!(
-            "removed {}; not unregistered from {manager}: {cmd} wasn't found",
-            file.display()
-        )
-    );
-    assert!(!file.exists());
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(err(&o), UNDER_TEST);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "");
+    assert!(file.exists());
     assert!(!tb.root().join(".local").exists());
 }

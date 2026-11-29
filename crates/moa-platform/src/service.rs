@@ -8,10 +8,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
-use crate::paths::{Paths, PathsError, ensure_private_dir, which};
+use crate::paths::{Paths, PathsError, ensure_private_dir, under_test};
 use crate::spawn::Spawner;
 use crate::sys;
 
@@ -22,8 +22,14 @@ pub enum ServiceError {
     NotAllowed(PathsError),
     /// The log folder couldn't be made, or isn't a private folder of ours.
     LogDir(PathsError),
+    /// The tripwire: under the test runner, launchctl and systemctl are never run, so a test
+    /// can't reach the developer's own services (whose launchd label no test's home changes).
+    UnderTest,
     Io(io::Error),
 }
+
+/// What [`ServiceError::UnderTest`] says.
+pub const UNDER_TEST: &str = "moa won't register a service under the test runner";
 
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,6 +41,7 @@ impl fmt::Display for ServiceError {
             ),
             Self::NotAbsolute(p) => write!(f, "--exe must be a full path, not {}", p.display()),
             Self::NotAllowed(e) | Self::LogDir(e) => write!(f, "{e}"),
+            Self::UnderTest => f.write_str(UNDER_TEST),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -45,7 +52,7 @@ impl std::error::Error for ServiceError {
         match self {
             Self::NotAllowed(e) | Self::LogDir(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::NixStore | Self::NotAbsolute(_) => None,
+            Self::NixStore | Self::NotAbsolute(_) | Self::UnderTest => None,
         }
     }
 }
@@ -196,9 +203,13 @@ pub fn systemd_unit(exe: &Path, brain: &str, _paths: &Paths, path_env: &OsStr) -
 #[derive(Debug, PartialEq, Eq)]
 struct Step {
     args: Vec<String>,
+    /// Whether its failure, or its not being found at all, is let pass.
     ignore_failure: bool,
     /// How many times to try it (a failure is only final after the last).
     tries: u32,
+    /// When it ran and failed, it still counts as done if this command fails as well:
+    /// `launchctl print` of the job, which fails once nothing of it is loaded.
+    done_if_fails: Option<Vec<String>>,
 }
 
 /// `launchctl bootstrap` right after a `bootout` can fail while the old job tears down.
@@ -210,6 +221,7 @@ fn step(args: &[&str], ignore_failure: bool) -> Step {
         args: args.iter().map(|a| a.to_string()).collect(),
         ignore_failure,
         tries: 1,
+        done_if_fails: None,
     }
 }
 
@@ -259,24 +271,59 @@ fn install_plan(
     install_steps(mac, uid, brain, file)
 }
 
-/// What to run once a failed registration has put the file back as it was (or removed a
-/// new one): systemd reloads, so the unit it holds in memory is the one on disk again, not
-/// the changed one its first reload read. Its failure doesn't hide the registration's.
-/// launchd reads the file only at a bootstrap, so it needs nothing.
-fn rollback_steps(mac: bool) -> Vec<Step> {
-    if mac {
-        Vec::new()
-    } else {
-        vec![step(&["systemctl", "--user", "daemon-reload"], true)]
+/// What to run when a registration failed, so what was there before runs again: before the
+/// file is put back as it was (or a new one removed), and after. Their failures don't hide
+/// the registration's.
+/// - systemd, a new unit: `disable` takes off the wants link `enable --now` may have left,
+///   then a reload forgets the unit.
+/// - systemd, a changed unit: a reload reads the old file again, and a restart runs the old
+///   daemon.
+/// - launchd, a changed job: `bootout` already stopped the old one, so the old file is
+///   bootstrapped again. A new job's failed bootstrap loaded nothing.
+fn rollback_steps(
+    existed: bool,
+    mac: bool,
+    uid: u32,
+    brain: &str,
+    file: &Path,
+) -> (Vec<Step>, Vec<Step>) {
+    let unit = unit_name(brain);
+    match (mac, existed) {
+        (true, false) => (vec![], vec![]),
+        (true, true) => {
+            let domain = format!("gui/{uid}");
+            let file = file.to_string_lossy();
+            (
+                vec![],
+                vec![step(&["launchctl", "bootstrap", &domain, &file], true)],
+            )
+        }
+        (false, false) => (
+            vec![step(&["systemctl", "--user", "disable", &unit], true)],
+            vec![step(&["systemctl", "--user", "daemon-reload"], true)],
+        ),
+        (false, true) => (
+            vec![],
+            vec![
+                step(&["systemctl", "--user", "daemon-reload"], true),
+                step(&["systemctl", "--user", "restart", &unit], true),
+            ],
+        ),
     }
 }
 
-/// What to run to unregister: before the file is removed, and after. systemd reloads once
-/// the file is gone, so it forgets the unit.
+/// What to run to unregister: before the file is removed, which must work, and after.
+/// launchd's `bootout` fails when nothing is loaded, so then the job must be gone
+/// (`launchctl print` fails too). systemd reloads once the file is gone, so it forgets the
+/// unit.
 fn uninstall_steps(mac: bool, uid: u32, brain: &str) -> (Vec<Step>, Vec<Step>) {
     if mac {
         let target = format!("gui/{uid}/{}", label(brain));
-        (vec![step(&["launchctl", "bootout", &target], true)], vec![])
+        let bootout = Step {
+            done_if_fails: Some(vec!["launchctl".into(), "print".into(), target.clone()]),
+            ..step(&["launchctl", "bootout", &target], false)
+        };
+        (vec![bootout], vec![])
     } else {
         let unit = unit_name(brain);
         (
@@ -289,7 +336,12 @@ fn uninstall_steps(mac: bool, uid: u32, brain: &str) -> (Vec<Step>, Vec<Step>) {
     }
 }
 
+/// Runs `steps` in order; the first failure that matters is the error. Under the test
+/// runner nothing is run at all ([`ServiceError::UnderTest`]).
 fn run_steps(steps: &[Step]) -> Result<(), ServiceError> {
+    if !steps.is_empty() && under_test() {
+        return Err(ServiceError::UnderTest);
+    }
     for s in steps {
         let name = s.args[..s.args.len().min(3)].join(" ");
         let mut last = None;
@@ -297,14 +349,19 @@ fn run_steps(steps: &[Step]) -> Result<(), ServiceError> {
             if attempt > 0 {
                 std::thread::sleep(RETRY_DELAY);
             }
-            let mut cmd = Command::new(&s.args[0]);
-            cmd.args(&s.args[1..]);
-            match Spawner.spawn(&mut cmd).and_then(|mut c| c.wait()) {
+            match run(&s.args) {
                 Ok(status) if status.success() => {
                     last = None;
                     break;
                 }
-                Ok(status) => last = Some(io::Error::other(format!("{name} failed ({status})"))),
+                Ok(status) => {
+                    let gone = |c: &Vec<String>| run(c).is_ok_and(|st| !st.success());
+                    if s.done_if_fails.as_ref().is_some_and(gone) {
+                        last = None;
+                        break;
+                    }
+                    last = Some(io::Error::other(format!("{name} failed ({status})")));
+                }
                 Err(e) => last = Some(io::Error::new(e.kind(), format!("{name}: {e}"))),
             }
         }
@@ -315,6 +372,14 @@ fn run_steps(steps: &[Step]) -> Result<(), ServiceError> {
         }
     }
     Ok(())
+}
+
+/// Runs `args`, found on `PATH` as `Command` finds it: how it exited, or why it couldn't be
+/// run.
+fn run(args: &[String]) -> io::Result<ExitStatus> {
+    let mut cmd = Command::new(&args[0]);
+    cmd.args(&args[1..]);
+    Spawner.spawn(&mut cmd)?.wait()
 }
 
 fn service_file(paths: &Paths, brain: &str, mac: bool) -> PathBuf {
@@ -348,11 +413,6 @@ fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
 
 fn manager(mac: bool) -> &'static str {
     if mac { "launchd" } else { "systemd" }
-}
-
-/// The command that talks to [`manager`].
-fn manager_program(mac: bool) -> &'static str {
-    if mac { "launchctl" } else { "systemctl" }
 }
 
 /// Writes the brain's service file and registers it (only for the real home), with the
@@ -394,15 +454,19 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
             message,
         });
     }
-    let plan = install_plan(same, old.is_some(), mac, sys::current_uid(), brain, &file);
+    let uid = sys::current_uid();
+    let plan = install_plan(same, old.is_some(), mac, uid, brain, &file);
     if let Err(e) = run_steps(&plan) {
         // Put the file back as it was, so running install again registers it rather than
-        // finding it unchanged and saying "already installed".
+        // finding it unchanged and saying "already installed", and what ran before runs
+        // again.
+        let (before, after) = rollback_steps(old.is_some(), mac, uid, brain, &file);
+        let _ = run_steps(&before);
         let _ = match &old {
             Some(old) => write_atomic(&file, old),
             None => fs::remove_file(&file),
         };
-        let _ = run_steps(&rollback_steps(mac));
+        let _ = run_steps(&after);
         return Err(e);
     }
     let message = format!(
@@ -422,6 +486,20 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
 /// service whose flag went missing must still come off.
 pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceError> {
     let mac = cfg!(target_os = "macos");
+    uninstall_with(paths, brain, mac, sys::current_uid(), &run_steps)
+}
+
+/// [`uninstall`], with `run` to run the manager's commands. The file is removed only once
+/// unregistering worked: a file removed while the manager still holds its job would leave a
+/// registration no moa command can take off (another uninstall finds "not installed"). So
+/// a manager that fails, or can't be found, fails the uninstall, which can then be run again.
+fn uninstall_with(
+    paths: &Paths,
+    brain: &str,
+    mac: bool,
+    uid: u32,
+    run: &dyn Fn(&[Step]) -> Result<(), ServiceError>,
+) -> Result<ServiceOutcome, ServiceError> {
     let file = service_file(paths, brain, mac);
     if !file.exists() {
         return Ok(ServiceOutcome {
@@ -430,49 +508,31 @@ pub fn uninstall(paths: &Paths, brain: &str) -> Result<ServiceOutcome, ServiceEr
             message: "not installed".into(),
         });
     }
-    if paths.is_sandboxed() {
-        fs::remove_file(&file)?;
-        let message = format!(
+    let real = !paths.is_sandboxed();
+    let (before, after) = if real {
+        uninstall_steps(mac, uid, brain)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    run(&before)?;
+    fs::remove_file(&file)?;
+    // The unit is already disabled and its file gone: a failed reload only leaves systemd
+    // remembering it until its next one, so it doesn't fail the uninstall (which, run
+    // again, would find nothing to remove).
+    let reload = run(&after).err();
+    let message = if real {
+        let note = reload.map_or_else(String::new, |e| format!(" ({e})"));
+        format!(
+            "removed {}; unregistered from {}{note}",
+            file.display(),
+            manager(mac)
+        )
+    } else {
+        format!(
             "sandbox: removed {}; nothing to unregister from {}",
             file.display(),
             manager(mac)
-        );
-        return Ok(ServiceOutcome {
-            file,
-            registered: false,
-            message,
-        });
-    }
-    let (before, after) = uninstall_steps(mac, sys::current_uid(), brain);
-    // A manager that can't be reached, or won't let go of the unit, doesn't keep its file:
-    // the file goes, as asked, and the line says the manager wasn't told. (launchd's
-    // `bootout` fails when nothing is loaded, so only its absence is heard of.)
-    let program = manager_program(mac);
-    let unregistered = if which(program, std::env::var_os("PATH").as_deref()).is_some() {
-        run_steps(&before).map_err(|e| e.to_string())
-    } else {
-        Err(format!("{program} wasn't found"))
-    };
-    fs::remove_file(&file)?;
-    let message = match unregistered {
-        Ok(()) => {
-            // The unit is already disabled and its file gone: a failed reload only leaves
-            // systemd remembering it until its next one, so it doesn't fail the uninstall
-            // (which, run again, would find nothing to remove).
-            let note = run_steps(&after)
-                .err()
-                .map_or_else(String::new, |e| format!(" ({e})"));
-            format!(
-                "removed {}; unregistered from {}{note}",
-                file.display(),
-                manager(mac)
-            )
-        }
-        Err(why) => format!(
-            "removed {}; not unregistered from {}: {why}",
-            file.display(),
-            manager(mac)
-        ),
+        )
     };
     Ok(ServiceOutcome {
         file,
@@ -542,22 +602,59 @@ mod tests {
                 ),
             ]
         );
-        // A failed registration puts the file back, then systemd reloads it, so the unit it
-        // holds is the one on disk again. Whether it reloads or not, the failure said is
-        // the registration's. launchd reads the file only at a bootstrap.
-        assert_eq!(rollback_steps(true), vec![]);
+        // A failed registration: what runs before the file is put back (or a new one
+        // removed), and after, so what ran before runs again. None of it can fail the
+        // install: the failure said is the registration's.
+        let rollback = |existed, mac| rollback_steps(existed, mac, 501, "work", f);
+        assert_eq!(rollback(false, true), (vec![], vec![]));
         assert_eq!(
-            rollback_steps(false),
-            vec![step(&["systemctl", "--user", "daemon-reload"], true)]
+            rollback(true, true),
+            (
+                vec![],
+                vec![step(
+                    &["launchctl", "bootstrap", "gui/501", &f.to_string_lossy()],
+                    true
+                )]
+            )
         );
-        // Before the file is removed, and after.
+        // A new unit's wants link goes, then systemd forgets the unit.
+        assert_eq!(
+            rollback(false, false),
+            (
+                vec![step(
+                    &["systemctl", "--user", "disable", "moa-work.service"],
+                    true
+                )],
+                vec![step(&["systemctl", "--user", "daemon-reload"], true)]
+            )
+        );
+        // A changed unit: the old file is read again and its daemon runs.
+        assert_eq!(
+            rollback(true, false),
+            (
+                vec![],
+                vec![
+                    step(&["systemctl", "--user", "daemon-reload"], true),
+                    step(
+                        &["systemctl", "--user", "restart", "moa-work.service"],
+                        true
+                    ),
+                ]
+            )
+        );
+        // Before the file is removed, which must work, and after. A `bootout` that fails
+        // still counts when the job is gone (`print` fails too): nothing was loaded.
         assert_eq!(
             uninstall_steps(true, 501, "work"),
             (
-                vec![step(
-                    &["launchctl", "bootout", "gui/501/moa.daemon.work"],
-                    true
-                )],
+                vec![Step {
+                    done_if_fails: Some(vec![
+                        "launchctl".into(),
+                        "print".into(),
+                        "gui/501/moa.daemon.work".into()
+                    ]),
+                    ..step(&["launchctl", "bootout", "gui/501/moa.daemon.work"], false)
+                }],
                 vec![]
             )
         );
@@ -584,20 +681,97 @@ mod tests {
                 all.extend(install_plan(same, existed, mac, 501, "work", f));
             }
             let (before, after) = uninstall_steps(mac, 501, "work");
-            // Uninstall looks for the manager's program before it runs these.
-            for s in before.iter().chain(&after) {
-                assert_eq!(s.args[0], manager_program(mac), "{:?}", s.args);
-            }
             all.extend(before);
             all.extend(after);
-            all.extend(rollback_steps(mac));
+            for existed in [false, true] {
+                let (before, after) = rollback_steps(existed, mac, 501, "work", f);
+                all.extend(before);
+                all.extend(after);
+            }
         }
-        for s in &all {
+        for args in all
+            .iter()
+            .flat_map(|s| [Some(&s.args), s.done_if_fails.as_ref()])
+        {
+            let Some(args) = args else { continue };
             assert!(
-                ["launchctl", "systemctl"].contains(&s.args[0].as_str()),
-                "{:?}",
-                s.args
+                ["launchctl", "systemctl"].contains(&args[0].as_str()),
+                "{args:?}"
             );
+        }
+    }
+
+    /// L8's tripwire for services: under the test runner no command is run at all, whatever
+    /// it is and whatever `PATH` holds.
+    #[test]
+    fn nothing_is_run_under_the_test_runner() {
+        assert!(
+            std::env::var_os("NEXTEST").is_some(),
+            "run with cargo nextest"
+        );
+        let missing = "/nonexistent/moa-no-such-program";
+        let e = run_steps(&[step(&[missing], false)]).unwrap_err();
+        assert!(matches!(e, ServiceError::UnderTest), "{e}");
+        assert_eq!(e.to_string(), UNDER_TEST);
+        assert!(run_steps(&[]).is_ok());
+    }
+
+    /// The real home's uninstall, with `run` standing in for the manager.
+    fn uninstall_at(
+        mac: bool,
+        run: &dyn Fn(&[Step]) -> Result<(), ServiceError>,
+    ) -> (
+        PathBuf,
+        Result<ServiceOutcome, ServiceError>,
+        tempfile::TempDir,
+    ) {
+        let home = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let paths = Paths::from_vars(None, Some(home.path().into()), 1000).unwrap();
+        assert!(!paths.is_sandboxed());
+        let file = service_file(&paths, "work", mac);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "installed\n").unwrap();
+        let out = uninstall_with(&paths, "work", mac, 501, run);
+        (file, out, home)
+    }
+
+    /// A manager that won't let go of the job, or can't be found, keeps the file, so another
+    /// uninstall can take the registration off.
+    #[test]
+    fn an_uninstall_that_cant_unregister_keeps_the_file() {
+        for mac in [true, false] {
+            let refuse = |steps: &[Step]| {
+                if steps.is_empty() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "not found").into())
+                }
+            };
+            let (file, out, _home) = uninstall_at(mac, &refuse);
+            assert_eq!(out.unwrap_err().to_string(), "not found", "mac {mac}");
+            assert!(file.exists(), "mac {mac}");
+
+            let (before, after) = uninstall_steps(mac, 501, "work");
+            let ran = std::cell::RefCell::new(Vec::new());
+            let ok = |steps: &[Step]| {
+                ran.borrow_mut()
+                    .extend(steps.iter().map(|s| s.args.clone()));
+                Ok(())
+            };
+            let (file, out, _home) = uninstall_at(mac, &ok);
+            let out = out.unwrap();
+            assert!(!file.exists(), "mac {mac}");
+            let manager = if mac { "launchd" } else { "systemd" };
+            assert_eq!(
+                out.message,
+                format!("removed {}; unregistered from {manager}", file.display())
+            );
+            let want: Vec<_> = before
+                .iter()
+                .chain(&after)
+                .map(|s| s.args.clone())
+                .collect();
+            assert_eq!(*ran.borrow(), want, "mac {mac}");
         }
     }
 }
