@@ -13,7 +13,6 @@ use std::io::Write as _;
 use std::path::Path;
 
 use moa_agents::claude::find_transcript;
-use moa_core::UtcMs;
 use moa_core::config::BrainName;
 use moa_platform::Paths;
 use moa_store::Store;
@@ -210,13 +209,10 @@ fn rehearse_into(at: &SpikeBrainAt, s: &Survey, r: &mut Rehearsal) -> Result<(),
         s.account_map()
             .map_err(|e| rehearsal(format!("number the {b} brain's accounts"), &e))
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
     let env = ImportEnv {
         tz: tz.clone(),
         tz_spec,
-        now: UtcMs(now),
+        now: adopt::now(),
         brain: b.to_string(),
         accounts: accounts()?,
         ids: IdSource::Derived,

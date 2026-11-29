@@ -279,8 +279,8 @@ fn immutable_uri(path: &Path) -> String {
 }
 
 /// Copies the spike DB to `dest` with `VACUUM INTO`, through [`read_spike`], and checks the
-/// copy (`PRAGMA quick_check`): a copy that fails it is [`ImportError::Changed`]. On
-/// `Changed` the copy, and any file beside it, is removed. The spike DB is never created or
+/// copy (`PRAGMA quick_check`): a copy that fails it is [`ImportError::Changed`]. On any
+/// error after `dest` is found free, the copy, and any file beside it, is removed. The spike DB is never created or
 /// changed: a missing one is `SpikeMissing`. Rows that live only in its `-wal` are copied.
 pub fn snapshot_spike(src: &Path, dest: &Path) -> Result<(), ImportError> {
     snapshot_spike_with(src, dest, Seen::of)
@@ -322,7 +322,8 @@ fn snapshot_spike_with(
             Err(ImportError::Changed)
         }
     });
-    if let Err(ImportError::Changed) = &checked {
+    // Whatever stopped it, a copy that isn't checked whole is this run's to remove.
+    if checked.is_err() {
         remove();
     }
     checked

@@ -258,16 +258,21 @@ fn backups_for(db: &Path) -> PathBuf {
         .join("backups")
 }
 
+/// The wall clock now, as an import records it.
+pub fn now() -> UtcMs {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    UtcMs(ms)
+}
+
 pub fn adopt(args: &AdoptArgs) -> Result<(), String> {
     let (tz, tz_spec) = zone(args.tz.as_deref())?;
     let accounts = accounts(&args.accounts)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
     let env = ImportEnv {
         tz,
         tz_spec,
-        now: UtcMs(now),
+        now: now(),
         brain: args.brain.clone(),
         accounts,
         ids: IdSource::Derived,

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use jiff::tz::TimeZone;
 use moa_core::config::{Config, ConfigError};
+// The home folder as `~`: the home's path carries the login name.
+use moa_core::folders::tilde;
 use moa_platform::Paths;
 use moa_platform::service::{self, ServiceError};
 use moa_store::accounts::{AccountMap, ResolvedAccount};
@@ -198,7 +200,10 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
         Err(e) => return Err(e.to_string()),
     };
     let (at, beside) = match (names, given.is_some()) {
-        (true, _) => (format!("at {}", tilde(&exe, home)), tilde(&exe, home)),
+        (true, _) => {
+            let shown = tilde(&exe.to_string_lossy(), home);
+            (format!("at {shown}"), shown)
+        }
         (false, true) => (
             "where --exe points".to_string(),
             "the moa --exe names".to_string(),
@@ -215,14 +220,6 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
     match (std::fs::canonicalize(&exe), std::fs::canonicalize(&moactl)) {
         (Ok(a), Ok(b)) if a == b => Ok(exe),
         _ => Err(format!("put a moactl link beside {beside} first")),
-    }
-}
-
-/// `p` with the home folder as `~`: the home's path carries the login name.
-fn tilde(p: &Path, home: &Path) -> String {
-    match p.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => p.display().to_string(),
     }
 }
 

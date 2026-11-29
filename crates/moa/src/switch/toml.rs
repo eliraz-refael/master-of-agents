@@ -511,10 +511,25 @@ impl Proposal {
                     .map(|b| (shown(&b.spike_db), "(the spike's DB)".to_string())),
             )
             .collect();
+        words.retain(|(w, _)| !w.is_empty());
         words.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
-        words
-            .into_iter()
-            .fold(text.to_string(), |t, (w, l)| t.replace(&w, &l))
+        // One pass, longest match first at each place: a label put in is never matched
+        // again, so a name that is part of a label (or of another name) can't garble it.
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            match words.iter().find(|(w, _)| rest.starts_with(w.as_str())) {
+                Some((w, l)) => {
+                    out.push_str(l);
+                    rest = &rest[w.len()..];
+                }
+                None => {
+                    out.push(c);
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        out
     }
 
     /// The moa.toml text, as the switch writes it.
