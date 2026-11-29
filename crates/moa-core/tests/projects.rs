@@ -1,5 +1,8 @@
 //! `project show|add` on the typical brain (today is Sunday 2026-11-15, noon in New York).
 
+mod common;
+
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::date;
@@ -10,9 +13,11 @@ use moa_core::effect::{Effect, Input, Publish, handle_checked, reply_of};
 use moa_core::model::{ProjectId, ProjectStatus, SessionId};
 use moa_core::op::{ConnId, Done, Op, ReqId};
 use moa_core::publish::CoreEvent;
-use moa_core::state::{CallerInfo, State};
+use moa_core::state::{CallerInfo, Deps, Snapshot, State};
 use moa_testkit::brain::{TypicalBrain, run};
 use moa_testkit::ids::*;
+
+use common::{PLUGIN, changes, link_up, send};
 
 fn typical() -> (TypicalBrain, State) {
     let b = TypicalBrain::new();
@@ -392,4 +397,211 @@ fn project_add_refuses_a_folder_a_more_specific_brain_owns() {
             b.home.join("notes").display()
         )
     );
+}
+
+// ---------- canonical folders (L14) ----------
+
+thread_local! {
+    /// Every path `counted` was asked for, in this test's thread.
+    static CANONICAL_CALLS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The shell's canonical form, counted: `Deps.canonical` is a `fn`, so the count is a static.
+fn counted(p: &Path) -> PathBuf {
+    CANONICAL_CALLS.with(|c| c.borrow_mut().push(p.to_path_buf()));
+    moa_platform::canonical(p)
+}
+
+/// The paths `counted` was asked for since the last call.
+fn calls() -> Vec<PathBuf> {
+    CANONICAL_CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// Brain `default` over `~/private`, opening with `acct-a`.
+const TOML: &str = r#"
+[brains.default]
+folders = ["~/private"]
+open_account = "acct-a"
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-acct-a"
+launcher = "/opt/claude"
+"#;
+
+/// `b` under [`TOML`], started from `snapshot` with the counting `canonical`, and what its
+/// start said. The config's folders are made canonical first, as the daemon's config loader
+/// does; the count starts at `Startup`.
+fn counted_state(b: &TypicalBrain, snapshot: Snapshot) -> (State, Vec<Effect>) {
+    let mut config = Config::parse(TOML, &b.home).unwrap();
+    config.canonicalize_with(counted);
+    let deps = Deps {
+        canonical: counted,
+        home: b.home.clone(),
+        session_plugin: PathBuf::from(PLUGIN),
+        ..Deps::default()
+    };
+    let mut st = State::new(BrainName::default_brain(), config).with_deps(deps);
+    calls();
+    let fx = handle_checked(&mut st, Input::Startup(Box::new(snapshot)), b.now());
+    (st, fx)
+}
+
+fn open_op(path: &Path) -> Op {
+    Op::SessionOpen {
+        path: path.to_path_buf(),
+        account: None,
+        title: None,
+        group: None,
+        prompt: None,
+        bg: false,
+    }
+}
+
+/// The project of the one session the effects save.
+fn opened_project(fx: &[Effect]) -> Option<ProjectId> {
+    let sessions: Vec<_> = changes(fx)
+        .into_iter()
+        .filter_map(|c| match c {
+            Change::Session(s) => Some(s.project_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sessions.len(), 1, "{fx:?}");
+    sessions[0]
+}
+
+#[test]
+fn canonical_runs_once_per_project_at_start() {
+    let b = TypicalBrain::new();
+    let (mut st, _) = counted_state(&b, b.snapshot());
+    let stored: Vec<PathBuf> = st
+        .projects()
+        .filter_map(|p| p.path.as_deref().map(PathBuf::from))
+        .collect();
+    assert_eq!(
+        stored.len(),
+        2,
+        "Lantern and Tidepool have folders, Driftwood none"
+    );
+    // Once per project with a folder, at `Startup`.
+    let mut at_start = calls();
+    at_start.sort();
+    let mut want = stored.clone();
+    want.sort();
+    assert_eq!(at_start, want);
+    for p in st.projects() {
+        let want = p
+            .path
+            .as_deref()
+            .map(|q| moa_platform::canonical(Path::new(q)));
+        assert_eq!(
+            st.project_dir(p.id).map(Path::to_path_buf),
+            want,
+            "{}",
+            p.name
+        );
+    }
+
+    // `project add` makes its typed path canonical, once, and no stored one again.
+    let harbour = lantern(&b).join("harbour");
+    ok(&mut st, add("Harbour", &harbour, None), &b.now());
+    assert_eq!(calls(), std::slice::from_ref(&harbour));
+    let id = st.projects().find(|p| p.name == "Harbour").unwrap().id;
+    assert_eq!(
+        st.project_dir(id),
+        Some(moa_platform::canonical(&harbour).as_path())
+    );
+    // A refused duplicate is the same: its own path, once.
+    let theirs = lantern(&b);
+    assert!(err(&mut st, add("Again", &theirs, None), &b.now()).starts_with("there's already"));
+    assert_eq!(calls(), std::slice::from_ref(&theirs));
+
+    // A session opened in a project's folder finds it without making any stored folder
+    // canonical.
+    link_up(&b, &mut st);
+    calls();
+    let fx = send(&b, &mut st, 1, open_op(&theirs.join("src")));
+    let lantern_id = st.projects().find(|p| p.name == "Lantern").unwrap().id;
+    assert_eq!(opened_project(&fx), Some(lantern_id));
+    let asked = calls();
+    for folder in stored.iter().chain([&harbour]) {
+        assert!(
+            !asked.contains(folder),
+            "{} again: {asked:?}",
+            folder.display()
+        );
+    }
+}
+
+/// Roadmap slice 8, the third spelling: a project imported from the spike as
+/// `<root>/link/lantern`, where `link` is a link to `real`, and a session in
+/// `<root>/real/lantern/src` as the shell spells it.
+fn third_spelling() -> (TypicalBrain, State, Vec<Effect>, PathBuf, ProjectId) {
+    let b = TypicalBrain::new();
+    let root = b.home.join("private");
+    std::fs::create_dir_all(root.join("real/lantern/src")).unwrap();
+    std::os::unix::fs::symlink("real", root.join("link")).unwrap();
+    let linked = root.join("link/lantern");
+    let mut snapshot = b.snapshot();
+    let lantern = snapshot
+        .projects
+        .iter_mut()
+        .find(|p| p.name == "Lantern")
+        .unwrap();
+    lantern.path = Some(linked.display().to_string());
+    let id = lantern.id;
+    let (st, fx) = counted_state(&b, snapshot);
+    (b, st, fx, linked, id)
+}
+
+#[test]
+fn the_third_spelling_links_its_session() {
+    let (b, mut st, _, linked, lantern_id) = third_spelling();
+    let root = b.home.join("private");
+    // `/tmp` is itself a link on macOS: the shell's spelling starts `/private/tmp`.
+    let real = std::fs::canonicalize(root.join("real/lantern")).unwrap();
+    assert_eq!(st.project_dir(lantern_id), Some(real.as_path()));
+
+    link_up(&b, &mut st);
+    let fx = send(&b, &mut st, 1, open_op(&real.join("src")));
+    assert_eq!(opened_project(&fx), Some(lantern_id));
+
+    // Another spelling of the folder is the same project.
+    let dotted = PathBuf::from(format!("{}/./link//lantern", root.display()));
+    for again in [dotted, real.clone()] {
+        assert_eq!(
+            err(&mut st, add("Lamp", &again, None), &b.now()),
+            format!(
+                "there's already a project named 'Lamp' or for {}",
+                real.display()
+            ),
+            "{}",
+            again.display()
+        );
+    }
+    assert!(st.projects().all(|p| p.name != "Lamp"));
+    assert_eq!(
+        st.projects()
+            .find(|p| p.id == lantern_id)
+            .unwrap()
+            .path
+            .as_deref(),
+        linked.to_str()
+    );
+}
+
+#[test]
+fn the_store_keeps_the_spikes_spelling() {
+    let (b, st, fx, linked, id) = third_spelling();
+    // The folder is canonical in memory only: no project row is saved, and the row keeps
+    // the spike's text, so the export round-trips.
+    assert!(
+        !changes(&fx).iter().any(|c| matches!(c, Change::Project(_))),
+        "{fx:?}"
+    );
+    let p = st.projects().find(|p| p.id == id).unwrap();
+    assert_eq!(p.path.as_deref(), linked.to_str());
+    let real = std::fs::canonicalize(b.home.join("private/real/lantern")).unwrap();
+    assert_eq!(st.project_dir(id), Some(real.as_path()));
 }

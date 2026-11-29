@@ -43,16 +43,18 @@ fn find<'a>(state: &'a State, name: &str) -> Option<&'a Project> {
 }
 
 /// The project a session working in `path` belongs to: the one whose folder is the longest
-/// whole-component prefix of it. A stored folder is tried as written and canonical, since
-/// projects from the spike were never canonicalised.
+/// whole-component prefix of it. A stored folder is tried as written and canonical
+/// ([`State::project_dir`], made so at start), since projects from the spike were never
+/// canonicalised.
 pub(crate) fn project_for(state: &State, path: &Path) -> Option<ProjectId> {
-    let canonical = state.deps().canonical;
     state
         .projects()
         .filter_map(|p| {
-            let folder = Path::new(p.path.as_deref()?);
-            [folder.to_path_buf(), canonical(folder)]
+            p.path
+                .as_deref()
+                .map(Path::new)
                 .into_iter()
+                .chain(state.project_dir(p.id))
                 .filter(|f| is_under(path, f))
                 .map(|f| f.components().count())
                 .max()
@@ -173,13 +175,13 @@ pub(crate) fn add(
     // The store keeps names unique ignoring case; refuse here so memory never gets ahead of
     // the disk.
     // A stored path may be another spelling of the same folder (a spike row reached through a
-    // symlink), so it is compared canonical too.
-    let canonical = state.deps().canonical;
+    // symlink), so it is compared canonical too, as made so at start.
     if project_named(state, name).is_some()
         || state.projects().any(|p| {
             p.path
                 .as_deref()
-                .is_some_and(|q| q == shown || q == typed_shown || canonical(Path::new(q)) == canon)
+                .is_some_and(|q| q == shown || q == typed_shown)
+                || state.project_dir(p.id) == Some(path)
         })
     {
         return Err(OpError(format!(

@@ -355,6 +355,10 @@ pub struct State {
     pub(crate) refuse_writes: Option<RefuseWrites>,
     pub(crate) model: Arc<Model>,
     pub(crate) projects: BTreeMap<ProjectId, Project>,
+    /// Each project's folder, canonical (L14): made so once per project at a load, and kept
+    /// on each project change the core applies. The row keeps its own text (the spike's
+    /// spelling), so the export round-trips.
+    project_dirs: BTreeMap<ProjectId, PathBuf>,
     pub(crate) tasks: BTreeMap<TaskId, Task>,
     notes: BTreeMap<NoteId, Note>,
     pub(crate) suggestions: BTreeMap<SuggestionId, Suggestion>,
@@ -476,6 +480,7 @@ impl State {
             refuse_writes: None,
             model: Arc::new(Model::default()),
             projects: BTreeMap::new(),
+            project_dirs: BTreeMap::new(),
             tasks: BTreeMap::new(),
             notes: BTreeMap::new(),
             suggestions: BTreeMap::new(),
@@ -704,6 +709,12 @@ impl State {
         self.projects.values()
     }
 
+    /// A project's folder, canonical ([`Deps::canonical`], once per project); `None` for a
+    /// project with no folder.
+    pub fn project_dir(&self, id: ProjectId) -> Option<&Path> {
+        self.project_dirs.get(&id).map(PathBuf::as_path)
+    }
+
     pub fn groups(&self) -> impl Iterator<Item = &Group> {
         self.groups.values()
     }
@@ -921,6 +932,12 @@ impl State {
             rows.into_iter().map(|r| (key(&r), r)).collect()
         }
         self.projects = by(snap.projects, |r| r.id);
+        let canonical = self.deps.canonical;
+        self.project_dirs = self
+            .projects
+            .values()
+            .filter_map(|p| Some((p.id, canonical(Path::new(p.path.as_deref()?)))))
+            .collect();
         self.tasks = by(snap.tasks, |r| r.id);
         self.notes = by(snap.notes, |r| r.id);
         self.suggestions = by(snap.suggestions, |r| r.id);
@@ -969,7 +986,15 @@ impl State {
         match c {
             Change::Project(r) => {
                 Self::bump(&mut self.next_ids.project, r.id.0);
-                self.projects.insert(r.id, r.clone());
+                // A folder the core writes is already canonical (`projects::add`'s), so a new
+                // or changed one is kept as written; an unchanged one keeps its own.
+                let before = self.projects.insert(r.id, r.clone());
+                if before.is_none_or(|b| b.path != r.path) {
+                    match &r.path {
+                        Some(path) => self.project_dirs.insert(r.id, PathBuf::from(path)),
+                        None => self.project_dirs.remove(&r.id),
+                    };
+                }
             }
             Change::Task(r) => {
                 Self::bump(&mut self.next_ids.task, r.id.0);
