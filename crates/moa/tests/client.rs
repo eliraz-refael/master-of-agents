@@ -327,6 +327,41 @@ async fn another_install_is_refused_not_restarted() {
     assert_eq!(again.hello().pid, pid);
 }
 
+/// L1, the client the old one: this moa's own program was replaced by a new build while it
+/// ran (a `nix profile upgrade`, a rebuild), and the brain's daemon already runs that build,
+/// from the same path. The daemon is current, so it isn't upgrading, but it is no other
+/// install: the client says it is the outdated one and to run the command again, never
+/// that the brain is run by the very path it names as its own.
+#[tokio::test]
+async fn a_client_older_than_its_own_program_says_to_run_again() {
+    let tb = TempBrain::new(None);
+    let exe = install(&tb, "inst");
+    // This client's image: the build at `exe` when it started.
+    let o = opts_for(&tb, &exe, true);
+    rebuild(&exe);
+
+    let err = Client::connect(o).await.err().expect("refused");
+    match &err {
+        ClientError::Rpc(e) => assert_eq!(e.code, code::BUILD_MISMATCH),
+        other => panic!("{other}"),
+    }
+    let line = err.to_string();
+    assert!(!line.contains("is run by"), "{line}");
+    assert_eq!(
+        line,
+        format!(
+            "moa: this moa ({}) was replaced by a new build while it ran, and brain 'default' \
+             runs that build now. Run the command again.",
+            exe.display()
+        )
+    );
+    // The daemon, current for its program, still runs.
+    let mut accept = opts_for(&tb, &exe, false);
+    accept.on_mismatch = OnMismatch::Accept;
+    let running = Client::connect(accept).await.expect("still running");
+    assert!(running.hello().matched);
+}
+
 /// L1: the same install, rebuilt under a running daemon, is upgraded in place: the same
 /// pid, now on the new build. (The daemon's own watch may upgrade it before the client
 /// asks; either way it is the same process on the new build.)
