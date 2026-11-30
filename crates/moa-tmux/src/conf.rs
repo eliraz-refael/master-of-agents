@@ -125,9 +125,12 @@ const SPLIT_WHY: &str =
 
 /// The menu command for what a key does.
 fn menu_command(does: Does, popups: Popups) -> String {
+    // A split's shell is told its brain, as an agent's tab is: a `moactl` typed in it goes
+    // there. (A brain's name is letters, digits, `-` and `_`: nothing to quote.)
+    let brain = popups.brain;
     let split = |flag: &str| {
         format!(
-            "if -F '{SPLIT_REFUSED}' 'display \"split an agent or terminal tab; {SPLIT_WHY}\"' 'split-window -{flag} -c \"##{{pane_current_path}}\" ; set -p @moa_label \"⌨ shell\" ; set -p @moa_term 1'"
+            "if -F '{SPLIT_REFUSED}' 'display \"split an agent or terminal tab; {SPLIT_WHY}\"' 'split-window -{flag} -c \"##{{pane_current_path}}\" -e MOA_BRAIN={brain} ; set -p @moa_label \"⌨ shell\" ; set -p @moa_term 1'"
         )
     };
     match does {
@@ -247,6 +250,7 @@ pub fn moa_tmux(brain: &str, ui: &UiConfig, launch: &PanelLaunch, home: &Path) -
         .replace("{{REPAIR}}", &guarded(KeyAction::Repair, "-"))
         .replace("{{SPLIT_REFUSED}}", SPLIT_REFUSED)
         .replace("{{SPLIT_WHY}}", SPLIT_WHY)
+        .replace("{{BRAIN}}", &in_double_quotes(brain))
 }
 
 /// The server options tmux reads about a terminal only when it attaches: sourcing the file

@@ -973,16 +973,17 @@ fn the_split_keys_mark_terminals() {
 }
 
 /// What a plain key runs, as tmux lists it with the quoting taken off: what the table's
-/// `Does` stands for. `None` for the keys that go to the daemon or open a popup, which
+/// `Does` stands for. A split's shell is told its brain (`MOA_BRAIN`), as an agent's tab
+/// is, so a `moactl` typed in it goes to this brain. `None` for the keys that go to the daemon or open a popup, which
 /// `every_daemon_key_reaches_the_mailbox` and the popup tests cover, and for the two that
 /// are no command of their own.
 fn runs(does: Does) -> Option<&'static str> {
     match does {
         Does::SplitBeside => Some(
-            "split-window -h -c #{pane_current_path} ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
+            "split-window -h -c #{pane_current_path} -e MOA_BRAIN=default ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
         ),
         Does::SplitBelow => Some(
-            "split-window -v -c #{pane_current_path} ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
+            "split-window -v -c #{pane_current_path} -e MOA_BRAIN=default ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
         ),
         Does::BackToMoa => Some("select-window -t moa:moa"),
         Does::Detach => Some("detach-client"),

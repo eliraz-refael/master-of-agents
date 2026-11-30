@@ -146,7 +146,9 @@ fn term_here(state: &mut State, client: ClientName, folder: Option<&str>) -> Vec
 }
 
 /// `term [PATH]` (R16): a plain shell in a new tab, in folder `path`. The window runs no
-/// command, so it is the user's shell with no moa environment, and nothing is bound.
+/// command, so it is the user's shell, and nothing is bound. Of moa's environment it gets
+/// only `MOA_BRAIN`, as an agent's tab does: a `moactl` typed in it belongs to this brain,
+/// whatever account the shell would route by.
 /// [`term_opened`] records and tags it once tmux says which pane it has, as opened by
 /// `opened_by`, and tells `tell`.
 pub(crate) fn term(
@@ -180,7 +182,11 @@ pub(crate) fn term(
         .arg(literal_format(&tab_label(&name)))
         .arg("-c")
         .arg(literal_format(&folder))
-        .args(["-t", "=moa:"]);
+        .args(["-t", "=moa:"])
+        .args([
+            "-e".to_string(),
+            format!("MOA_BRAIN={}", state.brain().as_str()),
+        ]);
     let asked = Asked::Term {
         tell: Some(tell.clone()),
         name,
