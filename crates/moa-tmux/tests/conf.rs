@@ -448,8 +448,14 @@ fn menu_item(text: &str, label: &str) -> String {
         .lines()
         .filter_map(|l| l.trim_start().strip_prefix(&head))
         .collect();
-    // Each item is in the short menu and the tall one, in each of the three bindings.
-    assert_eq!(items.len(), 6, "{label}: {items:?}");
+    // Each item is in the short menu and the tall one, in each of the three bindings; the
+    // picker's other form (`s`) is in the tall one only.
+    let menus = if label.starts_with("Find a session, ") {
+        1
+    } else {
+        2
+    };
+    assert_eq!(items.len(), 3 * menus, "{label}: {items:?}");
     items[0].trim_end_matches(" \\").to_string()
 }
 
@@ -899,9 +905,9 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
 /// terminal and 3.8 draws the status line over its end, so below the tall menu's height (28
-/// rows, `Terminals…` and `Leave moa` being in it only) and the status line's (2) the short
-/// one opens, without the separators and the note on moving between splits. At each height its last
-/// item is drawn.
+/// rows) and the status line's (2) the short one opens, without the separators, the note on
+/// moving between splits, `Terminals…` and the picker's other form (`s`). At each height
+/// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
 #[test]
 fn the_menu_fits_a_small_terminal() {
     for (rows, tall) in [
@@ -920,6 +926,11 @@ fn the_menu_fits_a_small_terminal() {
             term.wait_for_text("Send Ctrl-a to the app", Duration::from_secs(5)),
             "{rows} rows: the menu's last item wasn't drawn; the terminal showed: {}",
             term.tail(600)
+        );
+        let shown = String::from_utf8_lossy(&term.output()).into_owned();
+        assert!(
+            shown.contains("Leave moa"),
+            "{rows} rows: no Leave moa in {shown}"
         );
         let note = String::from_utf8_lossy(&term.output()).contains("move between splits");
         assert_eq!(note, tall, "{rows} rows: the note on moving between splits");
@@ -1144,12 +1155,9 @@ fn the_plain_keys_do_what_the_table_says() {
             .filter(|(k, _)| k == b.key)
             .map(|(_, cmd)| unquoted(cmd))
             .collect();
-        // `Leave moa` is in the tall menu only, as `Terminals…` is: the short one keeps to
-        // 24 rows.
-        let menus = if b.does == Does::Detach { 1 } else { 2 };
         assert_eq!(
             copies.len(),
-            menus,
+            2,
             "{}: the short menu's and the tall one's",
             b.key
         );
