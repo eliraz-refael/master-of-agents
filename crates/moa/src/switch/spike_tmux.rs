@@ -4,12 +4,15 @@
 //! `-L moa-<b>` for the real home, as the spike names them; the sandbox's own folder in a
 //! sandbox (L9).
 
+use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use moa_core::config::BrainName;
 use moa_platform::{Paths, Spawner, TmuxSocket};
+
+use super::spike::read_env_file;
 
 /// One pane of a spike server at step 1: its id (`%N`), its process, its `@moa_panel` tag
 /// (empty for an agent in a window of its own) and its session's name.
@@ -176,12 +179,43 @@ pub const SPIKE_ENV: [&str; 5] = [
     "MOA_TMUX",
 ];
 
-/// Each of [`SPIKE_ENV`] that `show-environment -g` (`env`) holds, with its value. A line
-/// `-NAME` (removed) holds nothing.
-pub fn spike_env(env: &str) -> Vec<(String, String)> {
+/// Each variable that `show-environment -g` (`env`) holds and that the spike's launcher
+/// put there: one of [`SPIKE_ENV`], or one of `names` (what the brain's `.env` sets, which
+/// the launcher sources with `set -a`), with its value. A line `-NAME` (removed) holds
+/// nothing.
+pub fn spike_env(env: &str, names: &[String]) -> Vec<(String, String)> {
     env.lines()
         .filter_map(|l| l.split_once('='))
-        .filter(|(name, _)| SPIKE_ENV.contains(name))
+        .filter(|(name, _)| SPIKE_ENV.contains(name) || names.iter().any(|n| n == name))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// The brain's `.env` as the switch kept it at step 1 (`<b>.env` in its folder `dir`), else
+/// as it is at `live`; `None` when neither can be read.
+pub fn brain_env_text(dir: &Path, b: &str, live: &Path) -> Option<String> {
+    fs::read_to_string(dir.join(format!("{b}.env")))
+        .or_else(|_| fs::read_to_string(live))
+        .ok()
+}
+
+/// What a brain's `.env` (`text`) puts in the server's environment, as the launcher's
+/// `set -a; . <file>` does: its `MOA_` variables. Another name there (a `PATH`, say) may as
+/// well be the user's own, so moa neither takes it off nor sets it. `Err` is the line
+/// [`read_env_file`] couldn't read.
+pub fn env_file_vars(text: &str) -> Result<Vec<(String, String)>, usize> {
+    Ok(read_env_file(text)?
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("MOA_"))
+        .collect())
+}
+
+/// The record's variables, every `NAME=value` line of it (as [`env_record_text`] writes
+/// them).
+pub fn read_record(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(name, _)| !name.is_empty())
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect()
 }
@@ -192,7 +226,7 @@ pub fn env_record(dir: &Path, b: &str) -> PathBuf {
     dir.join(format!("{b}.spike-env"))
 }
 
-/// The record's lines, `NAME=value` each, as [`spike_env`] reads them back.
+/// The record's lines, `NAME=value` each, as [`read_record`] reads them back.
 pub fn env_record_text(vars: &[(String, String)]) -> String {
     vars.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
 }
@@ -202,8 +236,15 @@ pub fn env_record_text(vars: &[(String, String)]) -> String {
 /// that wakes the spike's panels, the whole `moa` key table (v1's daemon binds its own as it
 /// links), the root and prefix keys whose command names the spike's folder (any of
 /// `spike`'s spellings), and the spike's variables in the global environment
-/// ([`SPIKE_ENV`]). Nothing of v1's or the user's own is touched.
-pub fn cleanup_cmds(spike: &[PathBuf], hooks: &str, keys: &str, env: &str) -> Vec<Vec<String>> {
+/// ([`spike_env`]: [`SPIKE_ENV`] and `names`, what the brain's `.env` sets). Nothing of v1's
+/// or the user's own is touched.
+pub fn cleanup_cmds(
+    spike: &[PathBuf],
+    hooks: &str,
+    keys: &str,
+    env: &str,
+    names: &[String],
+) -> Vec<Vec<String>> {
     let mut out = spike_hooks(hooks);
     // The spike's panels' counts and wake file (`picture.py`): v1's daemon sets its own.
     out.push(words(&["set", "-gu", "@moa_status"]));
@@ -212,7 +253,7 @@ pub fn cleanup_cmds(spike: &[PathBuf], hooks: &str, keys: &str, env: &str) -> Ve
         out.push(words(&["unbind-key", "-a", "-T", "moa"]));
     }
     out.extend(spike_keys(keys, spike));
-    for (name, _) in spike_env(env) {
+    for (name, _) in spike_env(env, names) {
         out.push(words(&["set-environment", "-gu", &name]));
     }
     out
@@ -364,7 +405,7 @@ bind-key    -T moa    c                 run-shell -b "/h/private/master-of-agent
 bind-key -r -T moa    Left              select-pane -L
 bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/spike/y"
 "##;
-        let cmds = cleanup_cmds(std::slice::from_ref(&spike), hooks, keys, "");
+        let cmds = cleanup_cmds(std::slice::from_ref(&spike), hooks, keys, "", &[]);
         let want: Vec<Vec<String>> = [
             &["set-hook", "-gu", "client-attached[0]"][..],
             &["set-hook", "-gu", "session-window-changed[0]"],
@@ -390,7 +431,7 @@ bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/s
             words(&["set", "-gu", "@moa_status"]),
             words(&["set", "-gu", "@moa_wake"]),
         ];
-        assert_eq!(cleanup_cmds(&[spike], v1_hooks, "", ""), options);
+        assert_eq!(cleanup_cmds(&[spike], v1_hooks, "", "", &[]), options);
         // Another spelling of the spike's folder (`/tmp` and `/private/tmp` on macOS).
         let other = PathBuf::from("/private/h/private/master-of-agents/spike");
         let keys = "bind-key -T prefix C run-shell \"/h/private/master-of-agents/spike/m\"\n";
@@ -409,7 +450,7 @@ bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/s
     #[test]
     fn the_cleanup_takes_off_the_spikes_environment() {
         let unsets = |env: &str| -> Vec<Vec<String>> {
-            cleanup_cmds(&[], "", "", env)
+            cleanup_cmds(&[], "", "", env, &[])
                 .into_iter()
                 .filter(|c| c[0] == "set-environment")
                 .collect()
@@ -429,10 +470,21 @@ bind-key    -T copy-mode y              run-shell "/h/private/master-of-agents/s
         for none in ["", "HOME=/h\nPATH=/bin\n", "-MOA_DB\nMOA_DBX=1\n"] {
             assert_eq!(unsets(none), Vec::<Vec<String>>::new(), "{none:?}");
         }
+        // What the brain's `.env` sets goes too (its `MOA_` names), and only that.
+        let file = env_file_vars("MOA_ACCOUNT=acct-a\nMOA_OPEN_ACCOUNT=acct-a\nPATH=/x\n").unwrap();
+        let names: Vec<String> = file.into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["MOA_ACCOUNT", "MOA_OPEN_ACCOUNT"]);
+        let with_file: Vec<Vec<String>> = cleanup_cmds(&[], "", "", env, &names)
+            .into_iter()
+            .filter(|c| c[0] == "set-environment")
+            .collect();
+        let mut want = all.clone();
+        want.push(words(&["set-environment", "-gu", "MOA_OPEN_ACCOUNT"]));
+        assert_eq!(with_file, want);
         // What step 6 keeps for the way back reads back as it was.
-        let kept = spike_env(env);
+        let kept = spike_env(env, &names);
         assert_eq!(kept[1], ("MOA_BRAIN".to_string(), String::new()));
-        assert_eq!(spike_env(&env_record_text(&kept)), kept);
+        assert_eq!(read_record(&env_record_text(&kept)), kept);
     }
 
     #[test]
