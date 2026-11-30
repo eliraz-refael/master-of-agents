@@ -1029,6 +1029,28 @@ pub fn shows(tb: &TempBrain, pane: &str, texts: &[&str]) {
     );
 }
 
+/// The console's head line while its panel connects.
+pub const CONNECTING: &str = "connecting…";
+/// The console's empty input line.
+pub const CONSOLE_INPUT: &str = "ask moa, or / for commands";
+
+/// Waits until the console in `pane` takes a line: its input line is drawn and its panel is
+/// linked to moa (its head line no longer says [`CONNECTING`]). A panel draws its input line
+/// before its connect ends, and a line entered meanwhile isn't sent: the footer's "not
+/// connected" goes when the link comes up, and the line stays in the input.
+#[track_caller]
+pub fn console_linked(tb: &TempBrain, pane: &str) {
+    let seen = wait_for(SHOWS, || {
+        let screen = screen_of(tb, pane);
+        (screen.contains(CONSOLE_INPUT) && !screen.contains(CONNECTING)).then_some(())
+    });
+    assert!(
+        seen.is_some(),
+        "{pane} never took a line (linked, its input drawn)\n{}",
+        tab_shows(tb, pane)
+    );
+}
+
 /// Ctrl-c, typed on a terminal.
 pub const CTRL_C: &[u8] = b"\x03";
 /// The title tmux draws on the picker's popup's border.

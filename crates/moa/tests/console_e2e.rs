@@ -45,8 +45,8 @@ fn console_in(tb: TempBrain, steps: &[StubStep]) -> Console {
         .expect("the console's pane")
         .id;
     let c = Console { term, tb, pane };
-    // Keys sent before the panel draws its input line could be lost.
-    c.shows(&["ask moa, or / for commands"]);
+    // Keys sent before the panel draws its input line, or before it is linked, are lost.
+    console_linked(&c.tb, &c.pane);
     c
 }
 
@@ -428,4 +428,38 @@ fn attaching_opens_the_day() {
         "SELECT value FROM meta WHERE key = '{BRIEFED_KEY}'"
     ));
     assert_eq!(briefed, [TempBrain::today().to_string()]);
+}
+
+/// A line entered while the console's panel is still connecting isn't sent: the footer says
+/// so, the line stays in the input, and the link coming up clears the footer. Once the
+/// panel is linked, Enter sends it. (A panel draws its input line before
+/// its connect ends, so a test that typed once the input line showed lost its Enter when the
+/// connect was slow.)
+#[test]
+fn a_line_entered_while_connecting_stays_unsent() {
+    let c = console(&[StubStep::Hang]);
+    let pid = status_json(&c.tb)["pid"].as_u64().unwrap().to_string();
+    let signal = |sig: &str| {
+        let ok = std::process::Command::new("kill")
+            .args([sig, &pid])
+            .status()
+            .unwrap();
+        assert!(ok.success(), "kill {sig} {pid}");
+    };
+    // The panel starts again, and its connect waits on the frozen daemon.
+    signal("-STOP");
+    tmux(&c.tb, &["respawn-pane", "-k", "-t", &c.pane]);
+    c.shows(&["ask moa, or / for commands", CONNECTING]);
+    c.say("take your time");
+    c.shows(&["not connected to moa yet; try again in a moment"]);
+    signal("-CONT");
+
+    // Linked: the head line says moa's state, and the footer's note is gone.
+    c.shows(&["○ off · type to start moa"]);
+    let screen = screen_of(&c.tb, &c.pane);
+    assert!(screen.contains("› take your time"), "{screen}");
+    assert!(!screen.contains("not connected"), "{screen}");
+    assert!(c.feed().is_empty(), "{:?}", c.feed());
+    c.keys(&["Enter"]);
+    c.shows(&["thinking… Esc cancels"]);
 }
