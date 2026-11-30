@@ -430,6 +430,30 @@ fn attaching_opens_the_day() {
     assert_eq!(briefed, [TempBrain::today().to_string()]);
 }
 
+/// A process stopped with SIGSTOP, and let go (SIGCONT) when this is dropped, a failed
+/// assertion's unwinding included: a stopped daemon never acts on the SIGTERM the
+/// `TempBrain` ends it with.
+struct Frozen(String);
+
+impl Frozen {
+    fn stop(pid: String) -> Frozen {
+        let ok = std::process::Command::new("kill")
+            .args(["-STOP", &pid])
+            .status()
+            .unwrap();
+        assert!(ok.success(), "kill -STOP {pid}");
+        Frozen(pid)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-CONT", &self.0])
+            .status();
+    }
+}
+
 /// A line entered while the console's panel is still connecting isn't sent: the footer says
 /// so, the line stays in the input, and the link coming up clears the footer. Once the
 /// panel is linked, Enter sends it. (A panel draws its input line before
@@ -439,20 +463,13 @@ fn attaching_opens_the_day() {
 fn a_line_entered_while_connecting_stays_unsent() {
     let c = console(&[StubStep::Hang]);
     let pid = status_json(&c.tb)["pid"].as_u64().unwrap().to_string();
-    let signal = |sig: &str| {
-        let ok = std::process::Command::new("kill")
-            .args([sig, &pid])
-            .status()
-            .unwrap();
-        assert!(ok.success(), "kill {sig} {pid}");
-    };
     // The panel starts again, and its connect waits on the frozen daemon.
-    signal("-STOP");
+    let frozen = Frozen::stop(pid);
     tmux(&c.tb, &["respawn-pane", "-k", "-t", &c.pane]);
     c.shows(&["ask moa, or / for commands", CONNECTING]);
     c.say("take your time");
     c.shows(&["not connected to moa yet; try again in a moment"]);
-    signal("-CONT");
+    drop(frozen);
 
     // Linked: the head line says moa's state, and the footer's note is gone.
     c.shows(&["○ off · type to start moa"]);
