@@ -45,8 +45,8 @@ fn console_in(tb: TempBrain, steps: &[StubStep]) -> Console {
         .expect("the console's pane")
         .id;
     let c = Console { term, tb, pane };
-    // Keys sent before the panel draws its input line could be lost.
-    c.shows(&["ask moa, or / for commands"]);
+    // Keys sent before the panel draws its input line, or before it is linked, are lost.
+    console_linked(&c.tb, &c.pane);
     c
 }
 
@@ -428,4 +428,55 @@ fn attaching_opens_the_day() {
         "SELECT value FROM meta WHERE key = '{BRIEFED_KEY}'"
     ));
     assert_eq!(briefed, [TempBrain::today().to_string()]);
+}
+
+/// A process stopped with SIGSTOP, and let go (SIGCONT) when this is dropped, a failed
+/// assertion's unwinding included: a stopped daemon never acts on the SIGTERM the
+/// `TempBrain` ends it with.
+struct Frozen(String);
+
+impl Frozen {
+    fn stop(pid: String) -> Frozen {
+        let ok = std::process::Command::new("kill")
+            .args(["-STOP", &pid])
+            .status()
+            .unwrap();
+        assert!(ok.success(), "kill -STOP {pid}");
+        Frozen(pid)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-CONT", &self.0])
+            .status();
+    }
+}
+
+/// A line entered while the console's panel is still connecting isn't sent: the footer says
+/// so, the line stays in the input, and the link coming up clears the footer. Once the
+/// panel is linked, Enter sends it. (A panel draws its input line before
+/// its connect ends, so a test that typed once the input line showed lost its Enter when the
+/// connect was slow.)
+#[test]
+fn a_line_entered_while_connecting_stays_unsent() {
+    let c = console(&[StubStep::Hang]);
+    let pid = status_json(&c.tb)["pid"].as_u64().unwrap().to_string();
+    // The panel starts again, and its connect waits on the frozen daemon.
+    let frozen = Frozen::stop(pid);
+    tmux(&c.tb, &["respawn-pane", "-k", "-t", &c.pane]);
+    c.shows(&[CONSOLE_INPUT, CONNECTING]);
+    c.say("take your time");
+    c.shows(&["not connected to moa yet; try again in a moment"]);
+    drop(frozen);
+
+    // Linked: the head line says moa's state, and the footer's note is gone.
+    c.shows(&["○ off · type to start moa"]);
+    let screen = screen_of(&c.tb, &c.pane);
+    assert!(screen.contains("› take your time"), "{screen}");
+    assert!(!screen.contains("not connected"), "{screen}");
+    assert!(c.feed().is_empty(), "{:?}", c.feed());
+    c.keys(&["Enter"]);
+    c.shows(&["thinking… Esc cancels"]);
 }

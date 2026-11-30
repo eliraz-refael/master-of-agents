@@ -124,6 +124,47 @@ fn claude_account(name: &str, adapter: &Path) -> String {
     )
 }
 
+/// Runs `exe`, a program just written (a copy of `moa`), once with `args`, untimed, and
+/// waits for it. macOS assesses a program the first time it runs after its file is written
+/// or its inode changes, reading the whole file: for the 100 MB debug `moa` that took 0.7 s
+/// on an idle machine, 2 to 10 s on a loaded one, and 10 s for six copies at once. A test
+/// that times what a fresh copy does (its start, its upgrade) pays that here instead.
+/// `HOME` and `MOA_ROOT` are the program's own folder, in the test's root.
+pub fn first_run(exe: &Path, args: &[&str]) {
+    let dir = exe.parent().expect("a program in a folder");
+    let status = std::process::Command::new(exe)
+        .args(args)
+        .env_clear()
+        .env("HOME", dir)
+        .env("MOA_ROOT", dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap_or_else(|e| panic!("{} couldn't run: {e}", exe.display()));
+    assert!(status.success(), "{} {args:?}: {status}", exe.display());
+}
+
+/// A new build at `exe`, from the program `src` (a `moa`): a copy written beside it, given
+/// a later time (a build id hashes it), run once ([`first_run`]), and renamed over it, never
+/// written into a running program (macOS kills a process whose signed program changes in
+/// place).
+pub fn rebuild_from(src: &Path, exe: &Path) {
+    let next = exe.with_extension("next");
+    std::fs::copy(src, &next).unwrap();
+    let later =
+        std::fs::metadata(exe).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    // macOS's assessment of the new file, paid before moa sees it (the rename's is shorter).
+    first_run(&next, &["build-id"]);
+    std::fs::rename(&next, exe).unwrap();
+}
+
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {

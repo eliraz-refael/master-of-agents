@@ -207,8 +207,13 @@ impl Rig {
 
     /// Waits for the stub to log `method`, and returns its last such line.
     pub fn wait_logged(&self, method: &str) -> Value {
-        wait_for(WAIT, || self.logged(method).pop())
-            .unwrap_or_else(|| panic!("the stub never logged {method}"))
+        self.wait_logged_within(method, WAIT)
+    }
+
+    /// [`Rig::wait_logged`], for up to `limit`.
+    pub fn wait_logged_within(&self, method: &str, limit: Duration) -> Value {
+        wait_for(limit, || self.logged(method).pop())
+            .unwrap_or_else(|| panic!("the stub never logged {method} within {limit:?}"))
     }
 
     pub fn open(&self, file: &str) {

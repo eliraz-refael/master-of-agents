@@ -230,8 +230,18 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
     }
     let moactl = exe.with_file_name("moactl");
     match (std::fs::canonicalize(&exe), std::fs::canonicalize(&moactl)) {
-        (Ok(a), Ok(b)) if a == b => Ok(exe),
-        _ => Err(format!("put a moactl link beside {beside} first")),
+        (Ok(a), Ok(b)) if a == b => {}
+        _ => return Err(format!("put a moactl link beside {beside} first")),
+    }
+    // Step 6 starts its daemons from this moa and talks to them as this one: they must be
+    // the same build, or this switch would meet another install's daemons.
+    match moa_platform::build_id_of(&exe) {
+        Ok(b) if b == moa_platform::build_id() => Ok(exe),
+        Err(e) => Err(format!("can't read the moa {at}: {e}")),
+        Ok(_) => Err(format!(
+            "the moa {at} is another build than this one; run the switch with that moa, or \
+             pass --exe with this one's path"
+        )),
     }
 }
 

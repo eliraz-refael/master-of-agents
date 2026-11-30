@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 use moa_testkit::{
-    FakeStep, StubStep, TempBrain, Terminal, fake_claude, stub_log, stub_moa_toml, wait_for,
-    write_script,
+    FakeStep, StubStep, TempBrain, Terminal, fake_claude, first_run, stub_log, stub_moa_toml,
+    wait_for, write_script,
 };
 use serde_json::{Map, Value};
 
@@ -73,6 +73,8 @@ pub fn install_copy(tb: &TempBrain) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("moa");
     std::fs::copy(MOA, &exe).unwrap();
+    // Its first run is macOS's assessment of a new file: paid here, not in a timed wait.
+    first_run(&exe, &["build-id"]);
     let ctl = moactl(tb);
     std::fs::remove_file(&ctl).unwrap();
     symlink(&exe, &ctl).unwrap();
@@ -83,16 +85,7 @@ pub fn install_copy(tb: &TempBrain) -> PathBuf {
 /// hashes it), and renamed over it, never written into a running program (macOS kills a
 /// process whose signed program changes in place).
 pub fn rebuild(exe: &Path) {
-    let next = exe.with_extension("next");
-    std::fs::copy(MOA, &next).unwrap();
-    let later = std::fs::metadata(exe).unwrap().modified().unwrap() + Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    std::fs::rename(&next, exe).unwrap();
+    moa_testkit::rebuild_from(Path::new(MOA), exe);
 }
 
 /// What a panel says while moa is another build it can't follow.
@@ -1025,6 +1018,28 @@ pub fn shows(tb: &TempBrain, pane: &str, texts: &[&str]) {
     assert!(
         seen.is_some(),
         "{pane} never showed {texts:?}\n{}",
+        tab_shows(tb, pane)
+    );
+}
+
+/// The console's head line while its panel connects.
+pub const CONNECTING: &str = "connecting…";
+/// The console's empty input line.
+pub const CONSOLE_INPUT: &str = "ask moa, or / for commands";
+
+/// Waits until the console in `pane` takes a line: its input line is drawn and its panel is
+/// linked to moa (its head line no longer says [`CONNECTING`]). A panel draws its input line
+/// before its connect ends, and a line entered meanwhile isn't sent: the footer's "not
+/// connected" goes when the link comes up, and the line stays in the input.
+#[track_caller]
+pub fn console_linked(tb: &TempBrain, pane: &str) {
+    let seen = wait_for(SHOWS, || {
+        let screen = screen_of(tb, pane);
+        (screen.contains(CONSOLE_INPUT) && !screen.contains(CONNECTING)).then_some(())
+    });
+    assert!(
+        seen.is_some(),
+        "{pane} never took a line (linked, its input drawn)\n{}",
         tab_shows(tb, pane)
     );
 }

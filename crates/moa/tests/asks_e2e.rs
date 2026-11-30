@@ -51,7 +51,8 @@ fn cockpit(moa: &[StubStep]) -> Cockpit {
         .find(|p| p.tag == "console")
         .expect("the console's pane")
         .id;
-    shows(&tb, &console, &["ask moa, or / for commands"]);
+    // Keys sent before the console's panel is linked are lost.
+    console_linked(&tb, &console);
     Cockpit { term, tb, console }
 }
 

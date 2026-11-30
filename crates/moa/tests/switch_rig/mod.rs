@@ -340,7 +340,12 @@ impl Rig {
     /// `moa switch --yes` with the spike and the stable `moa` given, and `more`. `PATH` leads
     /// with the guard folder ([`Rig::guard`]), then the root's `bin`, then the runner's.
     pub fn command(&self, more: &[&OsStr]) -> Command {
-        let mut cmd = Command::new(MOA);
+        self.command_from(Path::new(MOA), more)
+    }
+
+    /// [`Rig::command`], run from `exe`.
+    pub fn command_from(&self, exe: &Path, more: &[&OsStr]) -> Command {
+        let mut cmd = Command::new(exe);
         cmd.env_clear()
             .envs(self.tb.env())
             .env("PATH", self.path_env())

@@ -60,8 +60,8 @@ fn up(moa: &[StubStep]) -> Up {
         .expect("the console's pane")
         .id;
     let r = Up { i, console };
-    // Keys sent before the panel draws its input line could be lost.
-    r.shows(&["ask moa, or / for commands"]);
+    // Keys sent before the panel draws its input line, or before it is linked, are lost.
+    console_linked(r.tb(), &r.console);
     r.type_in("hello");
     r.shows(&[HELLO, "● ready"]);
     r

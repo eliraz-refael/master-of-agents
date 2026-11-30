@@ -12,7 +12,18 @@ const MAX_LINKS: usize = 40;
 /// profile link keeps following that link: `argv[0]` when it names a path (made absolute
 /// against the cwd), else the first executable of that name on `PATH` if that is this
 /// binary, else `current_exe()`.
+///
+/// Taken once, as [`crate::build_id`] is: call it at startup. Asked after an upgrade moved
+/// the profile on, a bare name's `PATH` entry would no longer be this binary, and the answer
+/// would be the old program's own path (Linux's `current_exe` is the real file), never the
+/// profile link the daemon follows.
 pub fn invoked_exe() -> PathBuf {
+    static RAN_AS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    RAN_AS.get_or_init(invoked_now).clone()
+}
+
+/// [`invoked_exe`], worked out now.
+fn invoked_now() -> PathBuf {
     let cwd = std::env::current_dir().ok();
     let path = std::env::var_os("PATH");
     let current = std::env::current_exe().ok();
@@ -164,6 +175,35 @@ mod tests {
             Some(bin.join("moa"))
         );
         assert_eq!(invoked(OsStr::new("other"), None, Some(&path), None), None);
+    }
+
+    /// Why [`invoked_exe`] is taken at startup: once an upgrade has moved the profile on,
+    /// the bare name on `PATH` is the new program, so the answer is the running (old) file,
+    /// not the profile link.
+    #[test]
+    fn after_an_upgrade_a_bare_name_gives_the_old_program() {
+        let t = tmp();
+        let (bin, old, new) = (
+            t.path().join("profile/bin"),
+            t.path().join("old"),
+            t.path().join("new"),
+        );
+        for d in [&bin, &old, &new] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in [old.join("moa"), new.join("moa")] {
+            std::fs::write(&f, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(old.join("moa"), bin.join("moa")).unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        let ran = |current: &Path| invoked(OsStr::new("moa"), None, Some(&path), Some(current));
+        // At startup: the profile link.
+        assert_eq!(ran(&old.join("moa")), Some(bin.join("moa")));
+        // The profile upgraded: asked now, the old program's own path.
+        std::fs::remove_file(bin.join("moa")).unwrap();
+        symlink(new.join("moa"), bin.join("moa")).unwrap();
+        assert_eq!(ran(&old.join("moa")), Some(old.join("moa")));
     }
 
     #[test]

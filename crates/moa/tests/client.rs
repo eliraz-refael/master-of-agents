@@ -11,7 +11,7 @@ use moa_core::publish::Topic;
 use moa_core::state::CallerInfo;
 use moa_platform::{build_id_of, pid_alive, spawn};
 use moa_proto::code;
-use moa_testkit::{TempBrain, wait_for};
+use moa_testkit::{TempBrain, first_run, wait_for};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -40,22 +40,15 @@ fn install(tb: &TempBrain, dir: &str) -> PathBuf {
     let dir = tb.root().join(dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(moa_exe(), dir.join("moa")).unwrap();
+    // macOS assesses a new program on its first run: paid here, not in a timed wait.
+    first_run(&dir.join("moa"), &["build-id"]);
     std::fs::canonicalize(dir.join("moa")).unwrap()
 }
 
 /// A new build at `exe`: a copy written beside it, given a later time, and renamed over it
 /// (never written into a running program).
 fn rebuild(exe: &Path) {
-    let next = exe.with_extension("next");
-    std::fs::copy(moa_exe(), &next).unwrap();
-    let later = std::fs::metadata(exe).unwrap().modified().unwrap() + Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    std::fs::rename(&next, exe).unwrap();
+    moa_testkit::rebuild_from(&moa_exe(), exe);
 }
 
 /// A daemon played in this process on `tb`'s socket, as process `pid` (a stand-in that
@@ -325,6 +318,41 @@ async fn another_install_is_refused_not_restarted() {
     o.on_mismatch = OnMismatch::Accept;
     let again = Client::connect(o).await.expect("still running");
     assert_eq!(again.hello().pid, pid);
+}
+
+/// L1, the client the old one: this moa's own program was replaced by a new build while it
+/// ran (a `nix profile upgrade`, a rebuild), and the brain's daemon already runs that build,
+/// from the same path. The daemon is current, so it isn't upgrading, but it is no other
+/// install: the client says it is the outdated one and to run the command again, never
+/// that the brain is run by the very path it names as its own.
+#[tokio::test]
+async fn a_client_older_than_its_own_program_says_to_run_again() {
+    let tb = TempBrain::new(None);
+    let exe = install(&tb, "inst");
+    // This client's image: the build at `exe` when it started.
+    let o = opts_for(&tb, &exe, true);
+    rebuild(&exe);
+
+    let err = Client::connect(o).await.err().expect("refused");
+    match &err {
+        ClientError::Rpc(e) => assert_eq!(e.code, code::BUILD_MISMATCH),
+        other => panic!("{other}"),
+    }
+    let line = err.to_string();
+    assert!(!line.contains("is run by"), "{line}");
+    assert_eq!(
+        line,
+        format!(
+            "moa: this moa ({}) was replaced by a new build while it ran, and brain 'default' \
+             runs that build now. Run the command again.",
+            exe.display()
+        )
+    );
+    // The daemon, current for its program, still runs.
+    let mut accept = opts_for(&tb, &exe, false);
+    accept.on_mismatch = OnMismatch::Accept;
+    let running = Client::connect(accept).await.expect("still running");
+    assert!(running.hello().matched);
 }
 
 /// L1: the same install, rebuilt under a running daemon, is upgraded in place: the same

@@ -143,7 +143,10 @@ pub fn request(id: i64, method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
 
-/// A blocking client over a std socket. Reads give up after 10 s.
+/// How long a [`Client`]'s read waits for a line, unless [`Client::patient`] says otherwise.
+pub const READ_WAIT: Duration = Duration::from_secs(10);
+
+/// A blocking client over a std socket. Reads give up after [`READ_WAIT`].
 pub struct Client {
     r: BufReader<UnixStream>,
     next: i64,
@@ -152,16 +155,22 @@ pub struct Client {
 impl Client {
     pub fn connect(sock: &Path) -> Client {
         let s = UnixStream::connect(sock).expect("the daemon's socket accepts");
+        let mut c = Client {
+            r: BufReader::new(s),
+            next: 0,
+        };
+        c.patient(READ_WAIT);
+        c
+    }
+
+    /// Reads wait up to `limit` for a line.
+    pub fn patient(&mut self, limit: Duration) {
         // macOS returns EINVAL from setsockopt once the peer has closed (the daemon
         // turns a rejected connection away at once); the next read then sees EOF.
-        match s.set_read_timeout(Some(Duration::from_secs(10))) {
+        match self.r.get_ref().set_read_timeout(Some(limit)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
             Err(e) => panic!("set_read_timeout: {e}"),
-        }
-        Client {
-            r: BufReader::new(s),
-            next: 0,
         }
     }
 
@@ -182,11 +191,17 @@ impl Client {
         self.r.get_mut().write_all(bytes).expect("write");
     }
 
-    /// The next line, or `None` when the daemon closed the connection.
+    /// The next line, or `None` when the daemon closed the connection, or when no line came
+    /// within the read's wait: that one says so on stderr, as the two look alike to callers.
     pub fn read(&mut self) -> Option<Value> {
         let mut line = String::new();
         match self.r.read_line(&mut line) {
-            Ok(0) | Err(_) => None,
+            Ok(0) => None,
+            Err(e) => {
+                let wait = self.r.get_ref().read_timeout().ok().flatten();
+                eprintln!("the test's client read no line: {e} (its read waits {wait:?})");
+                None
+            }
             Ok(_) => Some(serde_json::from_str(&line).expect("a JSON line")),
         }
     }
