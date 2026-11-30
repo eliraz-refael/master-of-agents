@@ -730,10 +730,7 @@ fn refusal(opts: &ClientOptions, daemon_build: &str, daemon_exe: Option<String>)
         }
         (false, _) => return another_install(opts, daemon_exe),
     };
-    ClientError::Rpc(RpcError {
-        code: code::BUILD_MISMATCH,
-        message,
-    })
+    build_mismatch(message)
 }
 
 /// The program this client starts, or else the one it was run as.
@@ -747,14 +744,19 @@ fn our_exe(opts: &ClientOptions) -> PathBuf {
 fn another_install(opts: &ClientOptions, daemon_exe: Option<String>) -> ClientError {
     let theirs = daemon_exe.unwrap_or_else(|| "another moa".into());
     let ours = our_exe(opts);
+    build_mismatch(format!(
+        "moa: brain '{}' is run by {theirs}; this moa is {}. Use that one, or stop the daemon \
+         first: moa shutdown",
+        opts.brain.as_str(),
+        ours.display()
+    ))
+}
+
+/// L1's refusal, worded by `message`.
+fn build_mismatch(message: String) -> ClientError {
     ClientError::Rpc(RpcError {
         code: code::BUILD_MISMATCH,
-        message: format!(
-            "moa: brain '{}' is run by {theirs}; this moa is {}. Use that one, or stop the \
-             daemon first: moa shutdown",
-            opts.brain.as_str(),
-            ours.display()
-        ),
+        message,
     })
 }
 

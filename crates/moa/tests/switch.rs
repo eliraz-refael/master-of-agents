@@ -19,7 +19,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
 use moa_testkit::{Scenario, SpikeFixture, ids, wait_for};
 use rusqlite::Connection;
@@ -796,17 +795,7 @@ fn a_switch_replaced_while_it_runs_says_so_at_step_6() {
     );
 
     // A new build renamed over it, as a rebuild or an upgrade does.
-    let next = exe.with_extension("next");
-    fs::copy(MOA, &next).unwrap();
-    let later = fs::metadata(&exe).unwrap().modified().unwrap() + Duration::from_secs(5);
-    fs::File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    moa_testkit::first_run(&next, &["build-id"]);
-    fs::rename(&next, &exe).unwrap();
+    moa_testkit::rebuild_from(std::path::Path::new(MOA), &exe);
     // Both of its imports go on.
     pause::let_go(&base);
     pause::let_go(&base);

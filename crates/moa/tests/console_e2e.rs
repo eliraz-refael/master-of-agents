@@ -466,7 +466,7 @@ fn a_line_entered_while_connecting_stays_unsent() {
     // The panel starts again, and its connect waits on the frozen daemon.
     let frozen = Frozen::stop(pid);
     tmux(&c.tb, &["respawn-pane", "-k", "-t", &c.pane]);
-    c.shows(&["ask moa, or / for commands", CONNECTING]);
+    c.shows(&[CONSOLE_INPUT, CONNECTING]);
     c.say("take your time");
     c.shows(&["not connected to moa yet; try again in a moment"]);
     drop(frozen);

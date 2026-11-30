@@ -145,6 +145,26 @@ pub fn first_run(exe: &Path, args: &[&str]) {
     assert!(status.success(), "{} {args:?}: {status}", exe.display());
 }
 
+/// A new build at `exe`, from the program `src` (a `moa`): a copy written beside it, given
+/// a later time (a build id hashes it), run once ([`first_run`]), and renamed over it, never
+/// written into a running program (macOS kills a process whose signed program changes in
+/// place).
+pub fn rebuild_from(src: &Path, exe: &Path) {
+    let next = exe.with_extension("next");
+    std::fs::copy(src, &next).unwrap();
+    let later =
+        std::fs::metadata(exe).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    // macOS's assessment of the new file, paid before moa sees it (the rename's is shorter).
+    first_run(&next, &["build-id"]);
+    std::fs::rename(&next, exe).unwrap();
+}
+
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {

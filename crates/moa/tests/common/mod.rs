@@ -85,18 +85,7 @@ pub fn install_copy(tb: &TempBrain) -> PathBuf {
 /// hashes it), and renamed over it, never written into a running program (macOS kills a
 /// process whose signed program changes in place).
 pub fn rebuild(exe: &Path) {
-    let next = exe.with_extension("next");
-    std::fs::copy(MOA, &next).unwrap();
-    let later = std::fs::metadata(exe).unwrap().modified().unwrap() + Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    // macOS's assessment of the new file, paid before moa sees it (the rename's is shorter).
-    first_run(&next, &["build-id"]);
-    std::fs::rename(&next, exe).unwrap();
+    moa_testkit::rebuild_from(Path::new(MOA), exe);
 }
 
 /// What a panel says while moa is another build it can't follow.

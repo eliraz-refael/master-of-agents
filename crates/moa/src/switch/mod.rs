@@ -237,7 +237,8 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
     // the same build, or this switch would meet another install's daemons.
     match moa_platform::build_id_of(&exe) {
         Ok(b) if b == moa_platform::build_id() => Ok(exe),
-        _ => Err(format!(
+        Err(e) => Err(format!("can't read the moa {at}: {e}")),
+        Ok(_) => Err(format!(
             "the moa {at} is another build than this one; run the switch with that moa, or \
              pass --exe with this one's path"
         )),

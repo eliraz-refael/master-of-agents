@@ -48,17 +48,7 @@ fn install(tb: &TempBrain, dir: &str) -> PathBuf {
 /// A new build at `exe`: a copy written beside it, given a later time, and renamed over it
 /// (never written into a running program).
 fn rebuild(exe: &Path) {
-    let next = exe.with_extension("next");
-    std::fs::copy(moa_exe(), &next).unwrap();
-    let later = std::fs::metadata(exe).unwrap().modified().unwrap() + Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    first_run(&next, &["build-id"]);
-    std::fs::rename(&next, exe).unwrap();
+    moa_testkit::rebuild_from(&moa_exe(), exe);
 }
 
 /// A daemon played in this process on `tb`'s socket, as process `pid` (a stand-in that
