@@ -151,6 +151,7 @@ impl SpikeRig {
         fs::create_dir_all(rig.home.join(".codex")).unwrap();
         fs::create_dir_all(rig.exe.parent().unwrap()).unwrap();
         fs::copy(MOA, &rig.exe).unwrap();
+        moa_testkit::first_run(&rig.exe, &["build-id"]);
         symlink(&rig.exe, rig.exe.with_file_name("moactl")).unwrap();
         ensure_private_dir(&rig.tmux_tmpdir()).unwrap();
         rig

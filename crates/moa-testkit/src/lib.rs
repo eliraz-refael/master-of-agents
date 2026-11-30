@@ -124,6 +124,27 @@ fn claude_account(name: &str, adapter: &Path) -> String {
     )
 }
 
+/// Runs `exe`, a program just written (a copy of `moa`), once with `args`, untimed, and
+/// waits for it. macOS assesses a program the first time it runs after its file is written
+/// or its inode changes, reading the whole file: for the 100 MB debug `moa` that took 0.7 s
+/// on an idle machine, 2 to 10 s on a loaded one, and 10 s for six copies at once. A test
+/// that times what a fresh copy does (its start, its upgrade) pays that here instead.
+/// `HOME` and `MOA_ROOT` are the program's own folder, in the test's root.
+pub fn first_run(exe: &Path, args: &[&str]) {
+    let dir = exe.parent().expect("a program in a folder");
+    let status = std::process::Command::new(exe)
+        .args(args)
+        .env_clear()
+        .env("HOME", dir)
+        .env("MOA_ROOT", dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap_or_else(|e| panic!("{} couldn't run: {e}", exe.display()));
+    assert!(status.success(), "{} {args:?}: {status}", exe.display());
+}
+
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {

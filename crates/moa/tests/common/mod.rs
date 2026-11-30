@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 use moa_testkit::{
-    FakeStep, StubStep, TempBrain, Terminal, fake_claude, stub_log, stub_moa_toml, wait_for,
-    write_script,
+    FakeStep, StubStep, TempBrain, Terminal, fake_claude, first_run, stub_log, stub_moa_toml,
+    wait_for, write_script,
 };
 use serde_json::{Map, Value};
 
@@ -73,6 +73,8 @@ pub fn install_copy(tb: &TempBrain) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("moa");
     std::fs::copy(MOA, &exe).unwrap();
+    // Its first run is macOS's assessment of a new file: paid here, not in a timed wait.
+    first_run(&exe, &["build-id"]);
     let ctl = moactl(tb);
     std::fs::remove_file(&ctl).unwrap();
     symlink(&exe, &ctl).unwrap();
@@ -92,6 +94,8 @@ pub fn rebuild(exe: &Path) {
         .unwrap()
         .set_modified(later)
         .unwrap();
+    // macOS's assessment of the new file, paid before moa sees it (the rename's is shorter).
+    first_run(&next, &["build-id"]);
     std::fs::rename(&next, exe).unwrap();
 }
 

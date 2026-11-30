@@ -172,6 +172,7 @@ fn a_different_build_is_followed_not_restarted() {
     // The same binary at another path is another build.
     let other = tb.root().join("moa-other");
     std::fs::copy(MOA, &other).unwrap();
+    moa_testkit::first_run(&other, &["build-id"]);
     let started = std::process::Command::new(&other)
         .args(["ls"])
         .env_clear()

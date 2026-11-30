@@ -11,7 +11,7 @@ use moa_core::publish::Topic;
 use moa_core::state::CallerInfo;
 use moa_platform::{build_id_of, pid_alive, spawn};
 use moa_proto::code;
-use moa_testkit::{TempBrain, wait_for};
+use moa_testkit::{TempBrain, first_run, wait_for};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -40,6 +40,8 @@ fn install(tb: &TempBrain, dir: &str) -> PathBuf {
     let dir = tb.root().join(dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(moa_exe(), dir.join("moa")).unwrap();
+    // macOS assesses a new program on its first run: paid here, not in a timed wait.
+    first_run(&dir.join("moa"), &["build-id"]);
     std::fs::canonicalize(dir.join("moa")).unwrap()
 }
 
@@ -55,6 +57,7 @@ fn rebuild(exe: &Path) {
         .unwrap()
         .set_modified(later)
         .unwrap();
+    first_run(&next, &["build-id"]);
     std::fs::rename(&next, exe).unwrap();
 }
 

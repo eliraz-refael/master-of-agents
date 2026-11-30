@@ -291,6 +291,7 @@ fn other_install(r: &Rig) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     // Another path is another build id.
     fs::copy(MOA, dir.join("moa")).unwrap();
+    moa_testkit::first_run(&dir.join("moa"), &["build-id"]);
     symlink(dir.join("moa"), dir.join("moactl")).unwrap();
     dir
 }
