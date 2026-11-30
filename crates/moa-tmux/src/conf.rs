@@ -150,7 +150,8 @@ fn menu_command(does: Does, popups: Popups) -> String {
 
 /// The menu's lines, written from the key table, without the menu's own key. `tall`: a
 /// separator between groups, and the greyed note on moving between splits; otherwise
-/// neither, and without `Terminals…` and `Leave moa`, for a short terminal.
+/// neither, and without `Terminals…` and the picker's other form (`s`), for a short
+/// terminal.
 fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     for (i, group) in ctrl_a(form).into_iter().enumerate() {
@@ -166,8 +167,10 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
                 // The menu doesn't list itself.
                 Does::Move | Does::Menu => continue,
                 // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view, and
-                // `Ctrl-a d` still leaves (help and the status line's hints say so).
-                Does::Popup(View::Terms) | Does::Detach if !tall => continue,
+                // `Ctrl-a s` the picker's other form (`Find a session…` opens the picker).
+                // `Leave moa` stays: it is the way out.
+                Does::Popup(View::Terms) if !tall => continue,
+                _ if !tall && b.key == "s" => continue,
                 _ => format!(
                     "\"{}\" {} {}",
                     b.label,
