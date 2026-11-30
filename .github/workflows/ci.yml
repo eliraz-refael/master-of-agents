@@ -41,7 +41,7 @@ jobs:
       - name: PROBE bisect console_e2e over the branch's commits
         run: |
           for c in b5693c2 337ca66 06e0cd9 b036c17 a1c8741 77115fd f25db4c f14eba9 1499f8a 0d3ef0b; do
-            git checkout -q --force $c -- crates scripts Cargo.toml Cargo.lock
+            git checkout -q --force $c && git clean -fdq -e target
             for n in 1 2 3; do
               if cargo nextest run --workspace --no-fail-fast -E 'binary_id(moa::console_e2e)' > /tmp/out.txt 2>&1; then r=pass; else r=FAIL; fi
               echo "PROBE $c run $n: $r $(grep -o '[0-9]* passed, [0-9]* failed' /tmp/out.txt | tail -1)"
