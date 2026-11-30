@@ -1124,6 +1124,16 @@ impl Back {
         )
     }
 
+    /// Whether the spike has a DB for brain `b`: only then does it get the spike's cockpit
+    /// back.
+    fn has_spike_db(&self, b: &BrainName) -> bool {
+        self.brains
+            .iter()
+            .find(|at| &at.name == b)
+            .and_then(|at| at.spike_db.as_deref())
+            .is_some_and(|db| db.is_file())
+    }
+
     /// One server's cockpit taken apart, agents first: `(agents moved, panels closed)`. A
     /// server that has ended meanwhile has nothing left to take apart.
     fn out_of_cockpit(&self, b: &BrainName, server: &Server) -> Result<(usize, usize), String> {
@@ -1150,8 +1160,13 @@ impl Back {
         // server's environment) with it, and nothing would be left for the spike's `layout
         // apply` to build in. A placeholder tab keeps it, as the spike's own launcher starts
         // one; the spike's `layout apply` takes it for its old cockpit and closes it.
-        let placeholder = keep_session(server, &rows, &bound)
-            .map_err(|_| format!("the {b} brain's terminal server couldn't be kept up"))?;
+        // A brain the spike has no DB for gets no spike cockpit, so its server may end.
+        let placeholder = if self.has_spike_db(b) {
+            keep_session(server, &rows, &bound)
+                .map_err(|_| format!("the {b} brain's terminal server couldn't be kept up"))?
+        } else {
+            None
+        };
         // Only moa's panels die: tagged with a view of moa's, bound to no session.
         let mut closed = 0;
         for row in rows.iter().filter(|r| r.is_v1_panel(&bound)) {
@@ -1276,13 +1291,7 @@ impl Back {
         for (b, server) in &servers {
             // A brain the spike has no DB for (one made under moa) gets no spike cockpit: its
             // panels would make an empty brain.db beside moa's.
-            let has_db = self
-                .brains
-                .iter()
-                .find(|at| &at.name == b)
-                .and_then(|at| at.spike_db.as_deref())
-                .is_some_and(|db| db.is_file());
-            if !has_db {
+            if !self.has_spike_db(b) {
                 continue;
             }
             // Only a brain that gets the spike's cockpit back needs its setup.

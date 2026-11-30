@@ -396,7 +396,6 @@ impl Fake {
         .and_then(Value::as_str)
         .map(str::to_owned);
         let stdin = Value::Object(payload).to_string();
-        // The account's own hooks first, then the plugin's.
         // The account's own hooks first, then the plugin's. A hook with no command is skipped,
         // as Claude skips one it can't run.
         for hook in matching(&self.settings, event, subject.as_deref()) {

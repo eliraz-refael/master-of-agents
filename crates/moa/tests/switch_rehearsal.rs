@@ -521,6 +521,11 @@ fn switch_back_never_kills_the_spot_agent() {
     assert_eq!(kept.session, "moa", "{kept:?}");
     assert_ne!(kept.window, "moa", "{kept:?}");
     assert_eq!(kept.window_panes, 1, "not in a tab of its own: {kept:?}");
+    // Only moa's panels died, and none of them is left.
+    assert!(
+        now.iter().all(|p| p.view.is_empty() || p.view == "agent"),
+        "a panel of moa's is left in {now:?}"
+    );
     rig.assert_contained();
 }
 
