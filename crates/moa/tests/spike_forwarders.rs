@@ -7,17 +7,19 @@
 //! default brain DB lives in its own folder. No test starts a terminal server: `TMUX_TMPDIR`
 //! is the root's own folder, and each test that could start one checks it stays empty.
 
+mod switch_rig;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use moa_testkit::{Scenario, SpikeFixture, ids};
 use serde_json::json;
+use switch_rig::{bash, copy_spike, need, repo_spike};
 use tempfile::TempDir;
 
 /// What the spike's `moactl` and launcher say when the flag names no v1.
@@ -28,72 +30,6 @@ const LIMIT: Duration = Duration::from_secs(10);
 
 /// A conversation no fixture brain has seen.
 const NEW_SID: &str = "3f6b8a21-9c4d-4e57-b0a2-6d1e7f9c8b35";
-
-/// The tools the spike runs. A missing one fails the test, as a missing tmux does.
-fn need(tool: &str) -> PathBuf {
-    moa_platform::which(tool, std::env::var_os("PATH").as_deref()).unwrap_or_else(|| {
-        panic!("{tool} not found on PATH (the spike needs it; or run inside `nix develop`)")
-    })
-}
-
-/// The bash on `PATH`, checked once to be bash 4 or later. macOS's own `/bin/bash` 3.2
-/// can't parse `track.sh`; a real Mac runs the hook (`bash track.sh`) with the bash on
-/// `PATH`, and so does `Rig::hook`.
-fn bash() -> &'static Path {
-    static BASH: OnceLock<PathBuf> = OnceLock::new();
-    BASH.get_or_init(|| {
-        let bash = need("bash");
-        let out = Command::new(&bash)
-            .args(["-c", "echo ${BASH_VERSINFO[0]}"])
-            .output()
-            .expect("run bash");
-        let major: u32 = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        assert!(
-            major >= 4,
-            "{} isn't bash 4 or later ({:?}, stderr {:?}); the spike needs one first on PATH \
-             (brew install bash)",
-            bash.display(),
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim(),
-        );
-        bash
-    })
-}
-
-/// The repo's spike, which is only ever read.
-fn repo_spike() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spike")
-}
-
-/// Copy the spike to `to`, without a brain DB, error logs or Python caches. Where there is
-/// no `/bin/bash` (the Linux Nix build sandbox), the copy's `#!/bin/bash` names the bash on
-/// `PATH` instead.
-fn copy_spike(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("brain.db") || name.ends_with(".err") || name == "__pycache__" {
-            continue;
-        }
-        let (src, dst) = (entry.path(), to.join(&name));
-        if entry.file_type().unwrap().is_dir() {
-            copy_spike(&src, &dst);
-            continue;
-        }
-        let mut bytes = fs::read(&src).unwrap();
-        if bytes.starts_with(b"#!/bin/bash\n") && !Path::new("/bin/bash").exists() {
-            let bash = format!("#!{}\n", bash().display());
-            bytes.splice(..b"#!/bin/bash\n".len(), bash.into_bytes());
-        }
-        fs::write(&dst, bytes).unwrap();
-        let mode = fs::metadata(&src).unwrap().permissions().mode() | 0o600;
-        fs::set_permissions(&dst, fs::Permissions::from_mode(mode)).unwrap();
-    }
-}
 
 /// A stand-in for a v1 binary: it notes its name, argv, stdin, `MOA_DB` and `MOA_BRAIN` in
 /// `called.<n>/` beside it, then exits `code`.

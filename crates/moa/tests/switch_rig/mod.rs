@@ -20,6 +20,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use moa_testkit::brain::TYPICAL_TZ;
@@ -62,7 +63,43 @@ pub fn repo_spike() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spike")
 }
 
-/// Copies the spike to `to`, without a brain DB, error logs or Python caches.
+/// The tools the spike runs. A missing one fails the test, as a missing tmux does.
+pub fn need(tool: &str) -> PathBuf {
+    moa_platform::which(tool, std::env::var_os("PATH").as_deref()).unwrap_or_else(|| {
+        panic!("{tool} not found on PATH (the spike needs it; or run inside `nix develop`)")
+    })
+}
+
+/// The bash on `PATH`, checked once to be bash 4 or later. macOS's own `/bin/bash` 3.2
+/// can't parse `track.sh`; a real Mac runs the hook (`bash track.sh`) with the bash on
+/// `PATH`, and so do the tests.
+pub fn bash() -> &'static Path {
+    static BASH: OnceLock<PathBuf> = OnceLock::new();
+    BASH.get_or_init(|| {
+        let bash = need("bash");
+        let out = Command::new(&bash)
+            .args(["-c", "echo ${BASH_VERSINFO[0]}"])
+            .output()
+            .expect("run bash");
+        let major: u32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        assert!(
+            major >= 4,
+            "{} isn't bash 4 or later ({:?}, stderr {:?}); the spike needs one first on PATH \
+             (brew install bash)",
+            bash.display(),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        );
+        bash
+    })
+}
+
+/// Copies the spike to `to`, without a brain DB, error logs or Python caches. Where there is
+/// no `/bin/bash` (the Linux Nix build sandbox), the copy's `#!/bin/bash` names the bash on
+/// `PATH` instead.
 pub fn copy_spike(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -75,13 +112,9 @@ pub fn copy_spike(from: &Path, to: &Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_spike(&src, &dst);
         } else {
-            // The flake's Linux build sandbox has no /bin/bash: the copy's scripts name the
-            // bash on PATH instead, as spike_forwarders.rs's copy does.
             let mut bytes = fs::read(&src).unwrap();
             if bytes.starts_with(b"#!/bin/bash\n") && !Path::new("/bin/bash").exists() {
-                let bash = moa_platform::which("bash", std::env::var_os("PATH").as_deref())
-                    .expect("bash on PATH (or run inside `nix develop`)");
-                let line = format!("#!{}\n", bash.display());
+                let line = format!("#!{}\n", bash().display());
                 bytes.splice(..b"#!/bin/bash\n".len(), line.into_bytes());
             }
             fs::write(&dst, bytes).unwrap();
@@ -371,20 +404,8 @@ impl Rig {
     pub fn guard(&self) -> PathBuf {
         let guard = self.root().join("guard");
         if !guard.exists() {
-            fs::create_dir_all(&guard).unwrap();
-            for name in ["launchctl", "systemctl", "claude", "claude-agent-acp"] {
-                let stub = guard.join(name);
-                let log = self.escape_log();
-                fs::write(
-                    &stub,
-                    format!(
-                        "#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit 1\n",
-                        log.display()
-                    ),
-                )
-                .unwrap();
-                fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            let names = ["launchctl", "systemctl", "claude", "claude-agent-acp"];
+            escape_stubs(&guard, &self.escape_log(), &names);
         }
         guard
     }
@@ -467,6 +488,24 @@ impl Rig {
         let mut out = BTreeMap::new();
         walk(self.root(), self.root(), &mut out);
         out
+    }
+}
+
+/// Writes a stub for each of `names` into `dir`: it only appends its call (`<name> <args>`)
+/// to `log` and exits 1, so a run that reached for one is seen.
+pub fn escape_stubs(dir: &Path, log: &Path, names: &[&str]) {
+    fs::create_dir_all(dir).unwrap();
+    for name in names {
+        let stub = dir.join(name);
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\necho \"{name} $*\" >> '{}'\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 

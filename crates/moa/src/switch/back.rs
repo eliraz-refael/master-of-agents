@@ -1124,11 +1124,23 @@ impl Back {
         )
     }
 
-    /// One server's cockpit taken apart, agents first: `(agents moved, panels closed)`.
+    /// Whether the spike has a DB for brain `b`: only then does it get the spike's cockpit
+    /// back.
+    fn has_spike_db(&self, b: &BrainName) -> bool {
+        self.brains
+            .iter()
+            .find(|at| &at.name == b)
+            .and_then(|at| at.spike_db.as_deref())
+            .is_some_and(|db| db.is_file())
+    }
+
+    /// One server's cockpit taken apart, agents first: `(agents moved, panels closed)`. A
+    /// server that has ended meanwhile has nothing left to take apart.
     fn out_of_cockpit(&self, b: &BrainName, server: &Server) -> Result<(usize, usize), String> {
         let bound = bound_panes(&self.paths.db(b.as_str()));
-        let unlisted = || format!("the {b} brain's terminal server couldn't be read");
-        let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
+        let Some(rows) = list_panes(server, b)? else {
+            return Ok((0, 0));
+        };
         let mut moved = 0;
         // Before anything else: every agent in the cockpit, and anything that isn't a panel.
         for row in rows.iter().filter(|r| r.place == "moa\tmoa") {
@@ -1140,8 +1152,22 @@ impl Back {
             })?;
             moved += 1;
         }
+        let Some(rows) = list_panes(server, b)? else {
+            return Ok((moved, 0));
+        };
+        // A `moa` session holding only moa's panels would end with them, and with `_moa`
+        // closed after it the server would end too, the spike's settings for its panels (the
+        // server's environment) with it, and nothing would be left for the spike's `layout
+        // apply` to build in. A placeholder tab keeps it, as the spike's own launcher starts
+        // one; the spike's `layout apply` takes it for its old cockpit and closes it.
+        // A brain the spike has no DB for gets no spike cockpit, so its server may end.
+        let placeholder = if self.has_spike_db(b) {
+            keep_session(server, &rows, &bound)
+                .map_err(|_| format!("the {b} brain's terminal server couldn't be kept up"))?
+        } else {
+            None
+        };
         // Only moa's panels die: tagged with a view of moa's, bound to no session.
-        let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
         let mut closed = 0;
         for row in rows.iter().filter(|r| r.is_v1_panel(&bound)) {
             if server.run(&["kill-pane", "-t", &row.pane]).is_ok() {
@@ -1149,7 +1175,9 @@ impl Back {
             }
         }
         // moa's hidden session: anything in it that isn't moa's goes to a tab first.
-        let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
+        let Some(rows) = list_panes(server, b)? else {
+            return Ok((moved, closed));
+        };
         let hidden: Vec<&PaneRow> = rows.iter().filter(|r| r.session_name() == "_moa").collect();
         if !hidden.is_empty() {
             for row in hidden {
@@ -1183,12 +1211,17 @@ impl Back {
         let _ = server.run(&["set-option", "-gu", "@moa_ctl"]);
         // The spike's `layout apply` takes the first window named `moa` for its old cockpit
         // and closes it: no window of an agent's may carry that name.
-        let rows = list_panes(server, b)?.ok_or_else(unlisted)?;
+        let Some(rows) = list_panes(server, b)? else {
+            return Ok((moved, closed));
+        };
         let mut renamed: Vec<&str> = Vec::new();
         for row in &rows {
             // In any session: the spike's `layout apply` looks at every pane.
             let named_moa = row.window_name() == "moa";
+            // The placeholder tab (this run's, or one a run cut short left) stays `moa`.
             if named_moa
+                && placeholder.as_deref() != Some(row.pane.as_str())
+                && !row.is_placeholder(&bound)
                 && !row.is_spike_panel()
                 && !row.is_v1_panel(&bound)
                 && !renamed.contains(&row.window.as_str())
@@ -1260,13 +1293,7 @@ impl Back {
         for (b, server) in &servers {
             // A brain the spike has no DB for (one made under moa) gets no spike cockpit: its
             // panels would make an empty brain.db beside moa's.
-            let has_db = self
-                .brains
-                .iter()
-                .find(|at| &at.name == b)
-                .and_then(|at| at.spike_db.as_deref())
-                .is_some_and(|db| db.is_file());
-            if !has_db {
+            if !self.has_spike_db(b) {
                 continue;
             }
             // Only a brain that gets the spike's cockpit back needs its setup.
@@ -1477,6 +1504,14 @@ impl PaneRow {
         self.view.parse::<View>().is_ok() && !self.is_agent(bound)
     }
 
+    /// A placeholder tab's pane ([`keep_session`]): idle, untagged, and no agent.
+    fn is_placeholder(&self, bound: &[(String, Option<u32>)]) -> bool {
+        is_idle(&self.start)
+            && self.view.is_empty()
+            && self.panel.is_empty()
+            && !self.is_agent(bound)
+    }
+
     /// One of the spike's own panels (its console and empty spot too): the spike's `layout
     /// apply` takes care of them.
     fn is_spike_panel(&self) -> bool {
@@ -1532,6 +1567,49 @@ fn list_panes(server: &Server, b: &BrainName) -> Result<Option<Vec<PaneRow>>, St
             })
             .collect(),
     ))
+}
+
+/// When the `moa` session holds nothing but moa's panels (or isn't there), a placeholder tab
+/// named `moa` in it, running what the spike's launcher starts its server with: its pane.
+/// `None` when something that stays is in it already.
+fn keep_session(
+    server: &Server,
+    rows: &[PaneRow],
+    bound: &[(String, Option<u32>)],
+) -> Result<Option<String>, String> {
+    let mut in_moa = rows.iter().filter(|r| r.session_name() == "moa").peekable();
+    let session = in_moa.peek().is_some();
+    if in_moa.any(|r| !r.is_v1_panel(bound)) {
+        return Ok(None);
+    }
+    let made = if session {
+        server.run(&[
+            "new-window",
+            "-d",
+            "-t",
+            "=moa:",
+            "-n",
+            "moa",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            IDLE,
+        ])?
+    } else {
+        server.run(&[
+            "new-session",
+            "-d",
+            "-s",
+            "moa",
+            "-n",
+            "moa",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            IDLE,
+        ])?
+    };
+    Ok(Some(made.trim().to_string()))
 }
 
 /// Moves a pane to a tab of its own in the `moa` session (`break-pane -d`), named as moa

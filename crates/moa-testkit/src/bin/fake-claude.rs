@@ -1,5 +1,10 @@
 //! A stand-in for the `claude` binary: it runs the hooks of the injected plugin the way Claude
-//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Like Claude, it
+//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Before them it
+//! runs its account's own hooks, the store's `settings.json` ones, as Claude runs a
+//! shell-form hook (the spike's `# moa-spike` tracker is one): through `/bin/sh -c`, payload
+//! on stdin, killed at its `timeout`. The store's `env` is the session's: every hook and every
+//! `Run` gets it. Its conversation id is `--session-id` or `--resume`'s, else the one in
+//! `.fake-claude.id` in its folder (the spike's `moactl open` passes none). Like Claude, it
 //! has a transcript for a conversation by its first hook: one line, written only inside the
 //! temp dir (R34). A script that answers asks ([`FakeStep::Answer`]) reads its pane's input
 //! as Claude's prompt box does: raw, with bracketed paste on. A `Run` runs a command from the
@@ -28,9 +33,13 @@ const BRACKETED_PASTE_ON: &[u8] = b"\x1b[?2004h";
 
 struct Fake {
     session_id: String,
-    rotations: u32,
     cwd: PathBuf,
     hooks: Value,
+    /// The account's own hooks (`<store>/settings.json`), run before the plugin's.
+    settings: Value,
+    /// The account's `env` (`<store>/settings.json`): Claude sets it for the whole session,
+    /// so its hooks and its tools' commands run with it.
+    env: Vec<(String, String)>,
     /// Where Claude would keep its conversations: `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`.
     store: PathBuf,
     /// The ids a `SessionStart` has fired for.
@@ -41,18 +50,21 @@ struct Fake {
 
 fn main() {
     let args = parse_args(std::env::args().skip(1));
+    let cwd = std::env::current_dir().expect("cwd");
     let session_id = if args.id.is_empty() {
-        FIRST_ID.into()
+        folder_id(&cwd).unwrap_or_else(|| FIRST_ID.into())
     } else {
         args.id
     };
-    let cwd = std::env::current_dir().expect("cwd");
+    let store = store();
+    let settings = load_settings(&store);
     let mut fake = Fake {
         session_id,
-        rotations: 1,
         hooks: load_hooks(),
+        env: settings_env(&settings),
+        settings: settings.get("hooks").cloned().unwrap_or_else(|| json!({})),
         cwd,
-        store: store(),
+        store,
         started: HashSet::new(),
         typed: Vec::new(),
     };
@@ -86,8 +98,7 @@ fn main() {
             FakeStep::Run { argv } => fake.run_command(&argv),
             FakeStep::Clear => {
                 fake.fire("SessionEnd", one("reason", "clear"));
-                fake.rotations += 1;
-                fake.session_id = format!("00000000-0000-4000-8000-{:012}", fake.rotations);
+                fake.session_id = next_id(&fake.session_id);
                 fake.fire("SessionStart", one("source", "clear"));
             }
             FakeStep::Exit => {
@@ -196,6 +207,48 @@ fn store() -> PathBuf {
     }
 }
 
+/// The id in `<cwd>/.fake-claude.id`, trimmed, when there is one.
+fn folder_id(cwd: &Path) -> Option<String> {
+    let text = fs::read_to_string(cwd.join(".fake-claude.id")).ok()?;
+    Some(text.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// The id a `/clear` takes after `id`: its last part, read as hex, plus one (so the first
+/// `/clear` of `…000000000001` gives `…000000000002`). Derived from the old id, so two
+/// agents that both `/clear` never share one. An id that doesn't end in 12 hex digits gets
+/// `-2` after it.
+fn next_id(id: &str) -> String {
+    let (head, tail) = id.rsplit_once('-').unwrap_or(("", id));
+    match u64::from_str_radix(tail, 16) {
+        Ok(n) if tail.len() == 12 && !head.is_empty() => {
+            format!("{head}-{:012x}", (n + 1) & 0xffff_ffff_ffff)
+        }
+        _ => format!("{id}-2"),
+    }
+}
+
+/// `<store>/settings.json`, or nothing. Only a store inside the temp dir is read: a run that
+/// inherited a developer's real `HOME` never runs their account's hooks.
+fn load_settings(store: &Path) -> Value {
+    let path = store.join("settings.json");
+    if !in_temp(&path) {
+        return json!({});
+    }
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
+}
+
+/// The settings' `env`: its string values (Claude takes only those).
+fn settings_env(settings: &Value) -> Vec<(String, String)> {
+    settings
+        .get("env")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect()
+}
+
 /// Whether `path` is inside the temp dir or `/tmp`, so fake-claude may write there. A path
 /// with `..` in it never is, and neither is a temp dir of `/`. A run that inherited a
 /// developer's real `HOME` can't touch their Claude folder.
@@ -272,6 +325,7 @@ impl Fake {
         let (exe, args) = argv.split_first().expect("run needs a command");
         let out = Command::new(exe)
             .args(args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .output()
@@ -342,44 +396,120 @@ impl Fake {
         .and_then(Value::as_str)
         .map(str::to_owned);
         let stdin = Value::Object(payload).to_string();
-        let entries = self.hooks.get(event).and_then(Value::as_array);
-        for entry in entries.into_iter().flatten() {
-            if let Some(matcher) = entry.get("matcher").and_then(Value::as_str)
-                && !subject
-                    .as_deref()
-                    .is_some_and(|s| matcher.split('|').any(|name| name == s))
-            {
+        // The account's own hooks first, then the plugin's. A hook with no command is skipped,
+        // as Claude skips one it can't run.
+        for hook in matching(&self.settings, event, subject.as_deref()) {
+            let Some(command) = hook["command"].as_str() else {
                 continue;
-            }
-            for hook in entry["hooks"].as_array().into_iter().flatten() {
-                self.run(event, hook, &stdin);
-            }
+            };
+            let mut shell = Command::new("/bin/sh");
+            shell.arg("-c").arg(command);
+            self.run(event, shell, &stdin, timeout_of(hook));
+        }
+        for hook in matching(&self.hooks, event, subject.as_deref()) {
+            let Some(command) = hook["command"].as_str() else {
+                continue;
+            };
+            let args = hook["args"].as_array().into_iter().flatten();
+            let mut exec = Command::new(command);
+            exec.args(args.filter_map(Value::as_str));
+            self.run(event, exec, &stdin, timeout_of(hook));
         }
     }
 
-    /// Run one hook: spawn it directly (no shell), feed it the payload, and wait. Only
-    /// SessionStart's stdout matters; it lands in `.fake-claude.context`, which a start makes
-    /// even when it says nothing, so a test can tell "no note" from "no start yet".
-    fn run(&self, event: &str, hook: &Value, stdin: &str) {
-        let command = hook["command"].as_str().expect("hook command");
-        let args = hook["args"].as_array().into_iter().flatten();
-        let mut child = Command::new(command)
-            .args(args.filter_map(Value::as_str))
+    /// Run one hook's `command` with the session's `env`, feed it the payload, and wait, at
+    /// most `timeout`: then it is killed, everything it started with it, and what it said
+    /// counts for nothing, as Claude does. Only SessionStart's stdout matters; it lands in
+    /// `.fake-claude.context`, which a start makes even when it says nothing, so a test can
+    /// tell "no note" from "no start yet".
+    fn run(&self, event: &str, mut command: Command, stdin: &str, timeout: Option<Duration>) {
+        command
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::piped());
+        if timeout.is_some() {
+            // Its own group, so a kill at the timeout ends what it started too.
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        }
+        let mut child = command
             .spawn()
-            .unwrap_or_else(|e| panic!("hook {command}: {e}"));
+            .unwrap_or_else(|e| panic!("hook {command:?}: {e}"));
         let mut pipe = child.stdin.take().expect("stdin");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let (said_tx, said_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = stdout.read_to_end(&mut said);
+            let _ = said_tx.send(said);
+        });
+        let start = std::time::Instant::now();
         let _ = pipe.write_all(stdin.as_bytes());
         drop(pipe);
-        let out = child.wait_with_output().expect("hook output");
+        let ended = match timeout {
+            None => {
+                child.wait().expect("hook");
+                true
+            }
+            Some(limit) => loop {
+                if child.try_wait().expect("hook").is_some() {
+                    break true;
+                }
+                if start.elapsed() >= limit {
+                    let group = i32::try_from(child.id())
+                        .ok()
+                        .and_then(rustix::process::Pid::from_raw)
+                        .expect("a hook's pid");
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            },
+        };
+        // Once killed, what the hook said is dropped unread: its pipe may stay open in a
+        // process that left its group. A hook that ended but left something running with its
+        // stdout open is read only until its timeout.
+        let said = match (ended, timeout) {
+            (false, _) => Vec::new(),
+            (true, None) => said_rx.recv().expect("hook output"),
+            (true, Some(limit)) => said_rx
+                .recv_timeout(limit.saturating_sub(start.elapsed()))
+                .unwrap_or_default(),
+        };
         if event == "SessionStart" {
             let mut file = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(self.cwd.join(".fake-claude.context"))
                 .expect("context file");
-            file.write_all(&out.stdout).expect("write context");
+            file.write_all(&said).expect("write context");
         }
     }
+}
+
+/// A hook's `timeout`, in seconds as Claude reads it.
+fn timeout_of(hook: &Value) -> Option<Duration> {
+    hook.get("timeout")
+        .and_then(Value::as_f64)
+        .filter(|s| *s > 0.0)
+        .map(Duration::from_secs_f64)
+}
+
+/// The hooks of `hooks` (a `hooks` object, Claude's shape) that `event` runs: each entry
+/// whose matcher, if it has one (and it isn't empty or `*`), names `subject` (the tool, or the
+/// notification's type).
+fn matching<'a>(hooks: &'a Value, event: &str, subject: Option<&str>) -> Vec<&'a Value> {
+    let entries = hooks.get(event).and_then(Value::as_array);
+    entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| match entry.get("matcher").and_then(Value::as_str) {
+            // Claude reads an empty matcher, or `*`, as every subject.
+            Some("" | "*") => true,
+            Some(matcher) => subject.is_some_and(|s| matcher.split('|').any(|name| name == s)),
+            None => true,
+        })
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .collect()
 }

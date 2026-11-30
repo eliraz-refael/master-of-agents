@@ -388,3 +388,174 @@ fn no_transcript_is_written_outside_the_temp_dir() {
     assert!(out.status.success(), "{out:?}");
     assert!(!escape.exists());
 }
+
+/// Call 29: the account's `settings.json` hooks run as Claude Code runs a shell-form hook
+/// (the spike's `# moa-spike` tracker is one): the command through `/bin/sh -c`, the payload
+/// on stdin, before the plugin's hooks for the same event. Their `SessionStart` output is
+/// context too.
+#[test]
+fn fake_claude_runs_the_accounts_settings_hooks() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    // Shell syntax only a shell runs: `$0`, redirections, `;`, a trailing comment.
+    let command = "printf '%s ' \"settings:$0\" >> \"$CALLS\"; cat >> \"$CALLS\"; \
+                   echo >> \"$CALLS\"; echo 'settings note' # moa-spike";
+    let settings = json!({"hooks": {
+        "SessionStart": [{"hooks": [{"type": "command", "command": command, "timeout": 5}]}],
+        "Notification": [{"matcher": "permission_prompt", "hooks": [
+            {"type": "command", "command": command}]}],
+    }});
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let out = rig.run(
+        &[
+            hook("SessionStart", json!({"source": "startup"})),
+            hook("Notification", json!({"notification_type": "idle_prompt"})),
+            hook(
+                "Notification",
+                json!({"notification_type": "permission_prompt"}),
+            ),
+            FakeStep::Exit,
+        ],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let calls = rig.calls();
+    assert_eq!(
+        tags(&calls),
+        ["settings:/bin/sh", "start", "settings:/bin/sh"]
+    );
+    let (settings_start, plugin_start) = (&calls[0].1, &calls[1].1);
+    assert_eq!(settings_start, plugin_start, "the same payload on stdin");
+    assert_eq!(settings_start["hook_event_name"], "SessionStart");
+    assert_eq!(settings_start["session_id"], ID1);
+    assert_eq!(calls[2].1["notification_type"], "permission_prompt");
+    let context = fs::read_to_string(rig.work().join(".fake-claude.context")).unwrap();
+    assert_eq!(context, "settings note\npeers note\n");
+}
+
+/// Call 29: the spike's `moactl open` can't pass `--session-id`, so fake-claude takes its
+/// conversation id from `.fake-claude.id` in its folder. An id given on the command line
+/// still wins.
+#[test]
+fn fake_claude_takes_its_id_from_its_folder() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let id = "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f";
+    fs::write(rig.work().join(".fake-claude.id"), format!("{id}\n")).unwrap();
+    let steps = [hook("SessionStart", json!({})), FakeStep::Exit];
+    let out = rig.run(&steps, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let out = rig.run(&steps, &["--resume", ID2]);
+    assert!(out.status.success(), "{out:?}");
+    let ids: Vec<_> = rig
+        .calls()
+        .iter()
+        .map(|(_, p)| p["session_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, [id, ID2]);
+    assert!(rig.transcript(id).is_file());
+}
+
+/// A `/clear` takes an id derived from the old one (its last part plus one), so two agents
+/// that both `/clear` never share an id.
+#[test]
+fn a_clear_takes_an_id_derived_from_the_old_one() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let steps = [
+        hook("SessionStart", json!({"source": "startup"})),
+        FakeStep::Clear,
+        FakeStep::Exit,
+    ];
+    for id in [ID1, "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f"] {
+        let out = rig.run(&steps, &["--session-id", id]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let ids: Vec<_> = rig
+        .calls()
+        .iter()
+        .map(|(_, p)| p["session_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ID1,
+            ID2,
+            "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f",
+            "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e70"
+        ]
+    );
+}
+
+/// The store's `env` is the session's, as Claude sets it: an account hook and a command the
+/// agent runs both see it. A hook with no command is skipped, not a crash.
+#[test]
+fn the_settings_env_reaches_hooks_and_runs() {
+    let rig = Rig::new(&[]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    let command = "printf 'env:%s ' \"$MOA_RIG_LIMIT\" >> \"$CALLS\"; cat >> \"$CALLS\"; \
+                   echo >> \"$CALLS\"";
+    let settings = json!({
+        "env": {"MOA_RIG_LIMIT": "work", "NOT_A_STRING": 1},
+        "hooks": {"SessionStart": [{"hooks": [
+            {"type": "command"},
+            {"type": "command", "command": command},
+        ]}]},
+    });
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let run = FakeStep::Run {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '%s' \"$MOA_RIG_LIMIT\"".into(),
+        ],
+    };
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), run, FakeStep::Exit],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["env:work"]);
+    let ran = fs::read_to_string(rig.work().join(".fake-claude.run")).unwrap();
+    let ran: Value = serde_json::from_str(ran.trim()).unwrap();
+    assert_eq!(ran["stdout"], "work", "{ran}");
+}
+
+/// A settings hook that outlives its `timeout` is killed, with what it started, as Claude
+/// kills it, and what it said counts for nothing: the session goes on.
+#[test]
+fn a_settings_hook_is_killed_at_its_timeout() {
+    let rig = Rig::new(&[]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    let pid = rig.dir.path().join("sleep.pid");
+    let command = format!(
+        "echo early; sleep 300 & echo $! > '{}'; wait; echo late",
+        pid.display()
+    );
+    let settings = json!({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": command, "timeout": 0.5},
+    ]}]}});
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let start = std::time::Instant::now();
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), FakeStep::Exit],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    let context = fs::read_to_string(rig.work().join(".fake-claude.context")).unwrap();
+    assert_eq!(context, "");
+    let sleep: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    let sleep = rustix::process::Pid::from_raw(sleep).unwrap();
+    let gone = wait_for(Duration::from_secs(10), || {
+        rustix::process::test_kill_process(sleep)
+            .is_err()
+            .then_some(())
+    });
+    assert!(gone.is_some(), "the hook's sleep still runs");
+}
