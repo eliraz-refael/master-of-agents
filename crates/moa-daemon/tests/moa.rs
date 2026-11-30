@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::Client;
 use common::rig::{Rig, WAIT, answer, end, gate, prompt, refusal, say};
@@ -352,18 +352,30 @@ async fn a_prompt_of_100000_characters_round_trips() {
     up.stop().await;
 }
 
-/// The adapter outruns the core: a 5,000-piece answer is all read, saved and answered within
-/// 10 s of its last piece.
+/// How long the stub may take to start and write a 5,000-piece answer, and the core to answer
+/// after its last piece. Each piece
+/// extends its row, so its work grows with the row (about 2 s in all for the test's debug
+/// build on an idle machine, 0.2 s for a release build); it is CPU work, and a machine at a
+/// load average of 40 took 11 s. A hang or a lost piece never answers at all.
+const BURST_WAIT: Duration = Duration::from_secs(60);
+
+/// The adapter outruns the core: a 5,000-piece answer is all read, saved and answered
+/// within [`BURST_WAIT`] of its last piece.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_burst_of_5000_chunks_is_answered_in_time() {
     let rig = Rig::new(&[StubStep::Burst { n: 5000 }, end()]);
     let up = rig.start().await;
     let mut c = up.client();
+    c.patient(BURST_WAIT);
     let id = c.send("console.prompt", json!({"text": "count", "wait": true}));
-    rig.wait_logged("burst.done");
+    rig.wait_logged_within("burst.done", BURST_WAIT);
     let last = Instant::now();
     let reply = c.reply(id);
-    assert!(last.elapsed() < WAIT, "answered after {:?}", last.elapsed());
+    assert!(
+        last.elapsed() < BURST_WAIT,
+        "answered after {:?}",
+        last.elapsed()
+    );
 
     let words: String = (0..5000).map(|i| format!("{i} ")).collect();
     assert_eq!(answer(&reply), words);
