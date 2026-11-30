@@ -72,6 +72,18 @@ fn the_preflight_refuses_before_anything_changes() {
          (~/.nix-profile/bin/moa) or pass --exe",
     );
 
+    // An exe of another build than the switch's own: its daemons would be another install's.
+    let other = r.root().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(MOA, other.join("moa")).unwrap();
+    std::os::unix::fs::symlink(other.join("moa"), other.join("moactl")).unwrap();
+    refused(
+        &[OsStr::new("--exe"), other.join("moa").as_os_str()],
+        "the moa at ~/other/moa is another build than this one; run the switch with that moa, \
+         or pass --exe with this one's path",
+    );
+    fs::remove_dir_all(&other).unwrap();
+
     // No moactl beside the exe.
     fs::remove_file(r.root().join("bin/moactl")).unwrap();
     refused(&[], "put a moactl link beside ~/bin/moa first");
