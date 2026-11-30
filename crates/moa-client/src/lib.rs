@@ -695,31 +695,45 @@ impl Client {
 }
 
 /// L1's refusal of a daemon on another build that isn't upgrading to this client's (it is
-/// current, or came back on another build). When the daemon runs this client's own program
-/// (`daemon_exe` is it, or the program now holds the daemon's build, `daemon_build`), that
-/// program was replaced while this client ran, and the daemon follows it: this client is
-/// the outdated one. Otherwise the daemon runs `daemon_exe`, another install.
+/// current, or came back on another build). The client's program is `autostart` (its own:
+/// [`own_exe`], taken at startup, or a switch's `--exe`, checked to be this build), else the
+/// path it was run as.
+///
+/// - The daemon runs that program (`daemon_exe` is it, or the program holds the daemon's
+///   build, `daemon_build`), and the program no longer holds this client's build (or can't
+///   be read, being replaced): it was replaced while this client ran, the daemon follows
+///   it, and this client is the outdated one.
+/// - The daemon runs that program while it still holds this client's build: another build
+///   of it runs the brain, to be stopped.
+/// - Otherwise the daemon runs `daemon_exe`, another install.
 fn refusal(opts: &ClientOptions, daemon_build: &str, daemon_exe: Option<String>) -> ClientError {
     let ours = our_exe(opts);
     let canonical = moa_platform::canonical;
+    let now = moa_platform::build_id_of(&ours);
     // A build id hashes its program's real path: equal ids are the same file. The path is
     // compared too, for a program that can't be read while it is being replaced.
-    let same = daemon_exe
+    let on_ours = daemon_exe
         .as_ref()
         .is_some_and(|t| canonical(Path::new(t)) == canonical(&ours))
-        || moa_platform::build_id_of(&ours).is_ok_and(|b| b == daemon_build);
-    if same {
-        return ClientError::Rpc(RpcError {
-            code: code::BUILD_MISMATCH,
-            message: format!(
-                "moa: this moa ({}) was replaced by a new build while it ran, and brain '{}' \
-                 runs that build now. Run the command again.",
-                ours.display(),
-                opts.brain.as_str()
-            ),
-        });
-    }
-    another_install(opts, daemon_exe)
+        || now.as_ref().is_ok_and(|b| b == daemon_build);
+    let changed = !now.as_ref().is_ok_and(|b| *b == opts.build);
+    let (b, shown) = (opts.brain.as_str(), ours.display());
+    let message = match (on_ours, changed) {
+        (true, true) => format!(
+            "moa: this moa ({shown}) was replaced by a new build while it ran, and brain '{b}' \
+             runs that build now. Run the command again."
+        ),
+        (true, false) => {
+            format!(
+                "moa: brain '{b}' is run by another build of {shown}; stop it first: moa shutdown"
+            )
+        }
+        (false, _) => return another_install(opts, daemon_exe),
+    };
+    ClientError::Rpc(RpcError {
+        code: code::BUILD_MISMATCH,
+        message,
+    })
 }
 
 /// The program this client starts, or else the one it was run as.
@@ -923,6 +937,42 @@ mod tests {
         // A daemon on another program is another install's.
         let line = refusal(&opts, "new", Some("/elsewhere/moa".into())).to_string();
         assert!(line.contains("is run by /elsewhere/moa"), "{line}");
+        // One that names no program is too.
+        let line = refusal(&opts, "new", None).to_string();
+        assert!(line.contains("is run by another moa"), "{line}");
+    }
+
+    /// L1: "replaced while it ran" needs evidence that it was: this client's program no
+    /// longer holds its build. A daemon on that same program, on another build, while the
+    /// program still holds this client's build, is told as just that, and to stop it.
+    #[test]
+    fn our_program_unchanged_is_never_said_to_be_replaced() {
+        let dir = tempfile::Builder::new()
+            .prefix("moa")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let exe = dir.path().join("moa");
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        let opts = ClientOptions {
+            paths: Paths::with_root(dir.path()),
+            brain: BrainName::default_brain(),
+            client: "test",
+            caller: CallerInfo::default(),
+            autostart: Some(exe.clone()),
+            on_mismatch: OnMismatch::Restart,
+            build: moa_platform::build_id_of(&exe).unwrap(),
+            upgrade_wait: UPGRADE_WAIT,
+        };
+        let theirs = Some(exe.display().to_string());
+        let line = refusal(&opts, "another", theirs).to_string();
+        assert_eq!(
+            line,
+            format!(
+                "moa: brain 'default' is run by another build of {}; stop it first: moa \
+                 shutdown",
+                exe.display()
+            )
+        );
     }
 
     #[test]
