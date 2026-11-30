@@ -436,11 +436,13 @@ impl Fake {
             .unwrap_or_else(|e| panic!("hook {command:?}: {e}"));
         let mut pipe = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
-        let reader = std::thread::spawn(move || {
+        let (said_tx, said_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let mut said = Vec::new();
             let _ = stdout.read_to_end(&mut said);
-            said
+            let _ = said_tx.send(said);
         });
+        let start = std::time::Instant::now();
         let _ = pipe.write_all(stdin.as_bytes());
         drop(pipe);
         let ended = match timeout {
@@ -448,34 +450,32 @@ impl Fake {
                 child.wait().expect("hook");
                 true
             }
-            Some(limit) => {
-                let start = std::time::Instant::now();
-                loop {
-                    if child.try_wait().expect("hook").is_some() {
-                        break true;
-                    }
-                    if start.elapsed() >= limit {
-                        let group = i32::try_from(child.id())
-                            .ok()
-                            .and_then(rustix::process::Pid::from_raw)
-                            .expect("a hook's pid");
-                        let _ = rustix::process::kill_process_group(
-                            group,
-                            rustix::process::Signal::KILL,
-                        );
-                        let _ = child.wait();
-                        break false;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+            Some(limit) => loop {
+                if child.try_wait().expect("hook").is_some() {
+                    break true;
                 }
-            }
+                if start.elapsed() >= limit {
+                    let group = i32::try_from(child.id())
+                        .ok()
+                        .and_then(rustix::process::Pid::from_raw)
+                        .expect("a hook's pid");
+                    let _ =
+                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            },
         };
         // Once killed, what the hook said is dropped unread: its pipe may stay open in a
-        // process that left its group.
-        let said = if ended {
-            reader.join().expect("hook output")
-        } else {
-            Vec::new()
+        // process that left its group. A hook that ended but left something running with its
+        // stdout open is read only until its timeout.
+        let said = match (ended, timeout) {
+            (false, _) => Vec::new(),
+            (true, None) => said_rx.recv().expect("hook output"),
+            (true, Some(limit)) => said_rx
+                .recv_timeout(limit.saturating_sub(start.elapsed()))
+                .unwrap_or_default(),
         };
         if event == "SessionStart" {
             let mut file = OpenOptions::new()
@@ -497,13 +497,16 @@ fn timeout_of(hook: &Value) -> Option<Duration> {
 }
 
 /// The hooks of `hooks` (a `hooks` object, Claude's shape) that `event` runs: each entry
-/// whose matcher, if it has one, names `subject` (the tool, or the notification's type).
+/// whose matcher, if it has one (and it isn't empty or `*`), names `subject` (the tool, or the
+/// notification's type).
 fn matching<'a>(hooks: &'a Value, event: &str, subject: Option<&str>) -> Vec<&'a Value> {
     let entries = hooks.get(event).and_then(Value::as_array);
     entries
         .into_iter()
         .flatten()
         .filter(|entry| match entry.get("matcher").and_then(Value::as_str) {
+            // Claude reads an empty matcher, or `*`, as every subject.
+            Some("" | "*") => true,
             Some(matcher) => subject.is_some_and(|s| matcher.split('|').any(|name| name == s)),
             None => true,
         })

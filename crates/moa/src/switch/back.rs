@@ -1218,8 +1218,10 @@ impl Back {
         for row in &rows {
             // In any session: the spike's `layout apply` looks at every pane.
             let named_moa = row.window_name() == "moa";
+            // The placeholder tab (this run's, or one a run cut short left) stays `moa`.
             if named_moa
                 && placeholder.as_deref() != Some(row.pane.as_str())
+                && !row.is_placeholder(&bound)
                 && !row.is_spike_panel()
                 && !row.is_v1_panel(&bound)
                 && !renamed.contains(&row.window.as_str())
@@ -1500,6 +1502,14 @@ impl PaneRow {
     /// One of moa's panels: a view of moa's, and no agent.
     fn is_v1_panel(&self, bound: &[(String, Option<u32>)]) -> bool {
         self.view.parse::<View>().is_ok() && !self.is_agent(bound)
+    }
+
+    /// A placeholder tab's pane ([`keep_session`]): idle, untagged, and no agent.
+    fn is_placeholder(&self, bound: &[(String, Option<u32>)]) -> bool {
+        is_idle(&self.start)
+            && self.view.is_empty()
+            && self.panel.is_empty()
+            && !self.is_agent(bound)
     }
 
     /// One of the spike's own panels (its console and empty spot too): the spike's `layout
