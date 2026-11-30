@@ -18,6 +18,8 @@ pub enum Does {
     /// A shell below the split you're on.
     SplitBelow,
     BackToMoa,
+    /// Leaves moa: this terminal detaches, and moa and every agent keep running.
+    Detach,
     Zoom,
     PrevTab,
     NextTab,
@@ -159,6 +161,13 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
                 "Back to moa",
                 "back to moa's cockpit, from an agent's own tab",
                 Does::BackToMoa,
+            ),
+            plain(
+                "d",
+                "Leave moa",
+                "leave moa: this terminal detaches, and moa and every agent keep running (run moa \
+                 to come back)",
+                Does::Detach,
             ),
             plain(
                 "z",
@@ -324,6 +333,22 @@ mod tests {
             assert_eq!(popups, 1, "{form:?}");
             let at = |key: &str| table.iter().position(|b| b.key == key).unwrap();
             assert_eq!(at("T"), at("$") + 1, "{form:?}");
+        }
+    }
+
+    /// `d` leaves moa: it detaches this terminal, and its help says moa and every agent keep
+    /// running. It is in the first group, right after `m`, in either form.
+    #[test]
+    fn the_leave_key_detaches() {
+        for form in FORMS {
+            let first = &ctrl_a(form)[0];
+            let at = |key: &str| first.iter().position(|b| b.key == key);
+            let d = at("d").unwrap_or_else(|| panic!("{form:?}: no d in the first group"));
+            assert_eq!(Some(d), at("m").map(|m| m + 1), "{form:?}");
+            let b = first[d];
+            assert_eq!(b.does, Does::Detach);
+            assert_eq!(b.label, "Leave moa");
+            assert!(b.help.contains("moa and every agent keep running"), "{b:?}");
         }
     }
 
