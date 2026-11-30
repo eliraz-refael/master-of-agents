@@ -394,7 +394,46 @@ exit 1
             "the {b} brain's spike never came up: {}",
             term.tail(2000)
         );
+        self.console_settled(b);
         term
+    }
+
+    /// Waits until brain `brain`'s spike console has its thread and isn't mid-turn: its
+    /// screen says it started or resumed today's thread, and not that moa is thinking. The
+    /// console writes its thread and starts its opening turn in one go, so a screen that
+    /// shows the thread line without the thinking line is past both. A switch's step 2
+    /// refuses a console mid-turn, and the console's start writes the spike DB.
+    pub fn console_settled(&self, brain: &str) {
+        let mut screen = String::new();
+        let settled = wait_for(LOADED, || {
+            let panes = self
+                .spike_tmux(
+                    brain,
+                    &[
+                        "list-panes",
+                        "-s",
+                        "-t",
+                        "moa",
+                        "-F",
+                        "#{pane_id} #{@moa_panel}",
+                    ],
+                )
+                .ok()?;
+            let pane = panes
+                .lines()
+                .find_map(|l| l.strip_suffix(" console"))?
+                .to_string();
+            screen = self
+                .spike_tmux(brain, &["capture-pane", "-p", "-t", &pane])
+                .ok()?;
+            let thread =
+                screen.contains("new thread ") || screen.contains("resumed today's thread");
+            (thread && !screen.contains("moa is thinking")).then_some(())
+        });
+        assert!(
+            settled.is_some(),
+            "the {brain} brain's spike console never settled:\n{screen}"
+        );
     }
 
     /// An agent opened by the copied `moactl open <folder> --account <store> --bg`, on

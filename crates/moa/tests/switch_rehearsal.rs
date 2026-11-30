@@ -452,11 +452,12 @@ fn the_switch_rehearsal_passes_three_times() {
     assert!(!rig.paths().live_flag().exists());
 
     for round in 1..=ROUNDS {
-        let dumps = [rig.spike_dump(None), rig.spike_dump(Some("work"))];
         let o = rig.switch(&[]);
         assert_switched(&rig, &o, &before, &panes_of);
+        // Once switched, nothing of the spike's writes its DBs (its consoles are stopped and
+        // its hooks forward to v1), and v1 never does: the frozen DBs stay as they are now.
+        let dumps = [rig.spike_dump(None), rig.spike_dump(Some("work"))];
         a_turn_under_v1(&rig, round);
-        // The frozen spike DBs are as the switch found them.
         assert_eq!(
             [rig.spike_dump(None), rig.spike_dump(Some("work"))],
             dumps,
@@ -464,6 +465,9 @@ fn the_switch_rehearsal_passes_three_times() {
         );
         let o = rig.switch_back();
         assert_back(&rig, &o, &before, round);
+        // The respawned consoles start their threads before the next round's switch.
+        rig.console_settled("default");
+        rig.console_settled("work");
     }
     rig.assert_contained();
 }
