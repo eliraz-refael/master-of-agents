@@ -421,6 +421,7 @@ fn line(s: &str) -> Result<Vec<String>, String> {
     Ok(vec![s.to_string()])
 }
 
+/// A terminal's tab: the user's shell (no command), told only its brain.
 fn new_window(name: &str, path: &str) -> Cmd {
     Cmd::new("new-window").args([
         "-d",
@@ -433,6 +434,8 @@ fn new_window(name: &str, path: &str) -> Cmd {
         path,
         "-t",
         "=moa:",
+        "-e",
+        "MOA_BRAIN=default",
     ])
 }
 

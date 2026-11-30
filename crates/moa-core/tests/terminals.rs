@@ -619,6 +619,34 @@ fn a_terminal_moa_opened_is_registered_with_its_name() {
     assert_eq!(term_rows(&r.st)["%8"]["name"], title);
 }
 
+/// A terminal's tab is told whose it is: `MOA_BRAIN`, as an agent's tab is, so a `moactl`
+/// typed in it goes to this brain whatever its account (`Ctrl-a $` opens it the same way).
+/// It still runs the user's shell: no command follows the flags.
+#[test]
+fn a_terminals_tab_belongs_to_its_brain() {
+    let mut r = Rig::found();
+    let op = Op::TermOpen {
+        path: r.b.home.join("work"),
+        title: None,
+    };
+    let fx = send(&r.b, &mut r.st, 1, op);
+    let [(_, ref cmds)] = queries(&fx)[..] else {
+        panic!("one query: {fx:?}");
+    };
+    assert_eq!(cmds[0].name(), "new-window");
+    let argv = cmds[0].argv();
+    let brain = format!("MOA_BRAIN={}", r.st.brain().as_str());
+    assert!(
+        argv.windows(2).any(|w| w[0] == "-e" && w[1] == brain),
+        "{argv:?}"
+    );
+    assert_eq!(
+        argv.last().map(String::as_str),
+        Some(brain.as_str()),
+        "{argv:?}"
+    );
+}
+
 /// `moa term --title api` runs as the daemon connects: its tab is listed before tmux says
 /// which tab it is, the reconcile answer comes, then the new tab's. Reconcile's end is the
 /// first look, and it comes after the answers it can share an input with, so the new tab,

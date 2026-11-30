@@ -665,6 +665,7 @@ fn answer(b: &TypicalBrain, st: &mut State, n: u64, line: &str) -> Vec<Effect> {
     )
 }
 
+/// A terminal's tab: the user's shell (no command), told only its brain.
 fn new_window(name: &str, path: &str) -> Cmd {
     Cmd::new("new-window").args([
         "-d",
@@ -677,6 +678,8 @@ fn new_window(name: &str, path: &str) -> Cmd {
         path,
         "-t",
         "=moa:",
+        "-e",
+        "MOA_BRAIN=default",
     ])
 }
 
@@ -697,7 +700,7 @@ fn term_opens_a_shell_tab_and_tags_it() {
     assert!(replies(&fx).is_empty(), "{fx:?}");
     assert!(changes(&fx).is_empty(), "{fx:?}");
     let (n, cmds) = the_query(&fx);
-    // No command: the user's shell, with no moa environment.
+    // No command: the user's shell, with only its brain of moa's environment.
     assert_eq!(cmds, [new_window("⌨ lantern", &shown(&lantern))]);
     assert!(cmds[0].check().is_ok());
 

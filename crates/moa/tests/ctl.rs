@@ -634,6 +634,14 @@ fn an_unlisted_account_may_not_write() {
         "{}",
         err(&o)
     );
+    // In a tab moa opened (a terminal, a split), `MOA_BRAIN` says whose it is: the write
+    // goes to that brain, whatever the store.
+    let o = r.run_as(
+        &r.moactl_path(),
+        &["note", "x"],
+        &[("MOA_BRAIN", "default")],
+    );
+    ok(&o);
 }
 
 /// M1: the daemon launches nothing for data verbs. (`launches` counts processes the daemon
