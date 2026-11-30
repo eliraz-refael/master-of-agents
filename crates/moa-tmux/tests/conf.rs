@@ -75,6 +75,33 @@ fn the_current_window_pill_shows_failed() {
     assert!(left.contains("✗ "), "{left}");
 }
 
+/// The Nerd Font half circles that round the status line's and the borders' pills.
+const LEFT_ROUND: char = '\u{e0b6}';
+const RIGHT_ROUND: char = '\u{e0b4}';
+
+/// The pills are rounded as the spike's are: tmux holds each option with the spike's count
+/// of each half circle (the template writes them as `\u` escapes, which tmux expands as it
+/// reads the file, so an editor can't drop them unseen).
+#[test]
+fn the_pills_keep_their_rounded_ends() {
+    let sb = Sandbox::start().unwrap();
+    load(&sb);
+    // (option, left ends, right ends), counted in the spike's `tmux.conf`.
+    for (option, left, right) in [
+        ("status-left", 6, 4),
+        ("status-right", 2, 2),
+        ("pane-border-format", 2, 1),
+    ] {
+        let value = sb.tmux(&["show-options", "-gv", option]).unwrap();
+        let count = |c: char| value.chars().filter(|&x| x == c).count();
+        assert_eq!(
+            (count(LEFT_ROUND), count(RIGHT_ROUND)),
+            (left, right),
+            "{option}: {value}"
+        );
+    }
+}
+
 /// V11: moa's file turns the mouse on, so tmux hands a panel its clicks, motion and wheel;
 /// with `[ui] mouse = false` it says nothing about the mouse, leaving the user's own setting.
 #[test]
