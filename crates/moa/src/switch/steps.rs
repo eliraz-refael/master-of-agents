@@ -1070,7 +1070,18 @@ fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
             || format!("the spike's setup couldn't be taken off the {b} brain's terminal server");
         let hooks = server.run(&["show-hooks", "-g"]).map_err(|_| failed())?;
         let keys = server.run(&["list-keys"]).map_err(|_| failed())?;
-        for cmd in cleanup_cmds(&spellings, &hooks, &keys) {
+        let env = server
+            .run(&["show-environment", "-g"])
+            .map_err(|_| failed())?;
+        // What the spike's launcher left in the environment is kept before it goes, for
+        // `moa switch back`; a run that finds it gone already keeps the record it made.
+        let vars = spike_tmux::spike_env(&env);
+        if !vars.is_empty() {
+            let dir = ctx.paths.data_dir().join("switch").join(&ctx.stamp);
+            let file = spike_tmux::env_record(&dir, b.as_str());
+            write_if_changed(&file, &spike_tmux::env_record_text(&vars)).map_err(|_| failed())?;
+        }
+        for cmd in cleanup_cmds(&spellings, &hooks, &keys, &env) {
             let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
             server.run(&args).map_err(|_| failed())?;
         }

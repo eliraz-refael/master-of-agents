@@ -44,7 +44,7 @@ use super::log::SwitchLog;
 use super::marks;
 use super::progress::{self, Progress, State};
 use super::spike::SpikeHome;
-use super::spike_tmux::{Server, cleanup_cmds, no_server};
+use super::spike_tmux::{self, Server, cleanup_cmds, no_server};
 use super::steps::{IDLE, START_OPTION};
 use crate::adopt::{self, ExportFailed};
 
@@ -1097,6 +1097,7 @@ impl Back {
                 moved += m;
                 closed += c;
             }
+            self.put_back_env(b, server)?;
             started += self.start_consoles(b, server)?;
         }
         let mut details = Vec::new();
@@ -1122,6 +1123,34 @@ impl Back {
             Said::new("the agents are out of moa's cockpit, and moa's panels are closed")
                 .with(details),
         )
+    }
+
+    /// Puts back on brain `b`'s server the spike launcher's environment that the switch's
+    /// step 6 took off (it kept it, as it was, in `<b>.spike-env`), before anything of the
+    /// spike's starts there again: its consoles, its panels and the tabs it opens read their
+    /// brain, DB, server and account from it. With no record (a switch from before it was
+    /// kept, or one taken off by hand), a brain that gets the spike's cockpit back gets
+    /// `brain.sh`'s variables as the launcher sets them; only the account isn't known then.
+    fn put_back_env(&self, b: &BrainName, server: &Server) -> Result<(), String> {
+        let kept = fs::read_to_string(spike_tmux::env_record(&self.dir, b.as_str()));
+        let vars = match (kept, &self.spike) {
+            (Ok(text), _) => spike_tmux::spike_env(&text),
+            (Err(_), Some(spike)) if self.any_ran() && self.has_spike_db(b) => {
+                self.launcher_env(spike, b)?
+            }
+            _ => return Ok(()),
+        };
+        for (name, value) in &vars {
+            server
+                .run(&["set-environment", "-g", name, value])
+                .map_err(|_| {
+                    format!(
+                        "the spike's environment couldn't be put back on the {b} brain's \
+                         terminal server"
+                    )
+                })?;
+        }
+        Ok(())
     }
 
     /// Whether the spike has a DB for brain `b`: only then does it get the spike's cockpit
@@ -1310,7 +1339,7 @@ impl Back {
                 .run(&["show-hooks", "-g"])
                 .map_err(|_| unreadable())?;
             let keys = server.run(&["list-keys"]).map_err(|_| unreadable())?;
-            for cmd in cleanup_cmds(&spellings, &hooks, &keys) {
+            for cmd in cleanup_cmds(&spellings, &hooks, &keys, "") {
                 let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
                 let _ = server.run(&args);
             }
@@ -1342,9 +1371,9 @@ impl Back {
         .with(details))
     }
 
-    /// The spike's `moactl layout apply` for brain `b`, with the brain's settings as the
-    /// spike's `brain.sh` gives them, and nothing of the terminal this runs in.
-    fn layout_apply(&self, spike: &Path, b: &BrainName) -> Result<(), String> {
+    /// Brain `b`'s settings as the spike's `brain.sh` gives them, which its launcher exports
+    /// before it starts the brain's server: `MOA_BRAIN`, `MOA_TMUX`, `MOA_DB`, `MOA_SCOPE`.
+    fn launcher_env(&self, spike: &Path, b: &BrainName) -> Result<Vec<(String, String)>, String> {
         let default = *b == BrainName::default_brain();
         let home = self.paths.home();
         let db = self
@@ -1366,6 +1395,19 @@ impl Back {
                 home.join(format!(".config/moa/{b}.md")),
             )
         };
+        Ok(vec![
+            ("MOA_BRAIN".into(), name),
+            ("MOA_TMUX".into(), server),
+            ("MOA_DB".into(), db.to_string_lossy().into_owned()),
+            ("MOA_SCOPE".into(), scope.to_string_lossy().into_owned()),
+        ])
+    }
+
+    /// The spike's `moactl layout apply` for brain `b`, with the brain's settings as the
+    /// spike's `brain.sh` gives them, and nothing of the terminal this runs in.
+    fn layout_apply(&self, spike: &Path, b: &BrainName) -> Result<(), String> {
+        let default = *b == BrainName::default_brain();
+        let vars = self.launcher_env(spike, b)?;
         let mut cmd = Command::new(spike.join("moa-proto/moactl"));
         cmd.args(["layout", "apply"]);
         for (k, _) in std::env::vars_os() {
@@ -1373,12 +1415,7 @@ impl Back {
                 cmd.env_remove(k);
             }
         }
-        cmd.env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("MOA_BRAIN", name)
-            .env("MOA_TMUX", server)
-            .env("MOA_DB", &db)
-            .env("MOA_SCOPE", scope);
+        cmd.env_remove("TMUX").env_remove("TMUX_PANE").envs(vars);
         if let Some(dir) = self.paths.tmux_tmpdir() {
             cmd.env("TMUX_TMPDIR", dir);
         }

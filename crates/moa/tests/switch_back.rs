@@ -156,6 +156,12 @@ fn switch_back_restores_the_spike_files() {
     let r = rig();
     r.spike_servers();
     let before: BTreeMap<&str, Vec<Pane>> = ["default", "work"].map(|b| (b, agents(&r, b))).into();
+    // The spike launcher's environment, which the switch takes off its servers.
+    for b in ["default", "work"] {
+        r.spike_tmux(b, &["set-environment", "-g", "MOA_ACCOUNT", "/r/.claude-a"]);
+    }
+    let env_before: BTreeMap<&str, Vec<String>> =
+        ["default", "work"].map(|b| (b, r.spike_env(b))).into();
     switched(&r);
     assert!(
         !service_files(&r).is_empty(),
@@ -222,6 +228,9 @@ fn switch_back_restores_the_spike_files() {
             "{b}: no console in {:?}",
             r.panes(b)
         );
+        // With the environment its launcher gave the server: the spike's panels and the tabs
+        // it opens read their brain, DB, server and account from it.
+        assert_eq!(r.spike_env(b), env_before[b], "{b}");
     }
     let progress = r.progress();
     assert_eq!(progress["state"], "undone", "{progress}");
@@ -230,6 +239,43 @@ fn switch_back_restores_the_spike_files() {
     assert!(log.contains(BACK), "{log}");
     for token in moa_testkit::SpikeFixture::brain(moa_testkit::Scenario::Typical).tokens() {
         assert!(!stdout.contains(&token), "{token:?} in:\n{stdout}");
+    }
+}
+
+/// Without step 6's record of the spike launcher's environment (a switch from before it was
+/// kept, or one taken off the server by hand), switch back gives each server `brain.sh`'s
+/// variables as the launcher sets them; the account alone can't be known.
+#[test]
+fn switch_back_without_the_record_sets_the_launchers_environment() {
+    let r = rig();
+    r.spike_servers();
+    for b in ["default", "work"] {
+        r.spike_tmux(b, &["set-environment", "-g", "MOA_ACCOUNT", "/r/.claude-a"]);
+    }
+    let env_before: BTreeMap<&str, Vec<String>> =
+        ["default", "work"].map(|b| (b, r.spike_env(b))).into();
+    switched(&r);
+    for b in ["default", "work"] {
+        let kept = stamp_dir(&r).join(format!("{b}.spike-env"));
+        assert!(kept.is_file(), "{b}: step 6 kept no record");
+        fs::remove_file(kept).unwrap();
+    }
+    let o = r.back();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    // The spike's folder as switch back found it: `/tmp` may read `/private/tmp` on macOS.
+    let spelled = |lines: Vec<String>| -> Vec<String> {
+        lines
+            .into_iter()
+            .map(|l| l.replace("=/private/tmp/", "=/tmp/"))
+            .collect()
+    };
+    for b in ["default", "work"] {
+        let want: Vec<String> = env_before[b]
+            .iter()
+            .filter(|l| !l.starts_with("MOA_ACCOUNT="))
+            .cloned()
+            .collect();
+        assert_eq!(spelled(r.spike_env(b)), spelled(want), "{b}");
     }
 }
 
