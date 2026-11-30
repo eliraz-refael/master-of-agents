@@ -19,6 +19,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use moa_testkit::{Scenario, SpikeFixture, ids, wait_for};
 use rusqlite::Connection;
@@ -756,4 +757,55 @@ fn a_refused_switch_with_its_backups_removed_doesnt_block_the_next() {
     let o = r.switch(&[]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(step_lines(&out(&o)).len(), 9, "{}", out(&o));
+}
+
+/// A switch whose own program is replaced while it runs (a rebuild, an upgrade) is the old
+/// build until it ends: at step 6 moa's daemon runs the new one from that path, and the
+/// switch stops there saying its program was replaced, never that another install runs
+/// the brain. (It names its build from the start, not from when it first asks.)
+#[test]
+fn a_switch_replaced_while_it_runs_says_so_at_step_6() {
+    let r = rig();
+    r.spike_servers();
+    // An install of the switch's own: it runs from there, and names it with --exe.
+    let dir = r.root().join("inst");
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("moa");
+    fs::copy(MOA, &exe).unwrap();
+    std::os::unix::fs::symlink(&exe, dir.join("moactl")).unwrap();
+    moa_testkit::first_run(&exe, &["build-id"]);
+    let base = pause::fresh(r.root());
+    let mut cmd = r.command_from(&exe, &[OsStr::new("--exe"), exe.as_os_str()]);
+    cmd.env("MOA_TEST_OFFLINE_PAUSE", &base);
+    let mut switch = Owned::spawn(&mut cmd);
+    assert!(
+        pause::wait_paused(&base, 1, &mut switch),
+        "the switch never reached its import"
+    );
+
+    // A new build renamed over it, as a rebuild or an upgrade does.
+    let next = exe.with_extension("next");
+    fs::copy(MOA, &next).unwrap();
+    let later = fs::metadata(&exe).unwrap().modified().unwrap() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    moa_testkit::first_run(&next, &["build-id"]);
+    fs::rename(&next, &exe).unwrap();
+    // Both of its imports go on.
+    pause::let_go(&base);
+    pause::let_go(&base);
+
+    let o = ended_within(switch, LOADED);
+    let said = out(&o) + &err(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("step 6/9 failed"), "{said}");
+    assert!(
+        said.contains("was replaced by a new build while it ran"),
+        "{said}"
+    );
+    assert!(!said.contains("is run by"), "{said}");
 }

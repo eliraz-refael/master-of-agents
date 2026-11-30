@@ -81,6 +81,10 @@ fn main() -> ExitCode {
     if args.get(1).is_some_and(|a| a == "hook") {
         return hook::run(&args);
     }
+    // This moa's build, named now: a program replaced while it runs (a rebuild, an
+    // upgrade) must not make it claim the new build when it first says hello. The hook
+    // above never says hello, and its 15 ms aren't spent on this.
+    moa_platform::build_id();
     if is_moactl(&args) {
         // `moa ls` is `moactl ls`: clap sees the name `moactl` either way.
         let rest = args.iter().skip(1).cloned();
