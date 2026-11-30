@@ -1444,3 +1444,35 @@ fn a_release_is_never_missed() {
     let paused = fs::read_to_string(with_end(&base, ".paused")).unwrap();
     assert_eq!(paused.lines().count(), 2, "{paused}");
 }
+
+/// A brain's server with no agent on it, only the spike's panels (which the switch's step 7
+/// closes for moa's): once moa's daemons stop, nothing of moa's or an agent's keeps it up.
+/// Its going is no failure; the spike's own server and cockpit come back for that brain.
+#[test]
+fn a_server_with_no_agent_gets_the_spikes_cockpit_back() {
+    let r = rig();
+    r.spike_servers();
+    r.spike_tmux("work", &["kill-window", "-t", "moa:lamp"]);
+    assert!(agents(&r, "work").is_empty(), "{:?}", r.panes("work"));
+    switched(&r);
+
+    let o = r.back();
+    let stdout = out(&o);
+    assert!(o.status.success(), "{stdout}{}", err(&o));
+    assert!(stdout.contains(BACK), "{stdout}");
+    for b in ["default", "work"] {
+        assert!(
+            r.panes(b).iter().any(|p| p.panel == "console"),
+            "{b}: no console in {:?}\n{stdout}",
+            r.panes(b)
+        );
+        assert!(views(&r, b).is_empty(), "{b}: {:?}", views(&r, b));
+        // The tab that kept the server up became the spike's cockpit: one tab named `moa`.
+        let windows = r.spike_tmux(b, &["list-windows", "-t", "moa", "-F", "#{window_name}"]);
+        assert_eq!(
+            windows.lines().filter(|w| *w == "moa").count(),
+            1,
+            "{b}: {windows}"
+        );
+    }
+}
