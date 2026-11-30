@@ -102,6 +102,67 @@ fn the_pills_keep_their_rounded_ends() {
     }
 }
 
+/// The two branches of `status-left` as tmux holds it: while Ctrl-a is held (the key
+/// hints), and otherwise.
+fn status_left_branches(value: &str) -> (String, String) {
+    let rest = value
+        .strip_prefix("#{?#{==:#{client_key_table},moa},")
+        .unwrap_or_else(|| panic!("{value}"));
+    // The comma that ends the first branch is the first one outside any `#{…}`.
+    let mut depth = 0;
+    let chars: Vec<char> = rest.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '#' if chars.get(i + 1) == Some(&'{') => {
+                depth += 1;
+                i += 1;
+            }
+            '}' => depth -= 1,
+            ',' if depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    let held: String = chars[..i].iter().collect();
+    let other: String = chars[i + 1..].iter().collect();
+    (held, other)
+}
+
+/// What a status line text shows: without its `#[…]` styles, one column a character (every
+/// character in it is one column wide).
+fn shown(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("#[") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].split_once(']').map_or("", |(_, r)| r);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The key hints shown while Ctrl-a is held name `T` (the terminals) and `d` (leave moa),
+/// and still fit `status-left-length`.
+#[test]
+fn the_key_hints_name_terminals_and_leave() {
+    let sb = Sandbox::start().unwrap();
+    load(&sb);
+    let value = sb.tmux(&["show-options", "-gv", "status-left"]).unwrap();
+    let (held, _) = status_left_branches(value.trim_end());
+    let hints = shown(&held);
+    assert!(hints.contains("$ terminal · T terminals"), "{hints}");
+    assert!(hints.contains("d leave"), "{hints}");
+    let length: usize = sb
+        .tmux(&["show-options", "-gv", "status-left-length"])
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let width = hints.chars().count();
+    assert!(width <= length, "{width} columns: {hints}");
+}
+
 /// V11: moa's file turns the mouse on, so tmux hands a panel its clicks, motion and wheel;
 /// with `[ui] mouse = false` it says nothing about the mouse, leaving the user's own setting.
 #[test]
