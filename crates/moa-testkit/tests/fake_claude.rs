@@ -388,3 +388,70 @@ fn no_transcript_is_written_outside_the_temp_dir() {
     assert!(out.status.success(), "{out:?}");
     assert!(!escape.exists());
 }
+
+/// Call 29: the account's `settings.json` hooks run as Claude Code runs a shell-form hook
+/// (the spike's `# moa-spike` tracker is one): the command through `/bin/sh -c`, the payload
+/// on stdin, before the plugin's hooks for the same event. Their `SessionStart` output is
+/// context too.
+#[test]
+fn fake_claude_runs_the_accounts_settings_hooks() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    // Shell syntax only a shell runs: `$0`, redirections, `;`, a trailing comment.
+    let command = "printf '%s ' \"settings:$0\" >> \"$CALLS\"; cat >> \"$CALLS\"; \
+                   echo >> \"$CALLS\"; echo 'settings note' # moa-spike";
+    let settings = json!({"hooks": {
+        "SessionStart": [{"hooks": [{"type": "command", "command": command, "timeout": 5}]}],
+        "Notification": [{"matcher": "permission_prompt", "hooks": [
+            {"type": "command", "command": command}]}],
+    }});
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let out = rig.run(
+        &[
+            hook("SessionStart", json!({"source": "startup"})),
+            hook("Notification", json!({"notification_type": "idle_prompt"})),
+            hook(
+                "Notification",
+                json!({"notification_type": "permission_prompt"}),
+            ),
+            FakeStep::Exit,
+        ],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let calls = rig.calls();
+    assert_eq!(
+        tags(&calls),
+        ["settings:/bin/sh", "start", "settings:/bin/sh"]
+    );
+    let (settings_start, plugin_start) = (&calls[0].1, &calls[1].1);
+    assert_eq!(settings_start, plugin_start, "the same payload on stdin");
+    assert_eq!(settings_start["hook_event_name"], "SessionStart");
+    assert_eq!(settings_start["session_id"], ID1);
+    assert_eq!(calls[2].1["notification_type"], "permission_prompt");
+    let context = fs::read_to_string(rig.work().join(".fake-claude.context")).unwrap();
+    assert_eq!(context, "settings note\npeers note\n");
+}
+
+/// Call 29: the spike's `moactl open` can't pass `--session-id`, so fake-claude takes its
+/// conversation id from `.fake-claude.id` in its folder. An id given on the command line
+/// still wins.
+#[test]
+fn fake_claude_takes_its_id_from_its_folder() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let id = "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f";
+    fs::write(rig.work().join(".fake-claude.id"), format!("{id}\n")).unwrap();
+    let steps = [hook("SessionStart", json!({})), FakeStep::Exit];
+    let out = rig.run(&steps, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let out = rig.run(&steps, &["--resume", ID2]);
+    assert!(out.status.success(), "{out:?}");
+    let ids: Vec<_> = rig
+        .calls()
+        .iter()
+        .map(|(_, p)| p["session_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, [id, ID2]);
+    assert!(rig.transcript(id).is_file());
+}

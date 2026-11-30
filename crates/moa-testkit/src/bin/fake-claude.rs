@@ -1,5 +1,9 @@
 //! A stand-in for the `claude` binary: it runs the hooks of the injected plugin the way Claude
-//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Like Claude, it
+//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Before them it
+//! runs its account's own hooks, the store's `settings.json` ones, as Claude runs a
+//! shell-form hook (the spike's `# moa-spike` tracker is one): through `/bin/sh -c`, payload
+//! on stdin. Its conversation id is `--session-id` or `--resume`'s, else the one in
+//! `.fake-claude.id` in its folder (the spike's `moactl open` passes none). Like Claude, it
 //! has a transcript for a conversation by its first hook: one line, written only inside the
 //! temp dir (R34). A script that answers asks ([`FakeStep::Answer`]) reads its pane's input
 //! as Claude's prompt box does: raw, with bracketed paste on. A `Run` runs a command from the
@@ -31,6 +35,8 @@ struct Fake {
     rotations: u32,
     cwd: PathBuf,
     hooks: Value,
+    /// The account's own hooks (`<store>/settings.json`), run before the plugin's.
+    settings: Value,
     /// Where Claude would keep its conversations: `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`.
     store: PathBuf,
     /// The ids a `SessionStart` has fired for.
@@ -41,18 +47,20 @@ struct Fake {
 
 fn main() {
     let args = parse_args(std::env::args().skip(1));
+    let cwd = std::env::current_dir().expect("cwd");
     let session_id = if args.id.is_empty() {
-        FIRST_ID.into()
+        folder_id(&cwd).unwrap_or_else(|| FIRST_ID.into())
     } else {
         args.id
     };
-    let cwd = std::env::current_dir().expect("cwd");
+    let store = store();
     let mut fake = Fake {
         session_id,
         rotations: 1,
         hooks: load_hooks(),
+        settings: load_settings_hooks(&store),
         cwd,
-        store: store(),
+        store,
         started: HashSet::new(),
         typed: Vec::new(),
     };
@@ -194,6 +202,26 @@ fn store() -> PathBuf {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
     }
+}
+
+/// The id in `<cwd>/.fake-claude.id`, trimmed, when there is one.
+fn folder_id(cwd: &Path) -> Option<String> {
+    let text = fs::read_to_string(cwd.join(".fake-claude.id")).ok()?;
+    Some(text.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// `<store>/settings.json`'s hooks, or none. Only a store inside the temp dir is read: a run
+/// that inherited a developer's real `HOME` never runs their account's hooks.
+fn load_settings_hooks(store: &Path) -> Value {
+    let path = store.join("settings.json");
+    if !in_temp(&path) {
+        return json!({});
+    }
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("hooks").cloned())
+        .unwrap_or_else(|| json!({}))
 }
 
 /// Whether `path` is inside the temp dir or `/tmp`, so fake-claude may write there. A path
@@ -342,33 +370,31 @@ impl Fake {
         .and_then(Value::as_str)
         .map(str::to_owned);
         let stdin = Value::Object(payload).to_string();
-        let entries = self.hooks.get(event).and_then(Value::as_array);
-        for entry in entries.into_iter().flatten() {
-            if let Some(matcher) = entry.get("matcher").and_then(Value::as_str)
-                && !subject
-                    .as_deref()
-                    .is_some_and(|s| matcher.split('|').any(|name| name == s))
-            {
-                continue;
-            }
-            for hook in entry["hooks"].as_array().into_iter().flatten() {
-                self.run(event, hook, &stdin);
-            }
+        // The account's own hooks first, then the plugin's.
+        for hook in matching(&self.settings, event, subject.as_deref()) {
+            let command = hook["command"].as_str().expect("hook command");
+            let mut shell = Command::new("/bin/sh");
+            shell.arg("-c").arg(command);
+            self.run(event, shell, &stdin);
+        }
+        for hook in matching(&self.hooks, event, subject.as_deref()) {
+            let command = hook["command"].as_str().expect("hook command");
+            let args = hook["args"].as_array().into_iter().flatten();
+            let mut exec = Command::new(command);
+            exec.args(args.filter_map(Value::as_str));
+            self.run(event, exec, &stdin);
         }
     }
 
-    /// Run one hook: spawn it directly (no shell), feed it the payload, and wait. Only
-    /// SessionStart's stdout matters; it lands in `.fake-claude.context`, which a start makes
-    /// even when it says nothing, so a test can tell "no note" from "no start yet".
-    fn run(&self, event: &str, hook: &Value, stdin: &str) {
-        let command = hook["command"].as_str().expect("hook command");
-        let args = hook["args"].as_array().into_iter().flatten();
-        let mut child = Command::new(command)
-            .args(args.filter_map(Value::as_str))
+    /// Run one hook's `command`, feed it the payload, and wait. Only SessionStart's stdout
+    /// matters; it lands in `.fake-claude.context`, which a start makes even when it says
+    /// nothing, so a test can tell "no note" from "no start yet".
+    fn run(&self, event: &str, mut command: Command, stdin: &str) {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("hook {command}: {e}"));
+            .unwrap_or_else(|e| panic!("hook {command:?}: {e}"));
         let mut pipe = child.stdin.take().expect("stdin");
         let _ = pipe.write_all(stdin.as_bytes());
         drop(pipe);
@@ -382,4 +408,19 @@ impl Fake {
             file.write_all(&out.stdout).expect("write context");
         }
     }
+}
+
+/// The hooks of `hooks` (a `hooks` object, Claude's shape) that `event` runs: each entry
+/// whose matcher, if it has one, names `subject` (the tool, or the notification's type).
+fn matching<'a>(hooks: &'a Value, event: &str, subject: Option<&str>) -> Vec<&'a Value> {
+    let entries = hooks.get(event).and_then(Value::as_array);
+    entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| match entry.get("matcher").and_then(Value::as_str) {
+            Some(matcher) => subject.is_some_and(|s| matcher.split('|').any(|name| name == s)),
+            None => true,
+        })
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .collect()
 }
