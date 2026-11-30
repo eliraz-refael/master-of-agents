@@ -35,12 +35,14 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 /// The fake spike console: what it shows, then it sits there.
 pub const CONSOLE: &str = "sh -c 'printf \"moa console\\n\"; exec sleep 2147483647'";
 pub const THINKING: &str = "sh -c 'printf \"\\342\\227\\220 moa is thinking\\342\\200\\246 Esc cancels\\n\"; exec sleep 2147483647'";
-/// What the spike's launcher leaves in its server's global environment: `brain.sh`'s, and the
-/// account its settings file names.
-pub const SPIKE_ENV: [&str; 5] = [
+/// What the spike's launcher leaves in its server's global environment: `brain.sh`'s, and
+/// what its settings file sets (the rig's name an account and, for the default brain, an
+/// open account).
+pub const SPIKE_ENV: [&str; 6] = [
     "MOA_ACCOUNT",
     "MOA_BRAIN",
     "MOA_DB",
+    "MOA_OPEN_ACCOUNT",
     "MOA_SCOPE",
     "MOA_TMUX",
 ];
@@ -330,6 +332,18 @@ impl Rig {
             })
             .map(str::to_string)
             .collect()
+    }
+
+    /// Each spike server's environment as the launcher leaves it, on top of `brain.sh`'s,
+    /// which [`Rig::spike_server`] sets: what the brain's `.env` sets (`set -a`).
+    pub fn as_launched(&self) {
+        for b in ["default", "work"] {
+            let text = fs::read_to_string(self.root().join(format!(".config/moa/{b}.env")))
+                .unwrap_or_default();
+            for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+                self.spike_tmux(b, &["set-environment", "-g", k, v]);
+            }
+        }
     }
 
     pub fn spike_servers(&self) {

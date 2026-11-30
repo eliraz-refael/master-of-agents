@@ -157,9 +157,7 @@ fn switch_back_restores_the_spike_files() {
     r.spike_servers();
     let before: BTreeMap<&str, Vec<Pane>> = ["default", "work"].map(|b| (b, agents(&r, b))).into();
     // The spike launcher's environment, which the switch takes off its servers.
-    for b in ["default", "work"] {
-        r.spike_tmux(b, &["set-environment", "-g", "MOA_ACCOUNT", "/r/.claude-a"]);
-    }
+    r.as_launched();
     let env_before: BTreeMap<&str, Vec<String>> =
         ["default", "work"].map(|b| (b, r.spike_env(b))).into();
     switched(&r);
@@ -243,15 +241,14 @@ fn switch_back_restores_the_spike_files() {
 }
 
 /// Without step 6's record of the spike launcher's environment (a switch from before it was
-/// kept, or one taken off the server by hand), switch back gives each server `brain.sh`'s
-/// variables as the launcher sets them; the account alone can't be known.
+/// kept, or one taken off the server by hand), switch back gives each server what the
+/// launcher would: `brain.sh`'s variables, and what the brain's `.env` sets, from the copy
+/// the switch kept (a later edit of the file doesn't count).
 #[test]
 fn switch_back_without_the_record_sets_the_launchers_environment() {
     let r = rig();
     r.spike_servers();
-    for b in ["default", "work"] {
-        r.spike_tmux(b, &["set-environment", "-g", "MOA_ACCOUNT", "/r/.claude-a"]);
-    }
+    r.as_launched();
     let env_before: BTreeMap<&str, Vec<String>> =
         ["default", "work"].map(|b| (b, r.spike_env(b))).into();
     switched(&r);
@@ -260,6 +257,7 @@ fn switch_back_without_the_record_sets_the_launchers_environment() {
         assert!(kept.is_file(), "{b}: step 6 kept no record");
         fs::remove_file(kept).unwrap();
     }
+    r.env_file("default", "MOA_ACCOUNT=acct-z\n");
     let o = r.back();
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     // The spike's folder as switch back found it: `/tmp` may read `/private/tmp` on macOS.
@@ -270,13 +268,34 @@ fn switch_back_without_the_record_sets_the_launchers_environment() {
             .collect()
     };
     for b in ["default", "work"] {
-        let want: Vec<String> = env_before[b]
-            .iter()
-            .filter(|l| !l.starts_with("MOA_ACCOUNT="))
-            .cloned()
-            .collect();
-        assert_eq!(spelled(r.spike_env(b)), spelled(want), "{b}");
+        assert_eq!(
+            spelled(r.spike_env(b)),
+            spelled(env_before[b].clone()),
+            "{b}"
+        );
     }
+    assert!(env_before["default"].contains(&"MOA_OPEN_ACCOUNT=acct-b".to_string()));
+}
+
+/// A record of the spike's environment that is there but can't be read stops switch back,
+/// saying so, rather than be replaced by a guess.
+#[test]
+fn switch_back_stops_on_an_unreadable_record() {
+    let r = rig();
+    r.spike_servers();
+    r.as_launched();
+    switched(&r);
+    let kept = stamp_dir(&r).join("work.spike-env");
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    let o = r.back();
+    let said = format!("{}{}", out(&o), err(&o));
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("the switch's record of the work brain's terminal environment"),
+        "{said}"
+    );
+    assert_eq!(r.spike_env("work"), Vec::<String>::new());
 }
 
 /// Review Focus 3: a second switch back says so and changes nothing.

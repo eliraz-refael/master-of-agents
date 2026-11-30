@@ -1091,16 +1091,17 @@ impl Back {
         }
         let servers = self.servers()?;
         let (mut moved, mut closed, mut started) = (0, 0, 0);
+        let mut notes = Vec::new();
         for (b, server) in &servers {
             if self.any_ran() {
                 let (m, c) = self.out_of_cockpit(b, server)?;
                 moved += m;
                 closed += c;
             }
-            self.put_back_env(b, server)?;
+            notes.extend(self.put_back_env(b, server)?);
             started += self.start_consoles(b, server)?;
         }
-        let mut details = Vec::new();
+        let mut details = notes;
         if started > 0 {
             details.push(format!(
                 "the spike's moa runs again in {}",
@@ -1129,16 +1130,52 @@ impl Back {
     /// step 6 took off (it kept it, as it was, in `<b>.spike-env`), before anything of the
     /// spike's starts there again: its consoles, its panels and the tabs it opens read their
     /// brain, DB, server and account from it. With no record (a switch from before it was
-    /// kept, or one taken off by hand), a brain that gets the spike's cockpit back gets
-    /// `brain.sh`'s variables as the launcher sets them; only the account isn't known then.
-    fn put_back_env(&self, b: &BrainName, server: &Server) -> Result<(), String> {
-        let kept = fs::read_to_string(spike_tmux::env_record(&self.dir, b.as_str()));
-        let vars = match (kept, &self.spike) {
-            (Ok(text), _) => spike_tmux::spike_env(&text),
-            (Err(_), Some(spike)) if self.any_ran() && self.has_spike_db(b) => {
-                self.launcher_env(spike, b)?
+    /// kept, or one taken off by hand), a brain that gets the spike's cockpit back gets what
+    /// the launcher would give it: `brain.sh`'s variables, then the `MOA_` ones of the
+    /// brain's `.env` (as the switch kept it, else as it is) on top, as `set -a` sources
+    /// it. A record that is there but can't be read stops the step. What it says, when it
+    /// has something to say: a `.env` it couldn't read.
+    fn put_back_env(&self, b: &BrainName, server: &Server) -> Result<Option<String>, String> {
+        let record = spike_tmux::env_record(&self.dir, b.as_str());
+        let mut note = None;
+        let vars = match fs::read_to_string(&record) {
+            Ok(text) => spike_tmux::read_record(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match &self.spike {
+                Some(spike) if self.any_ran() && self.has_spike_db(b) => {
+                    let mut vars = self.launcher_env(spike, b)?;
+                    let live = self
+                        .paths
+                        .home()
+                        .join(".config/moa")
+                        .join(format!("{b}.env"));
+                    let file = spike_tmux::brain_env_text(&self.dir, b.as_str(), &live)
+                        .map(|text| spike_tmux::env_file_vars(&text))
+                        .unwrap_or(Ok(Vec::new()));
+                    match file {
+                        Ok(file) => {
+                            for (name, value) in file {
+                                vars.retain(|(n, _)| *n != name);
+                                vars.push((name, value));
+                            }
+                        }
+                        Err(line) => {
+                            note = Some(format!(
+                                "the {b} brain's {b}.env couldn't be read (line {line}), so \
+                                 what it sets wasn't put back on its terminal server"
+                            ));
+                        }
+                    }
+                    vars
+                }
+                _ => return Ok(None),
+            },
+            Err(e) => {
+                return Err(format!(
+                    "the switch's record of the {b} brain's terminal environment ({}) \
+                     couldn't be read: {e}",
+                    self.shown(&record)
+                ));
             }
-            _ => return Ok(()),
         };
         for (name, value) in &vars {
             server
@@ -1150,7 +1187,7 @@ impl Back {
                     )
                 })?;
         }
-        Ok(())
+        Ok(note)
     }
 
     /// Whether the spike has a DB for brain `b`: only then does it get the spike's cockpit
@@ -1339,7 +1376,7 @@ impl Back {
                 .run(&["show-hooks", "-g"])
                 .map_err(|_| unreadable())?;
             let keys = server.run(&["list-keys"]).map_err(|_| unreadable())?;
-            for cmd in cleanup_cmds(&spellings, &hooks, &keys, "") {
+            for cmd in cleanup_cmds(&spellings, &hooks, &keys, "", &[]) {
                 let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
                 let _ = server.run(&args);
             }
