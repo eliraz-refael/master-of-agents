@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use crate::paths::{Paths, PathsError, ensure_private_dir, under_test};
@@ -354,44 +354,101 @@ fn run_steps(steps: &[Step]) -> Result<(), ServiceError> {
     if !steps.is_empty() && under_test() {
         return Err(ServiceError::UnderTest);
     }
+    run_each(steps)
+}
+
+/// [`run_steps`] without the tripwire: tests run it on stubs of their own.
+///
+/// A step whose failure may be let pass (`ignore_failure`, or `done_if_fails`) runs with its
+/// output kept, never shown: `launchctl bootout` of a job that isn't loaded says
+/// `Boot-out failed: 3: No such process`, which is no news. What a failure let pass said
+/// goes to the log at debug level; a kept step whose failure does matter says it in the
+/// error. A step whose failure always matters shows its output as it runs.
+fn run_each(steps: &[Step]) -> Result<(), ServiceError> {
     for s in steps {
         let name = s.args[..s.args.len().min(3)].join(" ");
+        let quiet = s.ignore_failure || s.done_if_fails.is_some();
         let mut last = None;
         for attempt in 0..s.tries.max(1) {
             if attempt > 0 {
                 std::thread::sleep(RETRY_DELAY);
             }
-            match run(&s.args) {
-                Ok(status) if status.success() => {
+            match run(&s.args, quiet) {
+                Ok(ran) if ran.status.success() => {
                     last = None;
                     break;
                 }
-                Ok(status) => {
-                    let gone = |c: &Vec<String>| run(c).is_ok_and(|st| !st.success());
+                Ok(ran) => {
+                    let gone = |c: &Vec<String>| run(c, true).is_ok_and(|r| !r.status.success());
                     if s.done_if_fails.as_ref().is_some_and(gone) {
+                        tracing::debug!(
+                            "{name} failed, as it does once the job is gone: {}",
+                            ran.said
+                        );
                         last = None;
                         break;
                     }
-                    last = Some(io::Error::other(format!("{name} failed ({status})")));
+                    let said = match ran.said.is_empty() {
+                        true => String::new(),
+                        false => format!(": {}", ran.said),
+                    };
+                    last = Some(io::Error::other(format!(
+                        "{name} failed ({}){said}",
+                        ran.status
+                    )));
                 }
                 Err(e) => last = Some(io::Error::new(e.kind(), format!("{name}: {e}"))),
             }
         }
-        if let Some(e) = last
-            && !s.ignore_failure
-        {
-            return Err(e.into());
+        if let Some(e) = last {
+            if !s.ignore_failure {
+                return Err(e.into());
+            }
+            tracing::debug!("let pass: {e}");
         }
     }
     Ok(())
 }
 
+/// How a step's command ran: its exit, and, when its output was kept, what it said (both
+/// outputs, trimmed, on one line).
+struct Ran {
+    status: ExitStatus,
+    said: String,
+}
+
 /// Runs `args`, found on `PATH` as `Command` finds it: how it exited, or why it couldn't be
-/// run.
-fn run(args: &[String]) -> io::Result<ExitStatus> {
+/// run. `quiet` keeps its output (and gives it no input) instead of passing this terminal's
+/// on.
+fn run(args: &[String], quiet: bool) -> io::Result<Ran> {
     let mut cmd = Command::new(&args[0]);
     cmd.args(&args[1..]);
-    Spawner.spawn(&mut cmd)?.wait()
+    if !quiet {
+        let status = Spawner.spawn(&mut cmd)?.wait()?;
+        return Ok(Ran {
+            status,
+            said: String::new(),
+        });
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = Spawner.spawn(&mut cmd)?.wait_with_output()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let said = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    Ok(Ran {
+        status: out.status,
+        said,
+    })
 }
 
 fn service_file(paths: &Paths, brain: &str, mac: bool) -> PathBuf {
@@ -850,5 +907,89 @@ mod tests {
                 .collect();
             assert_eq!(*ran.borrow(), want, "mac {mac}");
         }
+    }
+
+    /// Runs `f` with this process's stdout and stderr going to a file, and returns what was
+    /// written there, by `f` and the commands it ran. nextest runs each test in a process of
+    /// its own, so nothing else writes meanwhile.
+    #[allow(unsafe_code)]
+    fn said_while(dir: &Path, f: impl FnOnce()) -> String {
+        use std::os::fd::AsRawFd;
+        let file = dir.join("said");
+        let out = fs::File::create(&file).unwrap();
+        // SAFETY: plain descriptor calls on this process's own stdout and stderr.
+        let saved = unsafe { [libc::dup(1), libc::dup(2)] };
+        assert!(saved.iter().all(|&fd| fd >= 0));
+        unsafe {
+            libc::dup2(out.as_raw_fd(), 1);
+            libc::dup2(out.as_raw_fd(), 2);
+        }
+        f();
+        unsafe {
+            libc::dup2(saved[0], 1);
+            libc::dup2(saved[1], 2);
+            libc::close(saved[0]);
+            libc::close(saved[1]);
+        }
+        fs::read_to_string(&file).unwrap()
+    }
+
+    /// A stub of the manager that says what launchd says to a `bootout` of a job that isn't
+    /// loaded, on both its outputs, and fails.
+    fn loud_stub(dir: &Path) -> String {
+        let stub = dir.join("launchctl");
+        fs::write(
+            &stub,
+            "#!/bin/sh\necho \"Boot-out failed: 3: No such process\" >&2\necho \"$*\"\nexit 3\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        stub.to_string_lossy().into_owned()
+    }
+
+    /// A step whose failure is let pass (`moa switch`'s `bootout` of a job that isn't loaded,
+    /// a `reset-failed`, a rollback's) says nothing on the terminal; nor does the `bootout`
+    /// an uninstall lets pass once the job is gone, or the `launchctl print` that tells.
+    /// A step whose failure matters still shows what it said.
+    #[test]
+    fn a_failure_let_pass_says_nothing() {
+        let dir = tempfile::Builder::new()
+            .prefix("moa-steps")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let stub = loud_stub(dir.path());
+        let let_pass = [step(&[&stub, "bootout", "gui/501/moa.daemon.work"], true)];
+        let mut ran = None;
+        let said = said_while(dir.path(), || ran = Some(run_each(&let_pass)));
+        assert!(ran.unwrap().is_ok());
+        assert_eq!(said, "");
+
+        let gone = [Step {
+            done_if_fails: Some(vec![stub.clone(), "print".into(), "x".into()]),
+            ..step(&[&stub, "bootout", "gui/501/moa.daemon.work"], false)
+        }];
+        let mut ran = None;
+        let said = said_while(dir.path(), || ran = Some(run_each(&gone)));
+        assert!(ran.unwrap().is_ok());
+        assert_eq!(said, "");
+
+        // The job is still there (`print` works), so the failure matters: what it said is
+        // in the error, not on the terminal.
+        let still_there = [Step {
+            done_if_fails: Some(vec!["true".into()]),
+            ..step(&[&stub, "bootout", "gui/501/moa.daemon.work"], false)
+        }];
+        let mut ran = None;
+        let said = said_while(dir.path(), || ran = Some(run_each(&still_there)));
+        let e = ran.unwrap().unwrap_err().to_string();
+        assert!(e.contains("Boot-out failed: 3: No such process"), "{e}");
+        assert_eq!(said, "");
+
+        // The check sees what a command says: one whose failure matters is still heard.
+        let matters = [step(&[&stub, "bootstrap", "gui/501"], false)];
+        let mut ran = None;
+        let said = said_while(dir.path(), || ran = Some(run_each(&matters)));
+        assert!(ran.unwrap().is_err());
+        assert!(said.contains("Boot-out failed"), "{said}");
     }
 }
