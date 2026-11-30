@@ -35,6 +35,15 @@ pub const LIMIT: Duration = Duration::from_secs(10);
 /// The fake spike console: what it shows, then it sits there.
 pub const CONSOLE: &str = "sh -c 'printf \"moa console\\n\"; exec sleep 2147483647'";
 pub const THINKING: &str = "sh -c 'printf \"\\342\\227\\220 moa is thinking\\342\\200\\246 Esc cancels\\n\"; exec sleep 2147483647'";
+/// What the spike's launcher leaves in its server's global environment: `brain.sh`'s, and the
+/// account its settings file names.
+pub const SPIKE_ENV: [&str; 5] = [
+    "MOA_ACCOUNT",
+    "MOA_BRAIN",
+    "MOA_DB",
+    "MOA_SCOPE",
+    "MOA_TMUX",
+];
 /// A spike panel that isn't the console, and a fake agent.
 pub const TREE: &str = "sh -c 'printf \"sessions\\n\"; exec sleep 2147483647'";
 pub const AGENT: &str = "sh -c 'printf \"agent\\n\"; exec sleep 2147483647'";
@@ -307,6 +316,20 @@ impl Rig {
         // The spike's own hooks and keys are there, from its tmux.conf.
         assert!(pane(&["show-hooks", "-g"]).contains("@moa_wake"));
         assert!(pane(&["list-keys"]).contains("moa-proto"));
+    }
+
+    /// The spike launcher's environment ([`SPIKE_ENV`]) that brain `b`'s server holds, as
+    /// `NAME=value` lines in `show-environment -g`'s order.
+    pub fn spike_env(&self, b: &str) -> Vec<String> {
+        self.spike_tmux(b, &["show-environment", "-g"])
+            .lines()
+            .filter(|l| {
+                SPIKE_ENV
+                    .iter()
+                    .any(|name| l.starts_with(&format!("{name}=")))
+            })
+            .map(str::to_string)
+            .collect()
     }
 
     pub fn spike_servers(&self) {
