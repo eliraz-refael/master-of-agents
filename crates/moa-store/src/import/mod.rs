@@ -264,8 +264,10 @@ fn read_spike_with<T>(
     Err(ImportError::Changed)
 }
 
-/// `file:<path>?mode=ro&immutable=1`, with the bytes a URI gives meaning to escaped.
-fn immutable_uri(path: &Path) -> String {
+/// `file:<path>?mode=ro&immutable=1`, with the bytes a URI gives meaning to escaped: opened
+/// with `SQLITE_OPEN_URI`, a read that takes no lock and makes no `-wal` or `-shm`, for a
+/// file nothing writes.
+pub fn immutable_uri(path: &Path) -> String {
     let mut uri = String::from("file:");
     for &b in path.as_os_str().as_encoded_bytes() {
         if b.is_ascii() && !matches!(b, b'%' | b'?' | b'#') {

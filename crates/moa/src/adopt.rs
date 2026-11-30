@@ -12,7 +12,7 @@ use moa_core::UtcMs;
 use moa_core::config::BrainName;
 use moa_platform::{Paths, PathsError, canonical, ensure_private_dir, try_hold};
 use moa_store::accounts::AccountMap;
-use moa_store::export::{ExportEnv, ExportError, export_spike};
+use moa_store::export::{ExportEnv, ExportError, ExportReport, export_spike};
 use moa_store::import::{
     IdSource, ImportEnv, ImportError, ImportReport, import_spike, recorded_zone,
 };
@@ -178,6 +178,23 @@ fn hold(of: Option<&(Paths, BrainName)>) -> Result<Option<File>, String> {
     }
 }
 
+/// Takes `brain`'s lock for the switch (L6, step 3), making the run folder and the lock file
+/// when they're missing: before the flag is up the real home has neither, and [`hold`] would
+/// hold nothing. Busy: that brain's moa is running. The `File` holds it until dropped.
+pub fn take_lock(paths: &Paths, brain: &BrainName) -> Result<File, String> {
+    let unusable =
+        |e: &dyn std::fmt::Display| format!("the {brain} brain's lock couldn't be used: {e}");
+    ensure_private_dir(&paths.run_dir()).map_err(|e| unusable(&e))?;
+    let file = paths
+        .open_lock(brain.as_str(), true)
+        .map_err(|e| unusable(&e))?;
+    match try_hold(file) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(running(brain)),
+        Err(e) => Err(unusable(&e)),
+    }
+}
+
 /// What a tool that needs the brain's moa stopped says when it's running.
 fn running(brain: &BrainName) -> String {
     format!("the {brain} brain's moa is running; stop it first with: moa shutdown --brain {brain}")
@@ -201,12 +218,61 @@ pub fn refuse_running(paths: &Paths, brain: &BrainName) -> Result<(), String> {
 }
 
 /// Tests only (debug builds, or the `test-pause` feature for the flake's release-profile
-/// tests; never the package): `MOA_TEST_OFFLINE_PAUSE` names a FIFO, read to its end here,
-/// once the brain's lock is held, so a test can act while a run is under way.
-fn pause_for_tests() {
+/// tests; never the package): with `MOA_TEST_OFFLINE_PAUSE=<base>`, a run stops here, once
+/// the brain's lock is held, until the test lets it go, so the test can act meanwhile.
+///
+/// The protocol (its test side is `tests/switch_rig/pause.rs`): two files that only grow.
+/// This pause appends its own line, `<pid>`, to `<base>.paused` in one write, then reads the
+/// file back: its number N is the place of its latest line, so no two pauses share one. It
+/// goes once `<base>.released` has N lines. Nothing waits in the kernel on the other side,
+/// so a release is never missed or taken by the wrong pause.
+///
+/// It never carries on past the pause without its release: with its test gone (its parent is
+/// init, or changed since the pause began) or after ten minutes, it stops the run with an error, since going on
+/// would act on a dead test's root.
+pub(crate) fn pause_for_tests() {
     #[cfg(any(debug_assertions, feature = "test-pause"))]
-    if let Some(fifo) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
-        let _ = std::fs::read(fifo);
+    if let Some(base) = std::env::var_os("MOA_TEST_OFFLINE_PAUSE") {
+        use std::io::Write as _;
+        let at = |end: &str| {
+            let mut p = base.clone();
+            p.push(end);
+            std::path::PathBuf::from(p)
+        };
+        let (paused, released) = (at(".paused"), at(".released"));
+        let stop = |why: &str| -> ! {
+            eprintln!("moa: the test pause {why}; stopping");
+            std::process::exit(70)
+        };
+        let me = std::process::id().to_string();
+        let parent = std::os::unix::process::parent_id();
+        let line = format!("{me}\n");
+        let wrote = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&paused)
+            .and_then(|mut f| f.write(line.as_bytes()));
+        if !matches!(wrote, Ok(n) if n == line.len()) {
+            stop("couldn't be marked");
+        }
+        let text = std::fs::read_to_string(&paused).unwrap_or_default();
+        let mine = text.lines().enumerate().filter(|(_, l)| *l == me).last();
+        let Some(n) = mine.map(|(i, _)| i + 1) else {
+            stop("lost its own line");
+        };
+        let lines = |p: &Path| std::fs::read_to_string(p).map_or(0, |t| t.lines().count());
+        let start = std::time::Instant::now();
+        while lines(&released) < n {
+            // Gone: handed to init (pid 1), or to any other reaper since the pause began.
+            let now = std::os::unix::process::parent_id();
+            if now == 1 || now != parent {
+                stop("has no test any more");
+            }
+            if start.elapsed() >= std::time::Duration::from_secs(600) {
+                stop("waited ten minutes");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
@@ -321,10 +387,35 @@ pub fn import_into(from: &Path, into: &Path, env: ImportEnv) -> Result<ImportRep
     refuse_missing_spike(from)?;
     let brain = brain_db_of(into)?;
     let _lock = hold(brain.as_ref())?;
+    import_locked(from, into, env, brain.as_ref())
+}
+
+/// [`import_into`], for a caller that already holds the brain's lock (`_held`, from
+/// [`take_lock`]): the switch holds every brain's from before its flag to the end of its
+/// import, so no moa an agent's `moactl` starts meanwhile can take one. It is neither taken
+/// again nor let go here.
+pub fn import_into_held(
+    from: &Path,
+    into: &Path,
+    env: ImportEnv,
+    _held: &File,
+) -> Result<ImportReport, String> {
+    refuse_missing_spike(from)?;
+    let brain = brain_db_of(into)?;
+    import_locked(from, into, env, brain.as_ref())
+}
+
+/// The import itself, with the lock held (or `into` no brain's).
+fn import_locked(
+    from: &Path,
+    into: &Path,
+    env: ImportEnv,
+    brain: Option<&(Paths, BrainName)>,
+) -> Result<ImportReport, String> {
     pause_for_tests();
     refuse_same_file(from, into)?;
     refuse_existing(into)?;
-    make_brain_dir(brain.as_ref(), into)?;
+    make_brain_dir(brain, into)?;
     // Claim the target exclusively, then undo everything if anything after that fails.
     claim(into)?;
     let imported = Store::open(into, &backups_for(into))
@@ -356,7 +447,7 @@ fn claim(into: &Path) -> Result<(), String> {
 }
 
 /// Removes a brain this run just created, with the files SQLite keeps beside it.
-fn remove_brain(db: &Path) {
+pub fn remove_brain(db: &Path) {
     for p in std::iter::once(db.to_path_buf()).chain(sidecars(db)) {
         let _ = std::fs::remove_file(p);
     }
@@ -371,13 +462,51 @@ pub fn export(args: &ExportArgs) -> Result<(), String> {
     refuse_same_file(&args.from, &args.into)?;
     let _lock = hold_brain(&args.from)?;
     pause_for_tests();
+    let skipped = (!args.setup_skipped.is_empty()).then(|| args.setup_skipped.clone());
+    let report =
+        export_locked(&args.from, &args.into, accounts, given, skipped).map_err(|e| match e {
+            ExportFailed::Export(e) => export_err(e),
+            ExportFailed::Other(line) => line,
+        })?;
+    print!("{}", report.render_text());
+    Ok(())
+}
+
+/// Why an export stopped: the export's own error, as `export_spike` says it, or a line.
+#[derive(Debug)]
+pub enum ExportFailed {
+    Export(ExportError),
+    Other(String),
+}
+
+/// [`export`]'s work, for a caller that holds the brain's lock already (`moa switch back`
+/// holds every brain's from its moa's stop to the flag's removal): the v1 brain `from`
+/// written for the spike at `into`, in the zone the import recorded (else `given`, else
+/// this machine's), its accounts named through `accounts`.
+pub fn export_held(
+    from: &Path,
+    into: &Path,
+    accounts: AccountMap,
+    given: Option<(TimeZone, Option<String>)>,
+    _held: &File,
+) -> Result<ExportReport, ExportFailed> {
+    export_locked(from, into, accounts, given, None)
+}
+
+fn export_locked(
+    from: &Path,
+    into: &Path,
+    accounts: AccountMap,
+    given: Option<(TimeZone, Option<String>)>,
+    setup_skipped: Option<Vec<String>>,
+) -> Result<ExportReport, ExportFailed> {
     // An existing target is `export_spike`'s to refuse (`ExportError::Exists`).
-    refuse_sidecar_name(&args.into)?;
-    let store = Store::open_read_only(&args.from).map_err(|e| match e {
-        StoreError::NotABrain => {
-            format!("{} isn't a moa brain", file_name_of(&args.from))
-        }
-        other => store_err(other),
+    refuse_sidecar_name(into).map_err(ExportFailed::Other)?;
+    let store = Store::open_read_only(from).map_err(|e| {
+        ExportFailed::Other(match e {
+            StoreError::NotABrain => format!("{} isn't a moa brain", file_name_of(from)),
+            other => store_err(other),
+        })
     })?;
     // The spike's times are read in the zone the import used; only a missing record falls
     // back to this machine's zone.
@@ -396,17 +525,15 @@ pub fn export(args: &ExportArgs) -> Result<(), String> {
                 eprintln!(
                     "note: the time zone the import used isn't known here; using this machine's"
                 );
-                zone(None)?.0
+                zone(None).map_err(ExportFailed::Other)?.0
             }
-            None => zone(None)?.0,
+            None => zone(None).map_err(ExportFailed::Other)?.0,
         },
     };
     let env = ExportEnv {
         tz,
         accounts,
-        setup_skipped: (!args.setup_skipped.is_empty()).then(|| args.setup_skipped.clone()),
+        setup_skipped,
     };
-    let report = export_spike(&store, &args.into, &env).map_err(export_err)?;
-    print!("{}", report.render_text());
-    Ok(())
+    export_spike(&store, into, &env).map_err(ExportFailed::Export)
 }

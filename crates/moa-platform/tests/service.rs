@@ -109,6 +109,16 @@ fn a_sandboxed_install_writes_but_never_registers() {
         again.message
     );
     assert!(!again.registered);
+    // The switch's install starts the daemon even when the file is as wanted; a sandbox
+    // only keeps the file.
+    let started = service::install_and_start(&paths, "work", exe).unwrap();
+    assert!(!started.registered);
+    assert!(
+        started.message.starts_with("sandbox: kept "),
+        "{}",
+        started.message
+    );
+    assert_eq!(std::fs::read_to_string(&out.file).unwrap(), want);
 
     let gone = service::uninstall(&paths, "work").unwrap();
     assert!(!out.file.exists());

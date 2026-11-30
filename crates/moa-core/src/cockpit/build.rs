@@ -33,7 +33,7 @@ fn cut(title: &str) -> String {
 
 /// An agent's tab name: its title, cut. Never `moa`, which in session `moa` would read as
 /// the cockpit (after a rebuild made the cockpit a newer window than the agent's tab).
-pub(crate) fn tab_name(title: &str) -> String {
+pub fn tab_name(title: &str) -> String {
     match cut(title) {
         name if name == MOA => format!("{MOA} (agent)"),
         name => name,

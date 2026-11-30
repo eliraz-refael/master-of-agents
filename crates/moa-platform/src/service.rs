@@ -246,25 +246,31 @@ fn install_steps(mac: bool, uid: u32, brain: &str, file: &Path) -> Vec<Step> {
     }
 }
 
-/// What to run to register: nothing when the file was already as wanted. An `existed` file
-/// that changed is enabled and restarted under systemd, one start: `enable --now` would
-/// leave a running unit as it is. (launchd's `bootout` and `bootstrap` already restart it.)
+/// What to run to register: nothing when the file was already as wanted, unless `start`.
+/// An `existed` file that changed is enabled and restarted under systemd, one start:
+/// `enable --now` would leave a running unit as it is. (launchd's `bootout` and `bootstrap`
+/// already restart it.) `start` (`moa switch`) starts the daemon even when the file was as
+/// wanted: a service whose flag went missing exited 1 at each start (Ruling U), and systemd
+/// may have given up on it. So systemd's restart is preceded by a `reset-failed`, whose own
+/// failure (a unit that isn't failed, or isn't loaded yet) is let pass.
 fn install_plan(
     same: bool,
     existed: bool,
+    start: bool,
     mac: bool,
     uid: u32,
     brain: &str,
     file: &Path,
 ) -> Vec<Step> {
-    if same {
+    if same && !start {
         return Vec::new();
     }
-    if existed && !mac {
+    if (existed || same) && !mac {
         let unit = unit_name(brain);
         return vec![
             step(&["systemctl", "--user", "daemon-reload"], false),
             step(&["systemctl", "--user", "enable", &unit], false),
+            step(&["systemctl", "--user", "reset-failed", &unit], true),
             step(&["systemctl", "--user", "restart", &unit], false),
         ];
     }
@@ -424,6 +430,27 @@ fn manager(mac: bool) -> &'static str {
 /// Writes the brain's service file and registers it (only for the real home), with the
 /// installer's `PATH` in it (L10).
 pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome, ServiceError> {
+    install_with(paths, brain, exe, false)
+}
+
+/// [`install`], and the daemon started through the service manager even when its file was
+/// already as wanted (`moa switch`'s step 6): systemd's unit is reset from a failed state
+/// and restarted, launchd's job registered again. On launchd that restarts a daemon that is
+/// running; the switch runs it when none is.
+pub fn install_and_start(
+    paths: &Paths,
+    brain: &str,
+    exe: &Path,
+) -> Result<ServiceOutcome, ServiceError> {
+    install_with(paths, brain, exe, true)
+}
+
+fn install_with(
+    paths: &Paths,
+    brain: &str,
+    exe: &Path,
+    start: bool,
+) -> Result<ServiceOutcome, ServiceError> {
     paths.check_live().map_err(ServiceError::NotAllowed)?;
     // launchd opens the daemon's stderr log before it starts it, and fails without its folder.
     ensure_private_dir(&paths.log_dir()).map_err(ServiceError::LogDir)?;
@@ -440,7 +467,7 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
     if !same {
         write_atomic(&file, &text)?;
     }
-    if same {
+    if same && !start {
         // Nothing changed, so nothing is restarted or re-registered.
         return Ok(ServiceOutcome {
             message: format!("already installed: {}", file.display()),
@@ -449,8 +476,9 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
         });
     }
     if paths.is_sandboxed() {
+        let did = if same { "kept" } else { "wrote" };
         let message = format!(
-            "sandbox: wrote {}; not registered with {}",
+            "sandbox: {did} {}; not registered with {}",
             file.display(),
             manager(mac)
         );
@@ -461,7 +489,7 @@ pub fn install(paths: &Paths, brain: &str, exe: &Path) -> Result<ServiceOutcome,
         });
     }
     let uid = sys::current_uid();
-    let plan = install_plan(same, old.is_some(), mac, uid, brain, &file);
+    let plan = install_plan(same, old.is_some(), start, mac, uid, brain, &file);
     if let Err(e) = run_steps(&plan) {
         // Put the file back as it was, so running install again registers it rather than
         // finding it unchanged and saying "already installed", and what ran before runs
@@ -579,9 +607,9 @@ mod tests {
         );
         // Unchanged content: nothing to run at all. A changed file retries the bootstrap.
         for existed in [false, true] {
-            assert!(install_plan(true, existed, true, 501, "work", f).is_empty());
-            assert!(install_plan(true, existed, false, 501, "work", f).is_empty());
-            let plan = install_plan(false, existed, true, 501, "work", f);
+            assert!(install_plan(true, existed, false, true, 501, "work", f).is_empty());
+            assert!(install_plan(true, existed, false, false, 501, "work", f).is_empty());
+            let plan = install_plan(false, existed, false, true, 501, "work", f);
             assert_eq!(plan, install_steps(true, 501, "work", f));
             assert_eq!(plan[0].tries, 1);
             assert_eq!(plan[1].tries, BOOTSTRAP_TRIES);
@@ -591,22 +619,54 @@ mod tests {
         // systemd: a new file is enabled and started; a changed one is enabled and restarted,
         // one start, since `enable --now` leaves a running unit as it is.
         assert_eq!(
-            install_plan(false, false, false, 501, "work", f),
+            install_plan(false, false, false, false, 501, "work", f),
             install_steps(false, 501, "work", f)
         );
+        // A unit that kept failing (its flag was missing, Ruling U) may sit in systemd's
+        // failed state: `reset-failed` before the restart, its own failure let pass.
+        let restart = vec![
+            step(&["systemctl", "--user", "daemon-reload"], false),
+            step(
+                &["systemctl", "--user", "enable", "moa-work.service"],
+                false,
+            ),
+            step(
+                &["systemctl", "--user", "reset-failed", "moa-work.service"],
+                true,
+            ),
+            step(
+                &["systemctl", "--user", "restart", "moa-work.service"],
+                false,
+            ),
+        ];
         assert_eq!(
-            install_plan(false, true, false, 501, "work", f),
-            vec![
-                step(&["systemctl", "--user", "daemon-reload"], false),
-                step(
-                    &["systemctl", "--user", "enable", "moa-work.service"],
-                    false
-                ),
-                step(
-                    &["systemctl", "--user", "restart", "moa-work.service"],
-                    false
-                ),
-            ]
+            install_plan(false, true, false, false, 501, "work", f),
+            restart
+        );
+        // `moa switch` starts the daemon even when the file was already as wanted: systemd
+        // restarts the unit, launchd registers the job again (bootout, bootstrap), which
+        // restarts a running daemon too. A changed or new file is as for an install.
+        for existed in [false, true] {
+            assert_eq!(
+                install_plan(true, existed, true, false, 501, "work", f),
+                restart
+            );
+            assert_eq!(
+                install_plan(true, existed, true, true, 501, "work", f),
+                install_steps(true, 501, "work", f)
+            );
+            assert_eq!(
+                install_plan(false, existed, true, true, 501, "work", f),
+                install_steps(true, 501, "work", f)
+            );
+        }
+        assert_eq!(
+            install_plan(false, true, true, false, 501, "work", f),
+            restart
+        );
+        assert_eq!(
+            install_plan(false, false, true, false, 501, "work", f),
+            install_steps(false, 501, "work", f)
         );
         // A failed registration: what runs before the file is put back (or a new one
         // removed), and after, so what ran before runs again. None of it can fail the
@@ -692,8 +752,10 @@ mod tests {
         // Every command is a bare name, found on PATH.
         let mut all = Vec::new();
         for mac in [true, false] {
-            for (same, existed) in [(false, false), (false, true)] {
-                all.extend(install_plan(same, existed, mac, 501, "work", f));
+            for (same, existed) in [(false, false), (false, true), (true, true)] {
+                for start in [false, true] {
+                    all.extend(install_plan(same, existed, start, mac, 501, "work", f));
+                }
             }
             let (before, after) = uninstall_steps(mac, 501, "work");
             all.extend(before);

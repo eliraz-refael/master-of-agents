@@ -1,13 +1,20 @@
-//! `moa switch`: the move from the spike to v1, and back. For now, the preflight and the dry
-//! run (L5): what the switch would import, the moa.toml it would write from the spike's own
-//! config (L4), and what would stop it.
+//! `moa switch`: the move from the spike to v1, and back. The preflight, the dry run (L5):
+//! what the switch would import, the moa.toml it would write from the spike's own config
+//! (L4), and what would stop it; and the switch itself (L6): the preflight, the moa.toml
+//! confirmed, then the nine steps (`steps`).
 
+pub mod back;
 mod dry;
+mod log;
+mod marks;
 mod overrides;
+pub mod progress;
 pub mod spike;
+pub mod spike_tmux;
+pub mod steps;
 pub mod toml;
 
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
@@ -70,17 +77,16 @@ pub enum BackCmd {
     Back,
 }
 
+/// What the switch says when the flag is there already.
+const ALREADY: &str = "moa is already switched over; moa switch back first";
+
 /// What the preflight found, with nothing wrong: what the switch's steps work from.
 pub struct Plan {
-    #[expect(dead_code, reason = "the switch's steps read it")]
     pub home: SpikeHome,
-    #[expect(dead_code, reason = "the switch's steps read it")]
     pub brains: Vec<SpikeBrainAt>,
     pub proposal: Proposal,
-    #[expect(dead_code, reason = "the switch's steps read it")]
     pub exe: PathBuf,
     /// The zone the spike's times are read in, and the text given for it.
-    #[expect(dead_code, reason = "the switch's steps read it")]
     pub tz: (TimeZone, Option<String>),
 }
 
@@ -102,6 +108,11 @@ struct Survey {
 /// brain's lock; the exe is stable, with `moactl` beside it; every account is resolved and
 /// the moa.toml loads. Anything wrong is one line each, and nothing is changed.
 pub fn preflight(args: &SwitchArgs, paths: &Paths) -> Result<Plan, Vec<String>> {
+    // Switched over already (or stopped part-way): that is the one thing to say (Review
+    // Focus 3). The daemons it runs are its own, not another reason.
+    if paths.live_flag().symlink_metadata().is_ok() {
+        return Err(vec![ALREADY.into()]);
+    }
     let s = survey(args, paths).map_err(|e| vec![e])?;
     let refusals = s.refusals();
     match (s.proposal, s.exe) {
@@ -131,8 +142,9 @@ fn survey(args: &SwitchArgs, paths: &Paths) -> Result<Survey, String> {
 
     let mut blocked = Vec::new();
     if paths.live_flag().symlink_metadata().is_ok() {
-        blocked.push("moa is already switched over; moa switch back first".to_string());
+        blocked.push(ALREADY.to_string());
     }
+    blocked.extend(progress::refusal(paths));
     for b in &brains {
         if let Err(e) = adopt::refuse_running(paths, &b.name) {
             blocked.push(e);
@@ -226,23 +238,66 @@ fn stable_exe(given: Option<&Path>, home: &Path, names: bool) -> Result<PathBuf,
 pub fn switch(args: &SwitchArgs) -> Result<(), String> {
     let paths = Paths::from_env().map_err(|e| e.to_string())?;
     if args.back.is_some() {
-        return Err("moa switch back isn't in this build yet".into());
+        return back::run(args, &paths);
     }
     if args.dry_run {
         return dry::dry_run(args, &paths);
     }
-    match preflight(args, &paths) {
-        Err(lines) => {
-            let mut err = std::io::stderr();
-            for line in &lines {
-                let _ = writeln!(err, "the switch can't start: {line}");
-            }
-            Err("nothing was changed".into())
+    let refuse = |lines: &[String]| {
+        let mut err = std::io::stderr();
+        for line in lines {
+            let _ = writeln!(err, "the switch can't start: {line}");
         }
-        Ok(plan) => {
-            // A closed pipe is no reason to fail.
-            let _ = write!(std::io::stdout(), "{}", plan.proposal.render(true));
-            Err("the switch's own steps aren't in this build yet; nothing was changed".into())
-        }
+        "nothing was changed".to_string()
+    };
+    let plan = preflight(args, &paths).map_err(|lines| refuse(&lines))?;
+    let tmux = moa_platform::which("tmux", std::env::var_os("PATH").as_deref())
+        .ok_or_else(|| refuse(&["there's no tmux on your PATH".to_string()]))?;
+    if let Some(line) = progress::note(&paths) {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+    confirm(args, &plan)?;
+    let mut ctx = steps::SwitchCtx {
+        log: log::SwitchLog::open(&paths),
+        stamp: jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%SZ")
+            .to_string(),
+        paths,
+        plan,
+        tmux,
+        snapshots: Vec::new(),
+        record: steps::Record::default(),
+    };
+    steps::run_all(&mut ctx)?;
+    ctx.log
+        .line("switched: run moa (and moa <brain>) in a new terminal tab");
+    Ok(())
+}
+
+/// Call 10: the moa.toml the switch will write, with names (it only runs in your own
+/// terminal), and `[y/N]` on a terminal; without one, `--yes` is the answer.
+fn confirm(args: &SwitchArgs, plan: &Plan) -> Result<(), String> {
+    // A closed pipe is no reason to fail.
+    let _ = write!(std::io::stdout(), "{}", plan.proposal.render(true));
+    if args.yes {
+        return Ok(());
+    }
+    let declined = "nothing was changed".to_string();
+    if !std::io::stdin().is_terminal() {
+        let _ = writeln!(
+            std::io::stderr(),
+            "the switch asks before it changes anything: run it in your terminal, or pass --yes"
+        );
+        return Err(declined);
+    }
+    let _ = write!(
+        std::io::stderr(),
+        "switch to moa with this moa.toml? [y/N] "
+    );
+    let mut answer = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut answer);
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => Err(declined),
     }
 }

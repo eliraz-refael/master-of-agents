@@ -481,6 +481,25 @@ impl Client {
         Ok(())
     }
 
+    /// Connects to a daemon something else is starting (the service manager, at `moa
+    /// switch`'s step 6) and says hello: tries again while no socket answers, for up to
+    /// `limit`, as a start that found another starter does. Never starts one; nothing
+    /// answering in time is [`ClientError::NotRunning`].
+    pub async fn connect_started(
+        opts: ClientOptions,
+        limit: Duration,
+    ) -> Result<Client, ClientError> {
+        let sock = opts.paths.socket(opts.brain.as_str())?;
+        let stream = connect_soon(&sock, limit).await.map_err(|e| {
+            if is_absent(&e) {
+                ClientError::NotRunning(opts.brain.clone())
+            } else {
+                e.into()
+            }
+        })?;
+        Client::greet(stream, &opts).await
+    }
+
     pub fn hello(&self) -> &HelloOk {
         &self.hello
     }
@@ -1059,6 +1078,36 @@ mod tests {
             upgrade_wait: UPGRADE_WAIT,
         };
         Fake { _dir: dir, opts }
+    }
+
+    /// `moa switch`'s wait for a daemon the service manager starts: answered once a socket
+    /// is there; nothing answering within the limit is "not running", and nothing is started.
+    #[tokio::test]
+    async fn a_daemon_another_starter_brings_up_is_waited_for() {
+        let f = fake(0);
+        let client = Client::connect_started(f.opts.clone(), Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(client.hello().brain, "default");
+
+        let dir = tempfile::Builder::new()
+            .prefix("moa")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let paths = Paths::with_root(dir.path());
+        ensure_private_dir(&paths.run_dir()).unwrap();
+        let opts = ClientOptions {
+            paths: paths.clone(),
+            ..f.opts.clone()
+        };
+        let started = std::time::Instant::now();
+        let err = Client::connect_started(opts, Duration::from_millis(200))
+            .await
+            .err()
+            .expect("nothing answers");
+        assert!(matches!(err, ClientError::NotRunning(_)), "{err}");
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(!paths.socket("default").unwrap().exists());
     }
 
     #[tokio::test]

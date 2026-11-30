@@ -12,6 +12,7 @@ pub(crate) mod spawn;
 
 use std::collections::BTreeSet;
 
+pub use build::tab_name;
 pub(crate) use scene::{AGENT, HIDDEN};
 pub use scene::{PaneAt, Place, Role, Scene};
 pub use spawn::{NO_AUTOSTART, panel_env_of, spawn_cmds, spawn_tags};
