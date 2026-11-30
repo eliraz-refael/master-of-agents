@@ -54,7 +54,8 @@ pub enum FakeStep {
     Run {
         argv: Vec<String>,
     },
-    /// `/clear`: end the session, take a new id, start again.
+    /// `/clear`: end the session, take a new id, start again. The new id is the old one's
+    /// last part plus one (`…0001` → `…0002`), so agents that `/clear` never share one.
     Clear,
     /// Quit cleanly.
     Exit,

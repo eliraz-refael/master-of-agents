@@ -455,3 +455,107 @@ fn fake_claude_takes_its_id_from_its_folder() {
     assert_eq!(ids, [id, ID2]);
     assert!(rig.transcript(id).is_file());
 }
+
+/// A `/clear` takes an id derived from the old one (its last part plus one), so two agents
+/// that both `/clear` never share an id.
+#[test]
+fn a_clear_takes_an_id_derived_from_the_old_one() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let steps = [
+        hook("SessionStart", json!({"source": "startup"})),
+        FakeStep::Clear,
+        FakeStep::Exit,
+    ];
+    for id in [ID1, "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f"] {
+        let out = rig.run(&steps, &["--session-id", id]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let ids: Vec<_> = rig
+        .calls()
+        .iter()
+        .map(|(_, p)| p["session_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ID1,
+            ID2,
+            "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e6f",
+            "5b2f9c1e-7d3a-4e8b-9f60-1a2b3c4d5e70"
+        ]
+    );
+}
+
+/// The store's `env` is the session's, as Claude sets it: an account hook and a command the
+/// agent runs both see it. A hook with no command is skipped, not a crash.
+#[test]
+fn the_settings_env_reaches_hooks_and_runs() {
+    let rig = Rig::new(&[]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    let command = "printf 'env:%s ' \"$MOA_RIG_LIMIT\" >> \"$CALLS\"; cat >> \"$CALLS\"; \
+                   echo >> \"$CALLS\"";
+    let settings = json!({
+        "env": {"MOA_RIG_LIMIT": "work", "NOT_A_STRING": 1},
+        "hooks": {"SessionStart": [{"hooks": [
+            {"type": "command"},
+            {"type": "command", "command": command},
+        ]}]},
+    });
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let run = FakeStep::Run {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '%s' \"$MOA_RIG_LIMIT\"".into(),
+        ],
+    };
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), run, FakeStep::Exit],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["env:work"]);
+    let ran = fs::read_to_string(rig.work().join(".fake-claude.run")).unwrap();
+    let ran: Value = serde_json::from_str(ran.trim()).unwrap();
+    assert_eq!(ran["stdout"], "work", "{ran}");
+}
+
+/// A settings hook that outlives its `timeout` is killed, with what it started, as Claude
+/// kills it, and what it said counts for nothing: the session goes on.
+#[test]
+fn a_settings_hook_is_killed_at_its_timeout() {
+    let rig = Rig::new(&[]);
+    let store = rig.dir.path().join("config");
+    fs::create_dir_all(&store).unwrap();
+    let pid = rig.dir.path().join("sleep.pid");
+    let command = format!(
+        "echo early; sleep 300 & echo $! > '{}'; wait; echo late",
+        pid.display()
+    );
+    let settings = json!({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": command, "timeout": 0.5},
+    ]}]}});
+    fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+    let start = std::time::Instant::now();
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), FakeStep::Exit],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        start.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    let context = fs::read_to_string(rig.work().join(".fake-claude.context")).unwrap();
+    assert_eq!(context, "");
+    let sleep: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    let sleep = rustix::process::Pid::from_raw(sleep).unwrap();
+    let gone = wait_for(Duration::from_secs(10), || {
+        rustix::process::test_kill_process(sleep)
+            .is_err()
+            .then_some(())
+    });
+    assert!(gone.is_some(), "the hook's sleep still runs");
+}

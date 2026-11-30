@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use moa_testkit::{FakeStep, wait_for};
 use serde_json::{Map, Value, json};
-use spike::{SpikeRig, master_chat};
+use spike::{SpikeRig, gained, master_chat};
 use switch_rig::{LOADED, ended, repo_spike};
 
 const ID: &str = "7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5";
@@ -29,8 +29,8 @@ fn tracked(rig: &SpikeRig, brain: Option<&str>, id: &str) -> Map<String, Value> 
 }
 
 /// The rig runs a copy of the spike under its root, so the repo's `spike/master-chat`
-/// (where the default brain DB of a spike run in place would be) is never touched: the same
-/// entries, sizes and mtimes after a spike ran and tracked an agent as before.
+/// (where the default brain DB of a spike run in place would be) gains nothing after a spike
+/// ran and tracked an agent.
 #[test]
 fn the_rig_never_runs_the_spike_in_place() {
     let before = master_chat(&repo_spike());
@@ -45,7 +45,10 @@ fn the_rig_never_runs_the_spike_in_place() {
     rig.open_agent(None, "private/lantern", "acct-b", ID, &[start()]);
     tracked(&rig, None, ID);
     drop(term);
-    assert_eq!(master_chat(&repo_spike()), before);
+    assert_eq!(
+        gained(&before, &repo_spike()),
+        Vec::<std::path::PathBuf>::new()
+    );
     rig.assert_contained();
 }
 

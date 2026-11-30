@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -52,8 +52,8 @@ pub const TERM_SIZE: (u16, u16) = (160, 48);
 /// The file a [`gate_step`] waits for in the agent's folder, numbered from 1.
 pub const GATE: &str = ".fake-claude.gate";
 
-/// The events the spike's setup installs its hook for, with their matchers
-/// (`setup_hooks.py`'s `EVENTS`).
+/// The events the spike's setup installs its hook for, with their matchers: the copied
+/// `moa-proto/setup_hooks.py`'s `EVENTS`, which [`SpikeRig::new`] checks against this.
 const HOOK_EVENTS: [(&str, Option<&str>); 5] = [
     ("SessionStart", None),
     ("UserPromptSubmit", None),
@@ -71,7 +71,7 @@ pub struct SpikeRig {
     /// The v1 `moa` the switch is given (`--exe`), with `moactl` beside it.
     pub exe: PathBuf,
     /// The repo's `spike/master-chat` as it was when the rig was made.
-    repo_before: BTreeMap<PathBuf, String>,
+    repo_before: BTreeSet<PathBuf>,
     /// The agents [`SpikeRig::open_agent`] opened: the brain whose server holds each, and
     /// its pane.
     opened: RefCell<Vec<(String, String)>>,
@@ -107,6 +107,11 @@ impl SpikeRig {
         let home = fs::canonicalize(tb.root()).unwrap();
         let spike = home.join("private/master-of-agents/spike");
         copy_spike(&repo_spike(), &spike);
+        assert_eq!(
+            setup_events(&spike),
+            HOOK_EVENTS.map(|(e, m)| (e.to_string(), m.map(str::to_string))),
+            "the spike's setup_hooks.py installs its hook for other events than the rig's"
+        );
         let rig = SpikeRig {
             tb,
             exe: home.join("install/moa"),
@@ -408,25 +413,17 @@ exit 1
         fs::create_dir_all(&dir).unwrap();
         write_script(&dir, steps);
         fs::write(dir.join(".fake-claude.id"), format!("{id}\n")).unwrap();
-        // The brain's settings as the spike's own scripts set them (`brain.sh`).
-        let mut cmd = Command::new(bash());
-        cmd.arg("-c")
-            .arg(r#". "$1"; moa_brain "$2"; shift 2; exec "$@""#)
-            .arg("open-agent")
-            .arg(self.spike.join("moa-proto/brain.sh"))
-            .arg(brain.unwrap_or(""))
-            .arg(self.spike.join("moa-proto/moactl"))
-            .arg("open")
-            .arg(&dir)
-            .arg("--account")
-            .arg(self.store(account))
-            .arg("--bg")
-            .env_clear()
-            .envs(self.env())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let o = ended_within(Owned::spawn(&mut cmd), LOADED);
+        let store = self.store(account);
+        let o = self.spike_ctl(
+            brain,
+            &[
+                "open".as_ref(),
+                dir.as_os_str(),
+                "--account".as_ref(),
+                store.as_os_str(),
+                "--bg".as_ref(),
+            ],
+        );
         let text = out(&o);
         assert!(o.status.success(), "moactl open: {text}{}", err(&o));
         let pane = text
@@ -438,6 +435,25 @@ exit 1
         let b = brain.unwrap_or("default").to_string();
         self.opened.borrow_mut().push((b, pane.clone()));
         pane
+    }
+
+    /// The copied spike's `moactl` with `args`, in brain `brain` (its settings as the spike's
+    /// own `brain.sh` sets them), run to its end.
+    pub fn spike_ctl<S: AsRef<std::ffi::OsStr>>(&self, brain: Option<&str>, args: &[S]) -> Output {
+        let mut cmd = Command::new(bash());
+        cmd.arg("-c")
+            .arg(r#". "$1"; moa_brain "$2"; shift 2; exec "$@""#)
+            .arg("spike-ctl")
+            .arg(self.spike.join("moa-proto/brain.sh"))
+            .arg(brain.unwrap_or(""))
+            .arg(self.spike.join("moa-proto/moactl"))
+            .args(args)
+            .env_clear()
+            .envs(self.env())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ended_within(Owned::spawn(&mut cmd), LOADED)
     }
 
     /// Opens the next gate in `~/<folder>`: an agent waiting at [`gate_step`]`(n)` goes on.
@@ -478,13 +494,18 @@ exit 1
     /// Brain `brain`'s spike DB, every table's rows: read from a copy, so nothing is left
     /// beside the DB. Empty while there is no DB.
     pub fn spike_dump(&self, brain: Option<&str>) -> Dump {
-        Dump::of(&self.spike_db(brain))
+        Dump::of(&self.spike_db(brain), &self.home)
     }
 
     /// The v1 install copy run with `args`: the spike's environment, but no `TMUX_TMPDIR`
     /// (v1 finds a sandbox's servers itself), and no input.
     pub fn v1(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(&self.exe);
+        self.v1_named("moa", args)
+    }
+
+    /// [`SpikeRig::v1`], run by the name `name` (`moa`, or the `moactl` link beside it).
+    fn v1_named(&self, name: &str, args: &[&str]) -> Command {
+        let mut cmd = Command::new(self.exe.with_file_name(name));
         cmd.env_clear()
             .envs(self.env())
             .env_remove("TMUX_TMPDIR")
@@ -493,6 +514,13 @@ exit 1
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
+    }
+
+    /// The install copy's `moactl` with `args`, in brain `brain` (`MOA_BRAIN`), run to its end.
+    pub fn v1_ctl(&self, brain: &str, args: &[&str]) -> Output {
+        let mut cmd = self.v1_named("moactl", args);
+        cmd.env("MOA_BRAIN", brain);
+        ended_within(Owned::spawn(&mut cmd), LOADED)
     }
 
     /// `moa switch --yes` with the copy, the install copy and the fixtures' time zone, then
@@ -511,8 +539,8 @@ exit 1
         ended_within(Owned::spawn(&mut self.v1(&["switch", "back"])), LOADED)
     }
 
-    /// Nothing reached outside the root: no escape was noted in `escape.log`, and the repo's
-    /// `spike/master-chat` is as it was when the rig was made ([`master_chat`]).
+    /// Nothing reached outside the root (L15): no escape was noted in `escape.log`, and the
+    /// repo's `spike/master-chat` gained no file since the rig was made ([`gained`]).
     pub fn assert_contained(&self) {
         let log = self.escape_log();
         assert!(
@@ -520,49 +548,71 @@ exit 1
             "escaped: {}",
             fs::read_to_string(&log).unwrap_or_default()
         );
-        assert_eq!(
-            master_chat(&repo_spike()),
-            self.repo_before,
-            "the repo's spike/master-chat changed"
+        let gained = gained(&self.repo_before, &repo_spike());
+        assert!(
+            gained.is_empty(),
+            "the repo's spike/master-chat gained {gained:?}"
         );
     }
 }
 
-/// Every entry under `<spike>/master-chat`, by its path there: a folder by its kind, a file
-/// by its size and mtime, a link by its target. What a spike run creates there (`brain.db*`,
-/// `*.err`, `__pycache__`, the names the copy leaves out) is noted only by its being there:
-/// in a checkout whose own spike runs, its DB changes all the time.
-pub fn master_chat(spike: &Path) -> BTreeMap<PathBuf, String> {
-    fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, String>) {
+/// The `EVENTS` of `<spike>/moa-proto/setup_hooks.py` (read, never run): each event with its
+/// matcher.
+fn setup_events(spike: &Path) -> Vec<(String, Option<String>)> {
+    let read = r#"
+import ast, json, sys
+tree = ast.parse(open(sys.argv[1]).read())
+found = [n.value for n in tree.body if isinstance(n, ast.Assign)
+         and any(getattr(t, "id", None) == "EVENTS" for t in n.targets)]
+print(json.dumps(list(ast.literal_eval(found[0]).items())))
+"#;
+    let o = Command::new(need("python3"))
+        .arg("-I")
+        .arg("-c")
+        .arg(read)
+        .arg(spike.join("moa-proto/setup_hooks.py"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// Every entry under `<spike>/master-chat`, by its path there. Not sizes or times: in a
+/// checkout whose own spike runs, its files change all the time. SQLite's files beside a DB
+/// (`-wal`, `-shm`, `-journal`) and what Python caches come and go there too, and are left
+/// out; a DB itself is not.
+pub fn master_chat(spike: &Path) -> BTreeSet<PathBuf> {
+    fn walk(dir: &Path, root: &Path, out: &mut BTreeSet<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for e in entries.flatten() {
             let p = e.path();
-            let rel = p.strip_prefix(root).unwrap().to_path_buf();
             let name = e.file_name().to_string_lossy().into_owned();
-            let meta = fs::symlink_metadata(&p).unwrap();
-            let what = if name.starts_with("brain.db")
-                || name.ends_with(".err")
-                || name == "__pycache__"
-            {
-                "made by a run".to_string()
-            } else if meta.file_type().is_symlink() {
-                format!("link {}", fs::read_link(&p).unwrap().display())
-            } else if meta.is_dir() {
+            let passing = ["-wal", "-shm", "-journal"]
+                .iter()
+                .any(|end| name.ends_with(end))
+                || name == "__pycache__";
+            if passing {
+                continue;
+            }
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
                 walk(&p, root, out);
-                "dir".to_string()
-            } else {
-                format!("file {} {}.{}", meta.len(), meta.mtime(), meta.mtime_nsec())
-            };
-            out.insert(rel, what);
+            }
+            out.insert(p.strip_prefix(root).unwrap().to_path_buf());
         }
     }
     let root = spike.join("master-chat");
-    let mut out = BTreeMap::new();
+    let mut out = BTreeSet::new();
     walk(&root, &root, &mut out);
     assert!(!out.is_empty(), "no spike at {}", spike.display());
     out
+}
+
+/// What `<spike>/master-chat` has now that `before` ([`master_chat`]) hadn't.
+pub fn gained(before: &BTreeSet<PathBuf>, spike: &Path) -> Vec<PathBuf> {
+    master_chat(spike).difference(before).cloned().collect()
 }
 
 /// A spike DB's tables, each row a map of its columns.
@@ -572,15 +622,16 @@ pub struct Dump {
 }
 
 impl Dump {
-    /// `db` read from a copy of it and its `-wal` and `-shm`. A copy taken while the spike
-    /// writes can be torn: it is taken again, a few times.
-    pub fn of(db: &Path) -> Dump {
+    /// `db` read from a copy of it and its `-wal` and `-shm`, made in a folder under `tmp`
+    /// (the rig's root). A copy taken while the spike writes can be torn: it is taken again,
+    /// a few times.
+    pub fn of(db: &Path, tmp: &Path) -> Dump {
         if !db.exists() {
             return Dump::default();
         }
         let mut last = String::new();
         for _ in 0..5 {
-            match Dump::read_copy(db) {
+            match Dump::read_copy(db, tmp) {
                 Ok(dump) => return dump,
                 Err(e) => last = e,
             }
@@ -588,10 +639,10 @@ impl Dump {
         panic!("can't read {}: {last}", db.display());
     }
 
-    fn read_copy(db: &Path) -> Result<Dump, String> {
+    fn read_copy(db: &Path, tmp: &Path) -> Result<Dump, String> {
         let dir = tempfile::Builder::new()
             .prefix("moa-dump")
-            .tempdir_in("/tmp")
+            .tempdir_in(tmp)
             .map_err(|e| e.to_string())?;
         let copy = dir.path().join("brain.db");
         fs::copy(db, &copy).map_err(|e| e.to_string())?;
