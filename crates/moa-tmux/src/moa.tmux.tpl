@@ -125,6 +125,8 @@ bind -n C-a switch-client -T moa
 bind -T moa '|'     if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -h -c '#{pane_current_path}' ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
 bind -T moa -       if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -v -c '#{pane_current_path}' ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
 bind -T moa m       select-window -t moa:moa
+# d: leave moa. This terminal detaches; moa and every agent keep running.
+bind -T moa d       detach-client
 bind -T moa z       resize-pane -Z
 bind -T moa [       previous-window
 bind -T moa ]       next-window

@@ -837,9 +837,9 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (27
-/// rows, `Terminals…` being in it only) and the status line's (2) the short one opens,
-/// without the separators and the note on moving between splits. At each height its last
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (28
+/// rows, `Terminals…` and `Leave moa` being in it only) and the status line's (2) the short
+/// one opens, without the separators and the note on moving between splits. At each height its last
 /// item is drawn.
 #[test]
 fn the_menu_fits_a_small_terminal() {
@@ -848,7 +848,8 @@ fn the_menu_fits_a_small_terminal() {
         (26, false),
         (27, false),
         (28, false),
-        (29, true),
+        (29, false),
+        (30, true),
     ] {
         let sb = Sandbox::start().unwrap();
         load(&sb);
@@ -984,6 +985,7 @@ fn runs(does: Does) -> Option<&'static str> {
             "split-window -v -c #{pane_current_path} ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
         ),
         Does::BackToMoa => Some("select-window -t moa:moa"),
+        Does::Detach => Some("detach-client"),
         Does::Zoom => Some("resize-pane -Z"),
         Does::PrevTab => Some("previous-window"),
         Does::NextTab => Some("next-window"),
@@ -1080,9 +1082,12 @@ fn the_plain_keys_do_what_the_table_says() {
             .filter(|(k, _)| k == b.key)
             .map(|(_, cmd)| unquoted(cmd))
             .collect();
+        // `Leave moa` is in the tall menu only, as `Terminals…` is: the short one keeps to
+        // 24 rows.
+        let menus = if b.does == Does::Detach { 1 } else { 2 };
         assert_eq!(
             copies.len(),
-            2,
+            menus,
             "{}: the short menu's and the tall one's",
             b.key
         );
@@ -1091,7 +1096,7 @@ fn the_plain_keys_do_what_the_table_says() {
         }
         checked.push(b.key);
     }
-    assert_eq!(checked, ["|", "-", "m", "z", "[", "]", "a"]);
+    assert_eq!(checked, ["|", "-", "m", "d", "z", "[", "]", "a"]);
 }
 
 /// A daemon key and the popup's both say so; the popup opens nothing.
