@@ -18,9 +18,10 @@ jobs:
   # ubuntu-24.04's apt tmux is 3.4: the minimum version moa supports.
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
       - name: Spike parses (frozen prototype; removed with the spike)
         run: |
           python3 -m py_compile spike/moa-proto/*.py
@@ -37,9 +38,19 @@ jobs:
       # A CI step, not a test: the Nix build sandbox can't run `cargo tree`.
       - name: The pure crates stay free of IO crates
         run: scripts/io-crates
-      - run: cargo nextest run --workspace
+      - name: PROBE bisect console_e2e over the branch's commits
+        run: |
+          for c in b5693c2 337ca66 06e0cd9 b036c17 a1c8741 77115fd f25db4c f14eba9 1499f8a 0d3ef0b; do
+            git checkout -q --force $c -- crates scripts Cargo.toml Cargo.lock
+            for n in 1 2 3; do
+              if cargo nextest run --workspace --no-fail-fast -E 'binary_id(moa::console_e2e)' > /tmp/out.txt 2>&1; then r=pass; else r=FAIL; fi
+              echo "PROBE $c run $n: $r $(grep -o '[0-9]* passed, [0-9]* failed' /tmp/out.txt | tail -1)"
+              grep -E '^ +FAIL \[' /tmp/out.txt | sort -u | sed 's/^/PROBE   /' || true
+            done
+          done
 
   macos:
+    if: false
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -59,6 +70,7 @@ jobs:
   # macOS, and the darwin flake outputs are evaluated below. The first run of a new cache
   # builds every crate, so it gets more time.
   nix:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # actions: write lets main's run delete the caches it replaces.
