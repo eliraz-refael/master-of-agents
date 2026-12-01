@@ -111,6 +111,12 @@ pub(crate) fn send(
     );
     logs.extend(post_commit(state, checks));
     match checked? {
+        // A tab moa tracks, its session not live (it ended, sleeps or is archived): there's
+        // no resume to give it the text, and it wouldn't take it typed.
+        Resume::Running(id, _) if !state.is_live(id) => Err(OpError(format!(
+            "{}'s tab is still open but it isn't running; close the tab or start it there, then send again",
+            name_of(state, id)
+        ))),
         Resume::Running(id, _) => queued(state, tx, now, &sent, id),
         Resume::Waiting(id) => Err(OpError(format!(
             "{} is starting; send again once it's running",
@@ -172,7 +178,7 @@ fn queued(
 ) -> Result<Done, OpError> {
     let name = name_of(state, id);
     commit(state, tx, now, sent, id, &name)?;
-    let at_once = asks::queue_send(state, id, sent.text, &sent.title(), now.wall);
+    let at_once = asks::queue_send(state, id, sent.text, &sent.title(), now.wall, false);
     Ok(done(&name, id, sent, !at_once))
 }
 

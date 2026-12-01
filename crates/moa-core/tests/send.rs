@@ -291,44 +291,97 @@ fn logged(fx: &[Effect]) -> Vec<String> {
         .collect()
 }
 
-/// A menu that comes up between the paste and the Enter holds the Enter, which would answer
-/// it, until the menu is gone; past the send's time in flight it is given up and logged.
-#[test]
-fn an_enter_is_held_while_its_session_is_at_a_menu() {
-    let menu = || HookKind::NeedsPermission {
+fn menu() -> HookKind {
+    HookKind::NeedsPermission {
         tool: "Bash".into(),
-    };
+    }
+}
+
+/// An Enter goes in only while its session is idle (or its turn failed), the state its claim
+/// assumed: not at a menu, and not mid-turn after a menu clears, when another (a parallel
+/// tool's) may still be up.
+#[test]
+fn an_enter_is_held_until_its_session_is_idle() {
     let mut r = live_rig();
     r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
     r.hook(live::T0 + 200, live::KITE, menu());
     let fx = r.fire(live::T0 + 500);
     assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    // The menu clears: Working, still held.
     let fx = r.hook(live::T0 + 3 * SEC, live::KITE, HookKind::NeedsCleared);
-    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
-
-    // A menu that stays: no Enter, ever.
-    let mut r = live_rig();
-    r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
-    r.hook(live::T0 + 200, live::KITE, menu());
-    assert!(live::typed(&r.fire(live::T0 + 500)).is_empty());
-    let fx = r.fire(live::T0 + 20 * SEC);
     assert!(live::typed(&fx).is_empty(), "{fx:?}");
-    assert!(
-        logged(&fx)
-            .iter()
-            .any(|l| l.contains("send to Kite wasn't taken")),
-        "{fx:?}"
-    );
-    assert!(live::typed(&r.fire(live::T0 + 30 * SEC)).is_empty());
+    let fx = r.stopped(live::T0 + 5 * SEC, live::KITE, "done");
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
 
     // An ask's Enter too.
     let mut r = live_rig();
     let fx = r.ask(1, live::from(live::KITE), "Beacon", "Which branch?", 540);
     assert_eq!(live::typed(&fx).len(), 2, "{fx:?}");
     r.hook(live::T0 + 200, live::BEACON, menu());
+    assert!(live::typed(&r.fire(live::T0 + 500)).is_empty());
+    let fx = r.hook(live::T0 + 3 * SEC, live::BEACON, HookKind::NeedsCleared);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.stopped(live::T0 + 5 * SEC, live::BEACON, "done");
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(3))]);
+}
+
+/// Claimed on an Idle that was already stale: the session reads Working by the Enter's time,
+/// so the Enter waits for its turn to end.
+#[test]
+fn a_claim_on_a_stale_idle_holds_its_enter() {
+    let mut r = live_rig();
+    r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
+    r.started(live::T0 + 200, live::KITE, "something the user typed");
     let fx = r.fire(live::T0 + 500);
     assert!(live::typed(&fx).is_empty(), "{fx:?}");
-    let fx = r.hook(live::T0 + 3 * SEC, live::BEACON, HookKind::NeedsCleared);
+    let fx = r.stopped(live::T0 + 4 * SEC, live::KITE, "done");
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+}
+
+/// A held Enter is never given up while its session is live in that tab, so nothing else
+/// is pasted onto its text: not a send, not an ask. Held past the old bound, it is logged.
+#[test]
+fn no_second_prompt_is_pasted_while_an_enter_is_pending() {
+    let mut r = live_rig();
+    r.op(1, live::moa(), send_op("Kite", "first", None), live::T0);
+    r.hook(live::T0 + 200, live::KITE, menu());
+    let fx = r.op(
+        1,
+        live::moa(),
+        send_op("Kite", "second", None),
+        live::T0 + 300,
+    );
+    assert_eq!(ok_text(&fx), "queued for Kite");
+    let fx = r.ask(2, live::from(live::BEACON), "Kite", "Which branch?", 540);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.fire(live::T0 + 20 * SEC);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    assert!(
+        logged(&fx)
+            .iter()
+            .any(|l| l.contains("a send's Enter is still held")),
+        "{fx:?}"
+    );
+    assert!(live::typed(&r.fire(live::T0 + 40 * SEC)).is_empty());
+    // Idle at last: only the first's Enter, nothing pasted with it.
+    let fx = r.stopped(live::T0 + 60 * SEC, live::KITE, "done");
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+    // Its turn, then the next in line: the ask, made before the second send.
+    r.started(live::T0 + 61 * SEC, live::KITE, "first");
+    let fx = r.stopped(live::T0 + 62 * SEC, live::KITE, "ok");
+    let typed = live::typed(&fx);
+    assert_eq!(typed.len(), 2, "{fx:?}");
+    assert_eq!(typed[1], Cmd::paste_buffer("moa-ask-1", PaneId(1)));
+
+    // An ask whose receipt ran out still has its Enter pressed once its peer is idle, so its
+    // text isn't left in the box.
+    let mut r = live_rig();
+    r.ask(1, live::from(live::KITE), "Beacon", "Which branch?", 540);
+    r.hook(live::T0 + 200, live::BEACON, menu());
+    r.fire(live::T0 + 500);
+    r.fire(live::T0 + 20 * SEC);
+    assert_eq!(r.row(1).status, moa_core::model::AskStatus::Failed);
+    let fx = r.stopped(live::T0 + 30 * SEC, live::BEACON, "done");
     assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(3))]);
 }
 
@@ -355,6 +408,78 @@ fn a_queued_send_to_a_session_that_ends_is_dropped() {
         "{saved:?}"
     );
     assert!(live::typed(&r.fire(live::T0 + 10 * SEC)).is_empty());
+}
+
+/// A queued send never typed is dropped once it waited as long as an ask does, with a line.
+#[test]
+fn a_queued_send_that_stays_busy_is_dropped() {
+    let mut r = live_rig();
+    let fx = r.op(
+        1,
+        live::moa(),
+        send_op("Harbor", TEXT, Some(TASK)),
+        live::T0,
+    );
+    assert_eq!(ok_text(&fx), "queued for Harbor");
+    let at = live::T0 + moa_core::asks::ASK_WAIT_DEFAULT_MS;
+    assert_eq!(live::set_at(&fx), Some(UtcMs(at)));
+    let fx = r.fire(at);
+    let saved = common::changes(&fx);
+    let line = format!("couldn't send '{TITLE}' to Harbor: it stayed busy");
+    assert!(
+        feed_rows(&saved).iter().any(|f| body(f) == line),
+        "{saved:?}"
+    );
+    let fx = r.stopped(at + SEC, live::HARBOR, "done");
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+}
+
+/// A session whose tab moa tracks but which isn't live (here archived) can't be resumed with
+/// the text, nor typed into: refused up front, nothing written.
+#[test]
+fn a_send_to_a_tab_whose_session_isnt_live_is_refused() {
+    let mut snap = live::snapshot();
+    let beacon = snap
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == live::sid(live::BEACON))
+        .unwrap();
+    beacon.archived_at = Some(UtcMs(live::T0 - live::MIN));
+    let mut r = Rig::reconciled(snap);
+    let fx = r.op(1, live::moa(), send_op(live::BEACON, TEXT, None), live::T0);
+    let e = live::the_error(&fx);
+    assert!(e.starts_with("Beacon's tab is still open"), "{e}");
+    assert!(!live::persisted(&fx), "{fx:?}");
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+}
+
+/// A stale ask in the way whose failure the store refuses: nothing is pasted over it.
+#[test]
+fn a_send_behind_a_stale_ask_the_store_wont_fail_waits() {
+    let mut snap = live::snapshot();
+    snap.projects = vec![project(900, "harbor", None)];
+    snap.tasks = vec![the_task(Some(900))];
+    let stale_at = live::T0 - moa_core::asks::STALE_AFTER_MS - live::MIN;
+    let mut stale = live::ask_row(
+        9,
+        live::to(live::BEACON),
+        "Beacon",
+        live::to(live::KITE),
+        "Which branch?",
+        stale_at,
+    );
+    stale.status = moa_core::model::AskStatus::Sent;
+    stale.claimed_at = Some(UtcMs(stale_at));
+    snap.asks = vec![stale];
+    snap.next_ids.ask = 10;
+    snap.unknown.push(moa_core::state::LoadNote {
+        table: "asks",
+        key: "#9".into(),
+        reason: "a status this build doesn't know",
+    });
+    let mut r = Rig::linked(snap);
+    let fx = r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
 }
 
 #[test]

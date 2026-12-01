@@ -697,8 +697,8 @@ fn resume_told(state: &State, tell: Tell, result: Result<Done, OpError>) -> Vec<
 /// What a resume does where its checks left it, short of the launch: answered, joined to the
 /// launch it waits for, or a pane query asked. `(focus, via_focus)` are [`ResumeAsk`]'s; a
 /// `prompt` (a `send`'s, told quietly) waits in line for a session found running meanwhile,
-/// as any send to it would ([`crate::asks::queue_send`]), and is lost, said in the log, on
-/// one found opening.
+/// as any send to it would ([`crate::asks::queue_send`]), even before the session starts
+/// there, and is lost, said in the log, on one found opening.
 fn go_on(
     state: &mut State,
     tell: Tell,
@@ -731,7 +731,7 @@ fn go_on(
             if let Some(text) = prompt {
                 let title = crate::text::cut(&crate::text::one_line(&text), 40);
                 let at = state.now;
-                crate::asks::queue_send(state, id, &text, &title, at);
+                crate::asks::queue_send(state, id, &text, &title, at, true);
                 return Vec::new();
             }
             if !focus {

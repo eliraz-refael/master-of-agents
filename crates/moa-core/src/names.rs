@@ -187,8 +187,9 @@ impl State {
     }
 
     /// Whether live session `id` can take an ask or a `send` now (A3): it is idle (or its
-    /// turn failed), no ask (`sent` or `received`) or send to it is in flight, and its last
-    /// ask or send didn't go unreceived since moa last heard from it.
+    /// turn failed), no ask (`sent` or `received`) is in flight to it, no text pasted there
+    /// waits for its Enter or its turn, and its last ask or send didn't go unreceived since
+    /// moa last heard from it.
     pub fn is_free(&self, id: SessionId) -> bool {
         self.is_free_once(id, |_| false)
     }
@@ -201,7 +202,7 @@ impl State {
                 .session(id)
                 .is_some_and(|s| matches!(s.activity, Activity::Idle | Activity::Failed))
             && !self.asks_mem.unheard.contains(&id)
-            && !self.asks_mem.sends.iter().any(|s| s.to == id)
+            && !self.asks_mem.typed.iter().any(|t| t.to == id)
             && self.in_flight_to(id).all(going)
     }
 
