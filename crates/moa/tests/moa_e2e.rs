@@ -74,22 +74,27 @@ fn a_permission_is_answered_from_the_command_line() {
         end(),
     ]);
 
-    let said = std::thread::scope(|s| {
-        let asker = s.spawn(|| ok(&tb, &["console", "prompt", "tidy up"]));
-        // Refused until the request waits (or the daemon is up at all).
-        let answered = wait_for(SHOWS, || {
-            let o = run(&tb, &["console", "answer", "no"], BRAIN);
-            o.status.success().then(|| out(&o))
-        });
-        assert_eq!(
-            answered.as_deref(),
-            Some("refused\n"),
-            "{}",
-            tb.log_tail(B, 40)
-        );
-        asker.join().unwrap()
+    // Started from the test's own thread, as it outlives the calls below ([`spawn_exe`]).
+    let asker = spawn_exe(
+        &tb,
+        Path::new(MOA),
+        &["console", "prompt", "tidy up"],
+        BRAIN,
+    );
+    // Refused until the request waits (or the daemon is up at all).
+    let answered = wait_for(SHOWS, || {
+        let o = run(&tb, &["console", "answer", "no"], BRAIN);
+        o.status.success().then(|| out(&o))
     });
-    assert_eq!(said, "understood\n");
+    assert_eq!(
+        answered.as_deref(),
+        Some("refused\n"),
+        "{}",
+        tb.log_tail(B, 40)
+    );
+    let said = asker.ended();
+    assert!(said.status.success(), "{}{}", out(&said), err(&said));
+    assert_eq!(out(&said), "understood\n");
 
     let outcome = stub_logged(&tb, "permission.outcome");
     assert_eq!(outcome.len(), 1, "{outcome:?}");
