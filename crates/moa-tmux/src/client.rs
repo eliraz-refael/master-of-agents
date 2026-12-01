@@ -629,6 +629,16 @@ async fn write_loop(
             break;
         }
     }
+    // A batch still queued (one written again after an answer cut short can land behind
+    // `Close`) is answered `Gone`, so a tagged one isn't left owed.
+    rx.close();
+    let events = lock(&shared).events.clone();
+    while let Ok(msg) = rx.try_recv() {
+        if let Msg::Batch { cmds, done, .. } = msg {
+            let gone = cmds.iter().map(|_| Err(CmdError::Gone)).collect();
+            deliver(gone, done, events.as_ref());
+        }
+    }
     // Dropping stdin closes the child's input, and it exits.
     drop(stdin);
 }
