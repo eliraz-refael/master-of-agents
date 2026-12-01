@@ -224,6 +224,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["ask", "x", "y"],
     &["reply", "1"],
     &["asks"],
+    &["send", "x", "y"],
     &["setup"],
     &["import-herdr"],
 ];
@@ -313,6 +314,40 @@ fn later_verbs_say_not_yet() {
         "moactl import-herdr isn't in this build yet"
     );
     assert_eq!(err(&["setup"]), "moactl setup isn't in this build yet");
+}
+
+/// `send SESSION TEXT [--task ID]` (task coach §5), from moactl and from a suggestion alike;
+/// a task id that isn't a number is refused with the usage line.
+#[test]
+fn send_parses() {
+    assert_eq!(
+        op(&["send", "Kite", "Renew the domain", "--task", "12"]),
+        Op::Send {
+            session: "Kite".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        }
+    );
+    assert_eq!(
+        op(&["send", "Kite", "Look at the tide tables"]),
+        Op::Send {
+            session: "Kite".into(),
+            text: "Look at the tide tables".into(),
+            task: None,
+        }
+    );
+    assert_eq!(
+        err(&["send", "Kite", "x", "--task", "twelve"]),
+        "moactl send SESSION TEXT [--task ID]"
+    );
+    assert_eq!(
+        act("send", &["new", "Renew the domain", "--task", "12"]),
+        Ok(Op::Send {
+            session: "new".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        })
+    );
 }
 
 /// The asks' verbs (slice 7): the wait is in seconds, 540 when not given; the daemon checks
@@ -747,8 +782,7 @@ fn actions_parse_with_the_same_grammar() {
             .unwrap_err()
             .starts_with("invalid value '1'")
     );
-    let wl =
-        "a suggestion can run moactl archive, close, group, note, project, set, task, term close";
+    let wl = "a suggestion can run moactl archive, close, group, note, project, send, set, task, term close";
     assert_eq!(act("rm", &["-rf", "x"]).unwrap_err(), wl);
     assert_eq!(act("open", &["~/x"]).unwrap_err(), wl);
     assert_eq!(

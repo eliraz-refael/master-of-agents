@@ -368,6 +368,16 @@ pub enum Op {
     /// session nor moa).
     #[serde(rename = "asks")]
     Asks(NoParams),
+    /// Hands `text` to agent session `session` as its next prompt and returns at once: typed
+    /// into a live session's tab, or the first prompt of a resume; `new` opens a session in
+    /// task `task`'s project folder. With `task`, a `handed` row names the session.
+    #[serde(rename = "send")]
+    Send {
+        session: String,
+        text: String,
+        #[serde(default)]
+        task: Option<i64>,
+    },
     /// Panics when run, so tests can see the core survive it. Not on the wire: it is not in
     /// [`Op::METHODS`] or the schema, and a client can't send it.
     #[doc(hidden)]
@@ -611,6 +621,7 @@ impl Op {
         "ask",
         "reply",
         "asks",
+        "send",
     ];
 
     /// Whether this op changes the brain. Exhaustive on purpose: a new op has to be
@@ -659,7 +670,8 @@ impl Op {
             // commit, and a read never commits.
             | Op::ConsoleCommand { .. }
             // It saves the ask's row.
-            | Op::Ask { .. } => true,
+            | Op::Ask { .. }
+            | Op::Send { .. } => true,
             Op::SessionLs { .. }
             | Op::SessionFind { .. }
             | Op::TaskLs { .. }
@@ -751,6 +763,7 @@ impl Op {
             Op::Ask { .. } => "ask",
             Op::Reply { .. } => "reply",
             Op::Asks(_) => "asks",
+            Op::Send { .. } => "send",
             Op::DebugPanic => "debug.panic",
         }
     }

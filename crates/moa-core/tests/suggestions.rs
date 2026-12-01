@@ -298,7 +298,7 @@ fn suggest_validates_and_refuses_duplicates() {
 
     assert_eq!(
         err(&mut st, suggest("Tidy", &["rm -rf x"]), &now),
-        "--do 'rm -rf x': a suggestion can run moactl archive, close, group, note, project, set, task, term close"
+        "--do 'rm -rf x': a suggestion can run moactl archive, close, group, note, project, send, set, task, term close"
     );
     assert!(
         err(&mut st, suggest("Tidy", &["task 1 --status done"]), &now)

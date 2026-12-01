@@ -8,6 +8,7 @@ pub mod launch;
 pub mod layout;
 pub mod projects;
 pub mod read;
+pub mod send;
 pub mod sessions;
 pub mod suggestions;
 pub mod tasks;
@@ -94,6 +95,18 @@ pub(crate) fn run(
         Op::TermTimeout { target, after_ms } => term::timeout(state, tx, now, &target, after_ms),
         Op::Peers(_) => crate::asks::peers(state, caller, now),
         Op::Asks(_) => crate::asks::list(state, caller, now),
+        Op::Send {
+            session,
+            text,
+            task,
+        } => {
+            let a = send::SendArgs {
+                session: &session,
+                text: &text,
+                task,
+            };
+            send::send(state, tx, caller, now, &a, logs)
+        }
         // `handle` answers these with the link, or moa's agent; they are never run as ops.
         Op::TmuxEnsure { .. }
         | Op::SessionOpen { .. }

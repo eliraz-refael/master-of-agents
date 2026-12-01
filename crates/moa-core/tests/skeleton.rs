@@ -571,6 +571,11 @@ fn op_methods_match_the_variants() {
             timeout_s: 60,
         },
         Op::Asks(NoParams),
+        Op::Send {
+            session: "new".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        },
     ];
     // `DebugPanic` is the one variant that is not on the wire: it isn't in METHODS and can't
     // be serialized or parsed.
@@ -632,6 +637,7 @@ const WRITES: &[&str] = &[
     "console.account",
     "bar.set",
     "ask",
+    "send",
 ];
 
 #[test]

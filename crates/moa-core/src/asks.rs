@@ -115,6 +115,8 @@ pub struct Parked {
 ///   saved;
 /// - `enter`: the Enters due for asks just pasted, the tab and when (one a restart loses
 ///   leaves its ask to fail for want of a receipt);
+/// - `sends`: the Enters due for `send`s just pasted, each the session's, its tab and when
+///   (one a restart loses leaves the text in the box, unsent);
 /// - `unheard`: the sessions whose last ask got no receipt, held back from the next until moa
 ///   hears from them again (a restart forgets them);
 /// - `held`: the endings a refused commit didn't save, each as its ended row with the status
@@ -127,6 +129,7 @@ pub struct AsksMem {
     pub parked: Vec<Parked>,
     pub waits: BTreeMap<AskId, UtcMs>,
     pub enter: BTreeMap<AskId, (PaneId, UtcMs)>,
+    pub sends: Vec<(SessionId, PaneId, UtcMs)>,
     pub unheard: BTreeSet<SessionId>,
     pub held: BTreeMap<AskId, (AskStatus, Ask)>,
     pub armed: Option<UtcMs>,
@@ -587,6 +590,7 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
 fn deadline(state: &State, now: UtcMs) -> Option<UtcMs> {
     let waits = state.asks_mem.parked.iter().map(|p| p.until);
     let enters = state.asks_mem.enter.values().map(|(_, at)| *at);
+    let sends = state.asks_mem.sends.iter().map(|(_, _, at)| *at);
     let drops = state
         .asks()
         .filter(|a| a.status == AskStatus::Pending)
@@ -614,6 +618,7 @@ fn deadline(state: &State, now: UtcMs) -> Option<UtcMs> {
         });
     waits
         .chain(enters)
+        .chain(sends)
         .chain(written)
         .filter(|at| *at > now)
         .min()
@@ -706,10 +711,7 @@ fn claim(state: &mut State, now: &Now, id: AskId, to: SessionId, fx: &mut Vec<Ef
     };
     let text = framed(state, &claimed);
     if tx.commit(state, vec![Change::Ask(claimed)]).is_ok() {
-        let buffer = format!("moa-ask-{id}");
-        tx.tmux(Cmd::set_buffer(&buffer, &text));
-        tx.tmux(Cmd::paste_buffer(&buffer, pane));
-        let due = UtcMs(now.wall.0 + ASK_ENTER_MS);
+        let due = deliver(&mut tx, &format!("moa-ask-{id}"), pane, &text);
         state.asks_mem.enter.insert(id, (pane, due));
     } else {
         fx.push(log(
@@ -721,8 +723,59 @@ fn claim(state: &mut State, now: &Now, id: AskId, to: SessionId, fx: &mut Vec<Ef
     fold_in(fx, replies);
 }
 
-/// The Enters due by `now`, each to its tab while its ask is still `sent` there; the rest are
-/// forgotten.
+/// Types `text` into `pane` once `tx` is saved: into tmux buffer `buffer` (`moa-ask-N` or
+/// `moa-send-N`), then pasted, bracketed, as one paste. Its Enter is due [`ASK_ENTER_MS`]
+/// later, which this returns; the caller keeps it for [`press_enters`]. An ask and a `send`
+/// type the same way; only a `send` has no marker and nothing waits for it.
+pub(crate) fn deliver(tx: &mut Tx, buffer: &str, pane: PaneId, text: &str) -> UtcMs {
+    tx.tmux(Cmd::set_buffer(buffer, text));
+    tx.tmux(Cmd::paste_buffer(buffer, pane));
+    UtcMs(tx.wall.0 + ASK_ENTER_MS)
+}
+
+/// [`deliver`] of a `send` to session `to` in `pane`: its Enter is pressed when due, while
+/// `pane` is still `to`'s tab ([`press_enters`]).
+pub(crate) fn deliver_send(
+    state: &mut State,
+    tx: &mut Tx,
+    to: SessionId,
+    pane: PaneId,
+    text: &str,
+) {
+    let due = deliver(tx, &format!("moa-send-{}", pane.0), pane, text);
+    state.asks_mem.sends.push((to, pane, due));
+}
+
+/// [`deliver_send`] with nothing to commit first: a `send`'s resume that found its session
+/// running meanwhile, its `handed` row and feed line already saved. Only with the link up.
+pub(crate) fn deliver_now(
+    state: &mut State,
+    to: SessionId,
+    pane: PaneId,
+    text: &str,
+) -> Vec<Effect> {
+    let Some(conn) = state.tmux().conn() else {
+        return vec![log(
+            LogLevel::Warn,
+            "a send wasn't typed: the link went".to_string(),
+        )];
+    };
+    let buffer = format!("moa-send-{}", pane.0);
+    let cmds = vec![
+        Cmd::set_buffer(&buffer, text),
+        Cmd::paste_buffer(&buffer, pane),
+    ];
+    let due = UtcMs(state.now.0 + ASK_ENTER_MS);
+    state.asks_mem.sends.push((to, pane, due));
+    vec![Effect::Tmux {
+        conn,
+        cmds,
+        token: None,
+    }]
+}
+
+/// The Enters due by `now`, each to its tab while its ask is still `sent` there, or, for a
+/// `send`, while the tab is still its session's; the rest are forgotten.
 fn press_enters(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
     let due: Vec<(AskId, PaneId)> = state
         .asks_mem
@@ -742,6 +795,15 @@ fn press_enters(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
                 _ => None,
             });
         if there == Some(pane) {
+            cmds.push(Cmd::enter(pane));
+        }
+    }
+    let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asks_mem.sends)
+        .into_iter()
+        .partition(|(_, _, at)| *at <= now);
+    state.asks_mem.sends = later;
+    for (to, pane, _) in due {
+        if bound_pane(state, to) == Some(pane) {
             cmds.push(Cmd::enter(pane));
         }
     }

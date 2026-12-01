@@ -1882,6 +1882,43 @@ expression: all
               "method",
               "params"
             ]
+          },
+          {
+            "description": "Hands `text` to agent session `session` as its next prompt and returns at once: typed\ninto a live session's tab, or the first prompt of a resume; `new` opens a session in\ntask `task`'s project folder. With `task`, a `handed` row names the session.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "send"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "task": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "default": null
+                  }
+                },
+                "required": [
+                  "session",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
           }
         ]
       },

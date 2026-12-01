@@ -830,6 +830,7 @@ pub(crate) fn finish_op(
         tx.cmds.clear();
         tx.vacates.clear();
         tx.closes.clear();
+        tx.after.clear();
     }
     let mut fx = post_commit(state, tx);
     fx.push(Effect::Reply { conn, req, result });
@@ -837,11 +838,12 @@ pub(crate) fn finish_op(
 }
 
 /// What a transaction's commits owe the world, in order: the `Persist`, the model it
-/// changed, its events, then its tmux commands (R15), then its vacates queued in the
-/// cockpit's queue (L17), then the questions its terminal closes start with. The caller
-/// adds any reply after. The commands go only for a saved change, on the link's
-/// connection: with nothing saved or the link down, they are dropped. A vacate of a saved
-/// change waits for the link instead. A close starts only for a saved change.
+/// changed, its events, then its tmux commands (R15), then its effects for after
+/// ([`Tx::after`]), then its vacates queued in the cockpit's queue (L17), then the questions
+/// its terminal closes start with. The caller adds any reply after. The commands go only for
+/// a saved change, on the link's connection: with nothing saved or the link down, they are
+/// dropped. A vacate of a saved change waits for the link instead. The effects for after and
+/// a close go only for a saved change.
 pub(crate) fn post_commit(state: &mut State, tx: Tx) -> Vec<Effect> {
     let Tx {
         changes,
@@ -849,6 +851,7 @@ pub(crate) fn post_commit(state: &mut State, tx: Tx) -> Vec<Effect> {
         cmds,
         vacates,
         closes,
+        after,
         ..
     } = tx;
     let topics = topics_of(&changes);
@@ -882,6 +885,7 @@ pub(crate) fn post_commit(state: &mut State, tx: Tx) -> Vec<Effect> {
         }
     }
     if saved {
+        fx.extend(after);
         for (pane, id) in vacates {
             fx.extend(cockpit::run::queue(
                 state,
@@ -993,6 +997,8 @@ pub(crate) struct Tx {
     pub(crate) vacates: Vec<(PaneId, SessionId)>,
     /// Terminals a suggestion's yes closes after the commit: see [`Tx::close_terminal`].
     pub(crate) closes: Vec<TermId>,
+    /// A launch's window or pane query, for after the commit: see [`Tx::after`].
+    pub(crate) after: Vec<Effect>,
     /// The last id handed out per table, for ids asked for before the commit.
     issued: Vec<(Table, i64)>,
 }
@@ -1007,6 +1013,7 @@ impl Tx {
             cmds: Vec::new(),
             vacates: Vec::new(),
             closes: Vec::new(),
+            after: Vec::new(),
             issued: Vec::new(),
         }
     }
@@ -1025,6 +1032,17 @@ impl Tx {
     pub(crate) fn vacate(&mut self, pane: PaneId, id: SessionId) {
         debug_assert!(!self.changes.is_empty(), "a vacate before any commit");
         self.vacates.push((pane, id));
+    }
+
+    /// Queues `effect`, a tab's launch or the pane query a resume starts with, for after this
+    /// transaction's commit, after its tmux commands: a `send` run as an op, which has no
+    /// reply to wait on. Only after a successful [`Tx::commit`], as [`Tx::tmux`].
+    pub(crate) fn after(&mut self, effect: Effect) {
+        debug_assert!(
+            !self.changes.is_empty(),
+            "an effect for after before any commit"
+        );
+        self.after.push(effect);
     }
 
     /// Queues terminal record `id` to start closing gently, telling nobody, once this

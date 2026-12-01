@@ -279,6 +279,13 @@ pub enum Verb {
     },
     /// Recent asks between agents.
     Asks,
+    /// Hand work to an agent session without waiting (`new` opens one for the task).
+    Send {
+        session: String,
+        text: String,
+        #[arg(long, value_name = "ID")]
+        task: Option<String>,
+    },
     /// Install moa's tracking hook in your accounts.
     Setup {
         op: Option<SetupOp>,
@@ -322,6 +329,7 @@ pub const VERB_NAMES: &[&str] = &[
     "ask",
     "reply",
     "asks",
+    "send",
     "setup",
     "import-herdr",
 ];
@@ -365,6 +373,8 @@ const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] |
 const PROJECT_SET_USAGE: &str =
     "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
 const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
+
+const SEND_USAGE: &str = "moactl send SESSION TEXT [--task ID]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
 
@@ -461,6 +471,7 @@ impl Verb {
             Verb::Ask { .. } => "ask",
             Verb::Reply { .. } => "reply",
             Verb::Asks => "asks",
+            Verb::Send { .. } => "send",
             Verb::Setup { .. } => "setup",
             Verb::ImportHerdr => "import-herdr",
         }
@@ -803,6 +814,21 @@ impl Verb {
                 timeout_s: *timeout,
             },
             Verb::Asks => Op::Asks(NoParams),
+            Verb::Send {
+                session,
+                text,
+                task,
+            } => Op::Send {
+                session: session.clone(),
+                text: text.clone(),
+                task: match task {
+                    Some(id) => match id.parse::<i64>() {
+                        Ok(id) => Some(id),
+                        Err(_) => return usage(SEND_USAGE),
+                    },
+                    None => None,
+                },
+            },
             // Listed one by one, so a new verb can't become "not yet" by default.
             Verb::Setup { .. } | Verb::ImportHerdr => return Err(VerbError::NotYet(self.name())),
         })

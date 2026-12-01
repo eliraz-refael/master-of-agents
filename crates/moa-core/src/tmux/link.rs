@@ -658,7 +658,8 @@ impl TmuxState {
         self.waiters.retain(|(c, _)| *c != conn);
         self.pinged.retain(|(c, _)| *c != conn);
         self.queries.retain(|_, a| match a {
-            Asked::Resume(r) => r.conn != conn,
+            // A `send`'s resume told nobody: it goes on.
+            Asked::Resume(r) => !matches!(r.tell, Tell::Reply(c, _) if c == conn),
             Asked::Adopt { conn: c, .. } | Asked::Ls { conn: c, .. } => *c != conn,
             // A close goes on, as its caller asked: it is saved as theirs, and its reply to
             // the connection that went is dropped.
