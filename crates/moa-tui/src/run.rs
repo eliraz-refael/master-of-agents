@@ -578,6 +578,9 @@ struct Loop {
     first_ended: bool,
     /// The picker's pick went through: the panel closes once this turn is done.
     closing: bool,
+    /// A sheet's close was pressed while the link wasn't up: it is asked for as soon as it
+    /// is.
+    close_asked: bool,
     /// `panel.log`, shared with the panic hook.
     log: Option<Logbook>,
     size: Size,
@@ -620,6 +623,7 @@ impl Loop {
             linked_once: false,
             first_ended: false,
             closing: false,
+            close_asked: false,
             log: None,
             size,
             started: std::time::Instant::now(),
@@ -748,11 +752,14 @@ impl Loop {
                 // moa placed asks moa to close it, and stays, parked, for its next open (S9).
                 // That reply isn't the footer's.
                 Out::Close if !self.panel.managed() => return true,
-                Out::Close => {
-                    if let Link::Up { live, .. } = &mut self.link {
+                // Before the link is up (a sheet opened a moment ago), the close waits for it:
+                // the sheet is moa's to close.
+                Out::Close => match &mut self.link {
+                    Link::Up { live, .. } => {
                         live.send(Op::UiClose(NoParams));
                     }
-                }
+                    _ => self.close_asked = true,
+                },
                 Out::Send(op) => match &mut self.link {
                     Link::Up { live, .. } => {
                         let tag = live.send(op);
@@ -995,8 +1002,12 @@ impl Loop {
                 if let Some(view) = linked.view {
                     self.panel.set_view(view);
                 }
+                let mut live = linked.live;
+                if std::mem::take(&mut self.close_asked) {
+                    live.send(Op::UiClose(NoParams));
+                }
                 self.link = Link::Up {
-                    live: linked.live,
+                    live,
                     key: linked.key,
                 };
                 self.linked_once = true;
@@ -1785,10 +1796,12 @@ mod tests {
         assert_eq!(lp.here(), None);
     }
 
-    /// What a scripted daemon tells its test: a `subscribe` came, and the connection closed.
+    /// What a scripted daemon tells its test: a `subscribe` came, the connection closed, and
+    /// each op it was sent.
     struct Heard {
         subscribed: tokio::sync::oneshot::Receiver<()>,
         closed: tokio::sync::oneshot::Receiver<()>,
+        ops: tokio::sync::mpsc::UnboundedReceiver<Op>,
     }
 
     /// The daemon's side of one connection, in a fresh `/tmp` folder: it says hello and
@@ -1840,6 +1853,7 @@ mod tests {
         let (closed_tx, closed) = tokio::sync::oneshot::channel();
         let (subscribed_tx, subscribed) = tokio::sync::oneshot::channel();
         let mut subscribed_tx = Some(subscribed_tx);
+        let (ops_tx, ops) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             for Conn {
                 build,
@@ -1855,6 +1869,9 @@ mod tests {
                         continue;
                     };
                     let hello = matches!(call, Call::Hello(_));
+                    if let Call::Op(op) = &call {
+                        let _ = ops_tx.send(op.clone());
+                    }
                     let answer = match call {
                         Call::Hello(_) => encode_result(
                             &id,
@@ -1911,7 +1928,12 @@ mod tests {
             build: "b".into(),
             upgrade_wait: moa_client::UPGRADE_WAIT,
         };
-        (dir, client, Heard { subscribed, closed })
+        let heard = Heard {
+            subscribed,
+            closed,
+            ops,
+        };
+        (dir, client, heard)
     }
 
     /// Whether `closed` says the connection closed within 50 turns of the runtime: time
@@ -1981,6 +2003,39 @@ mod tests {
             };
             drop(lp);
             assert_eq!(closes_soon(&mut heard.closed).await, !once, "once: {once}");
+        }
+    }
+
+    /// S9: a close pressed on a sheet moa placed while its panel is still connecting (the
+    /// sheet just opened, and its link comes up a moment later) isn't lost: moa is asked
+    /// to close it as soon as the link is up. The connect is never polled before the key,
+    /// so the key always comes first.
+    #[tokio::test]
+    async fn a_close_pressed_while_connecting_closes_the_sheet_once_linked() {
+        for close in [ctrl_c(), Event::Key(KeyEvent::from(KeyCode::Esc))] {
+            let (_dir, client, mut heard) = scripted_daemon(false);
+            let mut lp = looped(Some(View::Picker), true);
+            lp.opts.client = client;
+            lp.connect(0);
+            assert!(matches!(lp.link, Link::Connecting { .. }));
+            assert!(matches!(input(&mut lp, close.clone()), Turn::Go(_)));
+            let Link::Connecting { connect, .. } = &mut lp.link else {
+                panic!("the key ended the connect");
+            };
+            let linked = connect.as_mut().await;
+            assert!(linked.is_ok(), "the connect failed");
+            lp.turn(Wake::Linked(linked));
+            assert!(matches!(lp.link, Link::Up { .. }));
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(op) = heard.ops.recv().await {
+                    if op == Op::UiClose(moa_core::op::NoParams) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await;
+            assert_eq!(closed, Ok(true), "moa never heard the close ({close:?})");
         }
     }
 
