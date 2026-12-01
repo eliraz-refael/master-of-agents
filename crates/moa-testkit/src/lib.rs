@@ -130,19 +130,51 @@ fn claude_account(name: &str, adapter: &Path) -> String {
 /// on an idle machine, 2 to 10 s on a loaded one, and 10 s for six copies at once. A test
 /// that times what a fresh copy does (its start, its upgrade) pays that here instead.
 /// `HOME` and `MOA_ROOT` are the program's own folder, in the test's root.
+///
+/// It is run again while Linux says it is busy ([`when_not_busy`]): once it has run, no
+/// process holds it open for writing, so moa, or the test, can run it from then on.
 pub fn first_run(exe: &Path, args: &[&str]) {
     let dir = exe.parent().expect("a program in a folder");
-    let status = std::process::Command::new(exe)
-        .args(args)
-        .env_clear()
-        .env("HOME", dir)
-        .env("MOA_ROOT", dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap_or_else(|e| panic!("{} couldn't run: {e}", exe.display()));
+    let status = when_not_busy(|| {
+        std::process::Command::new(exe)
+            .args(args)
+            .env_clear()
+            .env("HOME", dir)
+            .env("MOA_ROOT", dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    })
+    .unwrap_or_else(|e| panic!("{} couldn't run: {e}", exe.display()));
     assert!(status.success(), "{} {args:?}: {status}", exe.display());
+}
+
+/// How long [`when_not_busy`] tries again.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `start` (the start of a program this process just wrote), tried again every 10 ms for
+/// up to [`BUSY_WAIT`] while Linux refuses it as busy (`ETXTBSY`, "Text file busy").
+///
+/// Linux won't run a program any process holds open for writing. A test's own copy can be:
+/// another of the test's threads that starts a program while the copy is open forks a child
+/// that holds a copy of the copy's descriptor until the child's own exec closes it. That
+/// lasts as long as the child takes to reach its exec, so trying again soon finds it gone.
+pub fn when_not_busy<T>(
+    mut start: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let deadline = std::time::Instant::now() + BUSY_WAIT;
+    loop {
+        match start() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// A new build at `exe`, from the program `src` (a `moa`): a copy written beside it, given
