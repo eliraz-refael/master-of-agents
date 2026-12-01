@@ -154,7 +154,7 @@ pub fn first_run(exe: &Path, args: &[&str]) {
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `start` (the start of a program this process just wrote), tried again every 10 ms for
-/// up to [`BUSY_WAIT`] while Linux refuses it as busy (`ETXTBSY`, "Text file busy").
+/// up to 5 s while Linux refuses it as busy (`ETXTBSY`, "Text file busy").
 ///
 /// Linux won't run a program any process holds open for writing. A test's own copy can be:
 /// another of the test's threads that starts a program while the copy is open forks a child
@@ -205,7 +205,7 @@ const WHOLE: &str = "\t.";
 const WHOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The lines of `tmux args… -F format`, run through `tmux` (any server's), each whole: a
-/// listing in which tmux cut a line short ([`WHOLE`]) is read again, every 10 ms for up to
+/// listing in which tmux cut a line short (it lacks the tab and dot each line ends with) is read again, every 10 ms for up to
 /// 10 s. `tmux`'s error is given back as soon as it fails.
 #[track_caller]
 pub fn listed_by(

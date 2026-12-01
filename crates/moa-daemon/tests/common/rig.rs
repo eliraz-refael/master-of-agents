@@ -106,6 +106,8 @@ impl Rig {
         let exe = dir.join("moa");
         std::fs::copy(stub_acp(), &exe).expect("a copy of stub-acp");
         set_mtime(&exe, 0);
+        // Run once, so the daemon's own run never meets Linux's "Text file busy" ([`Rig::rebuild`]).
+        first_run(&exe, &["build-id"]);
         self.exe = Some(exe);
         self
     }

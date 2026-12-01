@@ -130,14 +130,7 @@ pub fn installed_in(tb: TempBrain, size: (u16, u16)) -> Installed {
 impl Installed {
     /// Each pane's process.
     pub fn pids(&self) -> Vec<String> {
-        let pid_of = |pane: &str| {
-            listed(
-                &self.tb,
-                &["display-message", "-p", "-t", pane],
-                "#{pane_pid}",
-            )
-            .join("\n")
-        };
+        let pid_of = |pane: &str| displayed(&self.tb, &["-t", pane], "#{pane_pid}");
         self.panes.iter().map(|p| pid_of(p)).collect()
     }
 
@@ -277,6 +270,14 @@ pub fn tmux(tb: &TempBrain, args: &[&str]) -> String {
         .unwrap_or_else(|e| panic!("tmux {args:?}: {e}"))
 }
 
+/// `tmux display-message -p args… format` on the brain's server, whole ([`listed`]).
+#[track_caller]
+pub fn displayed(tb: &TempBrain, args: &[&str], format: &str) -> String {
+    let mut all = vec!["display-message", "-p"];
+    all.extend_from_slice(args);
+    listed(tb, &all, format).join("\n")
+}
+
 /// The session each user's terminal (not a control client) is on.
 pub fn user_clients(tb: &TempBrain) -> Vec<String> {
     let list = listed(
@@ -291,7 +292,7 @@ pub fn user_clients(tb: &TempBrain) -> Vec<String> {
 }
 
 pub fn server_pid(tb: &TempBrain) -> String {
-    listed(tb, &["display-message", "-p"], "#{pid}").join("\n")
+    displayed(tb, &[], "#{pid}")
 }
 
 pub fn status_json(tb: &TempBrain) -> Value {
@@ -546,12 +547,7 @@ pub fn screen_of(tb: &TempBrain, pane: &str) -> String {
 /// message or prompt that names `line_text` is never the row clicked.
 #[track_caller]
 pub fn cell_of(tb: &TempBrain, pane: &str, line_text: &str) -> (u32, u32) {
-    let at = listed(
-        tb,
-        &["display-message", "-p", "-t", pane],
-        "#{pane_left} #{pane_top} #{pane_height}",
-    )
-    .join("\n");
+    let at = displayed(tb, &["-t", pane], "#{pane_left} #{pane_top} #{pane_height}");
     let at: Vec<u32> = at.split(' ').map(|n| n.parse().unwrap()).collect();
     let [left, top, height] = at[..] else {
         panic!("{pane}'s place: {at:?}");
