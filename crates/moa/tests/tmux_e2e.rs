@@ -30,6 +30,10 @@ fn typical() -> TempBrain {
     tb
 }
 
+/// What the find sheet shows on `typical()`'s brain once its panel is linked: its hint, and
+/// a session's row, which comes with moa's data ([`a_sheet_opens_and_closes`]).
+const FIND_LINKED: [&str; 2] = [PICKER_SHOWS, "Read the tide tables"];
+
 fn option(tb: &TempBrain, name: &str) -> String {
     tmux(tb, &["show-options", "-gqv", name])
 }
@@ -100,7 +104,7 @@ fn keys_and_menu_reach_the_daemon_with_zero_launches() {
             term.press(key.as_bytes());
         }
     };
-    a_sheet_opens_and_closes(&tb, &term, press("s"), &[PICKER_SHOWS], CTRL_C);
+    a_sheet_opens_and_closes(&tb, &term, press("s"), &FIND_LINKED, CTRL_C);
     the_help_popup_opens_and_closes(&tb, &term, press("?"), &[HELP_SHOWS]);
     // `n` asks for a folder in the status line; Ctrl-c puts it away and answers nothing.
     // (Esc would too, but tmux reads an Esc then the next Ctrl-a as one key.)
@@ -264,7 +268,7 @@ fn keys_say_moa_isnt_running_when_the_daemon_is_gone() {
         ctrl_a(&tb, &term);
         term.press(b"s");
     };
-    a_sheet_opens_and_closes(&tb, &term, find, &[PICKER_SHOWS], CTRL_C);
+    a_sheet_opens_and_closes(&tb, &term, find, &FIND_LINKED, CTRL_C);
 
     // A crash.
     let pid = status_json(&tb)["pid"].to_string();
@@ -462,7 +466,7 @@ fn a_user_tmux_conf_with_run_shell_and_hooks() {
         ctrl_a(&tb, &term);
         term.press(b"s");
     };
-    a_sheet_opens_and_closes(&tb, &term, find, &[PICKER_SHOWS], CTRL_C);
+    a_sheet_opens_and_closes(&tb, &term, find, &FIND_LINKED, CTRL_C);
 
     assert_eq!(option(&tb, "@user_opt"), "1");
     let set = hooks(&tb);
