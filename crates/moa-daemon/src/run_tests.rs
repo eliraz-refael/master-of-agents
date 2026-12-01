@@ -286,10 +286,61 @@ fn the_daemons_program_drops_linuxs_deleted_mark() {
         undeleted(PathBuf::from("/opt/moa/bin/moa")),
         Path::new("/opt/moa/bin/moa")
     );
-    // Its real path: the same file `moa_client::own_exe` names.
-    let exe = daemon_exe().unwrap();
+    // The path it was run as: the same one `moa_client::own_exe` names. `MOA_EXE` is passed
+    // over: a test run from a moa pane may inherit one.
+    let exe = exe_from(None, moa_platform::invoked_exe(), std::env::current_exe).unwrap();
     assert!(exe.is_absolute(), "{exe:?}");
-    assert_eq!(exe, std::fs::canonicalize(&exe).unwrap());
+    assert_eq!(exe, moa_platform::invoked_exe());
+}
+
+/// L2: a daemon no client started (the login service's) runs, watches and upgrades into the
+/// path it was run as, links kept: a profile link it then follows. `MOA_EXE` comes first when
+/// it is a full path that exists; the real path only when neither is.
+#[test]
+fn the_daemons_program_is_the_path_it_was_run_as() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::Builder::new()
+        .prefix("moa")
+        .tempdir_in("/tmp")
+        .unwrap();
+    // `/tmp` is itself a link on macOS: nothing here may be resolved.
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("store/a/bin")).unwrap();
+    let real = root.join("store/a/bin/moa");
+    std::fs::write(&real, "").unwrap();
+    symlink(root.join("store/a"), root.join("profile")).unwrap();
+    let ran = root.join("profile/bin/moa");
+    let never = || -> io::Result<PathBuf> { panic!("the real path was asked for") };
+
+    assert_eq!(exe_from(None, ran.clone(), never).unwrap(), ran);
+    // Linux's mark on a replaced binary goes: the program is the one now at that path.
+    let marked = PathBuf::from(format!("{} (deleted)", ran.display()));
+    assert_eq!(exe_from(None, marked, never).unwrap(), ran);
+
+    let given = root.join("other");
+    symlink(&real, &given).unwrap();
+    assert_eq!(
+        exe_from(Some(given.clone()), ran.clone(), never).unwrap(),
+        given
+    );
+    // A `MOA_EXE` that is relative or missing is passed over.
+    for bad in ["other", "/nonexistent/moa"] {
+        assert_eq!(
+            exe_from(Some(PathBuf::from(bad)), ran.clone(), never).unwrap(),
+            ran
+        );
+    }
+
+    // No path it was run as that exists: its real path, links resolved.
+    let current = || Ok(root.join("profile/bin/moa"));
+    let resolved = std::fs::canonicalize(&real).unwrap();
+    for unknown in [
+        PathBuf::new(),
+        root.join("gone/moa"),
+        PathBuf::from("bin/moa"),
+    ] {
+        assert_eq!(exe_from(None, unknown, current).unwrap(), resolved);
+    }
 }
 
 /// H16: a Claude account without a launcher gets the `claude` on `PATH`; one with a

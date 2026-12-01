@@ -407,3 +407,131 @@ fn a_running_session_hears_about_new_hooks() {
     assert_eq!(after["pid"], pid, "{after}");
     assert_eq!(after["build"], new.as_str(), "{after}");
 }
+
+/// How long the daemon may take to take up a new build put in place: the watch settles, then
+/// asks the new program its build (5 s, then 15 s more when it is slow to start).
+const TAKES_UP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A store-like install, as `nix profile` makes one: each build in a folder of its own,
+/// `<root>/store/<name>/bin/moa`, and `<root>/profile` a link to a generation link, which
+/// links to the build. Upgrading the profile re-points it to a new generation.
+struct Profile {
+    root: std::path::PathBuf,
+    generation: usize,
+}
+
+impl Profile {
+    /// The profile on build `a`: a copy of `moa`.
+    fn new(tb: &TempBrain) -> Profile {
+        let mut p = Profile {
+            root: tb.root().to_path_buf(),
+            generation: 0,
+        };
+        p.put("a");
+        p
+    }
+
+    /// The path the login service runs: through the profile link.
+    fn exe(&self) -> std::path::PathBuf {
+        self.root.join("profile/bin/moa")
+    }
+
+    /// A build of its own at `store/<name>` (a build id hashes its path), and the profile
+    /// moved onto it as nix does: a new generation link, and a new profile link renamed over
+    /// the old one.
+    fn put(&mut self, name: &str) {
+        let bin = self.root.join("store").join(name).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("moa");
+        std::fs::copy(MOA, &exe).unwrap();
+        moa_testkit::first_run(&exe, &["build-id"]);
+        self.generation += 1;
+        let generation = format!("profile-{}-link", self.generation);
+        std::os::unix::fs::symlink(
+            self.root.join("store").join(name),
+            self.root.join(&generation),
+        )
+        .unwrap();
+        let next = self.root.join("profile.next");
+        std::os::unix::fs::symlink(&generation, &next).unwrap();
+        std::fs::rename(&next, self.root.join("profile")).unwrap();
+    }
+}
+
+/// L2 with a login service's daemon: started as launchd starts it, through the profile link,
+/// with no `MOA_EXE` and no client to start it. Its panels and its sessions' hooks run the
+/// profile's program, and when the profile moves on to a new build, the daemon follows it.
+#[test]
+fn a_daemon_started_through_a_profile_link_follows_it() {
+    let tb = TempBrain::new(Some(&moa_testkit::stub_moa_toml()));
+    let mut profile = Profile::new(&tb);
+    let link = profile.exe();
+    let daemon = login_service(&tb, &link);
+    let up = wait_for(SHOWS, || {
+        run(&tb, &["status", "--json"], &[])
+            .status
+            .success()
+            .then_some(())
+    });
+    assert!(up.is_some(), "the daemon never came up: {}", log_of(&tb));
+    let old = build_of(&tb, &link);
+    let before = status_json(&tb);
+    assert_eq!(before["build"], old.as_str(), "{before}");
+    let pid = before["pid"].clone();
+
+    profile.put("b");
+    let new = build_of(&tb, &link);
+    assert_ne!(new, old, "the profile's new generation is a new build");
+
+    let upgraded = wait_for(TAKES_UP, || {
+        let s = status_json(&tb);
+        (s["build"] == new.as_str()).then_some(s)
+    });
+    let Some(after) = upgraded else {
+        panic!(
+            "the daemon stayed on {old}: {}\n{}",
+            status_json(&tb),
+            log_of(&tb)
+        );
+    };
+    assert_eq!(after["pid"], pid, "the daemon upgraded in place");
+    assert!(log_of(&tb).contains("is a new build"), "{}", log_of(&tb));
+    // What it hands its panels and its sessions' hooks is the profile's path, not a build's:
+    // a hook naming the old build would run it after the upgrade.
+    let link_text = link.display().to_string();
+    let hooks = std::fs::read_to_string(tb.paths().session_plugin().join("hooks/hooks.json"))
+        .expect("the session plugin");
+    assert!(hooks.contains(&format!("\"{link_text}\"")), "{hooks}");
+    assert!(!hooks.contains("/store/"), "{hooks}");
+    let conf = std::fs::read_to_string(tb.paths().moa_tmux(B)).expect("moa.tmux");
+    assert!(conf.contains(&link_text), "{conf}");
+    assert!(!conf.contains("/store/"), "{conf}");
+
+    // It is this test's child: reaped as it stops, or `shutdown` waits for it in vain.
+    let stop = spawn_exe(&tb, std::path::Path::new(MOA), &["shutdown"], &[]);
+    let o = daemon.ended();
+    assert!(o.status.success(), "the daemon: {:?}", o.status);
+    let o = stop.ended();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+}
+
+/// `exe daemon --brain default` as a login service starts it: with the root's environment
+/// (no `MOA_EXE`), no input, its output nowhere, and no client to wait for its start.
+fn login_service(tb: &TempBrain, exe: &std::path::Path) -> Reaped {
+    let child = std::process::Command::new(exe)
+        .args(["daemon", "--brain", B])
+        .env_clear()
+        .envs(tb.env())
+        .current_dir(tb.root())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("start {}: {e}", exe.display()));
+    Reaped(child)
+}
+
+/// The daemon's log.
+fn log_of(tb: &TempBrain) -> String {
+    std::fs::read_to_string(tb.paths().log(B)).unwrap_or_default()
+}

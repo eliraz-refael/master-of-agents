@@ -236,8 +236,9 @@ pub struct Deps {
 }
 
 /// How moa starts a panel (L7): its own program, and what each panel's environment gets
-/// besides `MOA_BRAIN`. The daemon gives its `current_exe`, and `MOA_ROOT` only when it is
-/// sandboxed (lesson 5: env goes explicitly, per pane).
+/// besides `MOA_BRAIN`. The daemon gives its program (`daemon_exe`: the path it was run as,
+/// links kept), and `MOA_ROOT` only when it is sandboxed (lesson 5: env goes explicitly, per
+/// pane).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PanelLaunch {
     pub exe: PathBuf,
