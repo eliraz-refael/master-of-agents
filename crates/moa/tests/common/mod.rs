@@ -341,8 +341,16 @@ pub fn what_happened(tb: &TempBrain, term: &Terminal) -> String {
         .timeout(Duration::from_secs(5))
         .output()
         .map_or_else(|e| e.to_string(), |o| out(&o) + &err(&o));
+    let panes = tb.tmux(B, &["list-panes", "-a", "-F", "#{pane_id} #{session_name}:#{window_name} #{pane_current_command} #{@moa_view}"]).unwrap_or_default();
+    let mut shown = String::new();
+    for line in panes.lines() {
+        let id = line.split(' ').next().unwrap_or_default();
+        let text = tb.tmux(B, &["capture-pane", "-p", "-J", "-S", "-", "-t", id]).unwrap_or_default();
+        let text: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        shown.push_str(&format!("=== pane {line}\n{}\n", text.join("\n")));
+    }
     format!(
-        "the terminal showed: {}\nmoa status: {status}\n{}",
+        "the terminal showed: {}\nmoa status: {status}\n{shown}{}",
         term.tail(1500),
         tb.log_tail(B, 60)
     )
@@ -638,22 +646,39 @@ pub struct PaneRow {
     pub active: bool,
 }
 
+/// What [`listed`] ends each line's format with. tmux gives up expanding a format that
+/// takes over 100 ms (its `FORMAT_TIME_LIMIT`, wall time, which a loaded machine can
+/// spend) and prints the line as far as it got, without a word: a line that doesn't end
+/// with this was cut short.
+const WHOLE: &str = "\t.";
+
+/// The lines of `tmux args… -F format`, each whole: a listing in which tmux cut a line
+/// short ([`WHOLE`]) is read again.
+#[track_caller]
+pub fn listed(tb: &TempBrain, args: &[&str], format: &str) -> Vec<String> {
+    let format = format!("{format}{WHOLE}");
+    let mut all = args.to_vec();
+    all.extend(["-F", &format]);
+    let mut last = String::new();
+    let whole = wait_for(SHOWS, || {
+        last = tmux(tb, &all);
+        last.lines()
+            .map(|l| l.strip_suffix(WHOLE).map(str::to_string))
+            .collect::<Option<Vec<String>>>()
+    });
+    whole.unwrap_or_else(|| panic!("tmux kept cutting {args:?}'s lines short: {last:?}"))
+}
+
 /// Every pane of the session `target` names (`=moa`, `=_moa`), in tmux's order: by tab,
 /// then top to bottom and left to right within it.
 pub fn panes_of(tb: &TempBrain, target: &str) -> Vec<PaneRow> {
-    let list = tmux(
+    let list = listed(
         tb,
-        &[
-            "list-panes",
-            "-s",
-            "-t",
-            target,
-            "-F",
-            "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
-             #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
-        ],
+        &["list-panes", "-s", "-t", target],
+        "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
+         #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
     );
-    list.lines()
+    list.iter()
         .map(|l| {
             let f: Vec<&str> = l.splitn(10, '\t').collect();
             let n = |i: usize| f[i].parse::<u32>().unwrap_or_else(|_| panic!("{l}"));
@@ -1027,15 +1052,29 @@ pub const CONNECTING: &str = "connecting…";
 /// The console's empty input line.
 pub const CONSOLE_INPUT: &str = "ask moa, or / for commands";
 
+/// The console's frame title once its panel is linked: the brain's name comes with moa's
+/// first snapshot.
+pub const CONSOLE_LINKED_TITLE: &str = "◆ moa · ";
+
 /// Waits until the console in `pane` takes a line: its input line is drawn and its panel is
 /// linked to moa (its head line no longer says [`CONNECTING`]). A panel draws its input line
 /// before its connect ends, and a line entered meanwhile isn't sent: the footer's "not
 /// connected" goes when the link comes up, and the line stays in the input.
+///
+/// The screen must start with the frame's linked title ([`CONSOLE_LINKED_TITLE`]): the
+/// cockpit's build resizes the console's pane, and until the panel draws again tmux shows
+/// what it drew before, reflowed. A narrower pane wraps each old line in two, pushing the
+/// top lines (the frame and the head line's `connecting…`) out of sight while the input
+/// line stays: a screen from then lacks `connecting…` while the panel is still connecting.
 #[track_caller]
 pub fn console_linked(tb: &TempBrain, pane: &str) {
     let seen = wait_for(SHOWS, || {
         let screen = screen_of(tb, pane);
-        (screen.contains(CONSOLE_INPUT) && !screen.contains(CONNECTING)).then_some(())
+        let top = screen.lines().next().unwrap_or_default();
+        (top.contains(CONSOLE_LINKED_TITLE)
+            && screen.contains(CONSOLE_INPUT)
+            && !screen.contains(CONNECTING))
+        .then_some(())
     });
     assert!(
         seen.is_some(),

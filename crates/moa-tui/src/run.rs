@@ -650,6 +650,7 @@ impl Loop {
     /// Starts a connect, as the first ops say from the panel's view and folder now. Only
     /// the first connect may start the daemon.
     fn connect(&mut self, waited: usize) {
+        self.probe(&format!("connect waited={waited} linked_once={}", self.linked_once));
         let here = self.here();
         let (pane, placed) = (self.opts.pane, self.placed());
         let first = if self.opts.once {
@@ -699,6 +700,34 @@ impl Loop {
         }
     }
 
+    fn probe_link(&self) -> &'static str {
+        match &self.link {
+            Link::Connecting { .. } => "connecting",
+            Link::Up { .. } => "up",
+            Link::Waiting { .. } => "waiting",
+            Link::Down(_) => "down",
+            Link::Following { .. } => "following",
+            Link::Mismatch(_) => "mismatch",
+        }
+    }
+
+    fn probe(&self, what: &str) {
+        use std::io::Write as _;
+        if let Some(p) = &self.opts.log {
+            let p = p.with_file_name("panel-probe.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(p) {
+                let _ = writeln!(
+                    f,
+                    "{} {:?} {:?} link={}: {what}",
+                    jiff::Timestamp::now(),
+                    self.panel.view(),
+                    self.opts.pane,
+                    self.probe_link()
+                );
+            }
+        }
+    }
+
     /// Writes `what` to `panel.log`, naming the view the panel shows now.
     fn log(&self, what: &str) {
         self.note_view();
@@ -742,6 +771,7 @@ impl Loop {
     /// Does what the panel asked. True to quit.
     fn act(&mut self, outs: Vec<Out>) -> bool {
         for out in outs {
+            self.probe(&format!("out {}", match &out { Out::Quit => "quit".to_string(), Out::Close => "close".to_string(), Out::Send(op) => format!("send {:?}", std::mem::discriminant(op)) }));
             match out {
                 Out::Quit => return true,
                 // A picker you started quits, as Ctrl-c quits any panel you started; a sheet
@@ -823,6 +853,7 @@ impl Loop {
         let ctx = self.ctx();
         let redraw = match event {
             Event::Key(k) => {
+                self.probe(&format!("key {:?} {:?}", k.code, k.modifiers));
                 let Some(key) = key_of(k) else {
                     return Turn::Go(false);
                 };
@@ -929,6 +960,7 @@ impl Loop {
                 self.closing |= self.act(out.into_iter().collect());
             }
             LiveMsg::Closed => {
+                self.probe("connection closed");
                 // No reply still owed will come: a pick or a console request waiting on one
                 // is forgotten.
                 self.asked.clear();
@@ -948,6 +980,7 @@ impl Loop {
     /// A popup doesn't wait: it is open only while you look at it, so it says moa is down
     /// at once (giving up, as `panel.log` says), and a key closes it.
     fn wait(&mut self, waited: usize) {
+        self.probe(&format!("wait {waited}"));
         if self.opts.once {
             self.link = Link::Down(None);
             self.panel.note(ONCE_DOWN);
@@ -986,6 +1019,12 @@ impl Loop {
             _ => (0, None),
         };
         self.first_ended = true;
+        self.probe(&format!("linked {}", match &result {
+            Ok(l) => format!("ok refused={:?}", l.refused),
+            Err(Failed::Follow { build, .. }) => format!("follow {build}"),
+            Err(Failed::Mismatch(_)) => "mismatch".into(),
+            Err(Failed::Down(line)) => format!("down {line}"),
+        }));
         match result {
             Ok(linked) => {
                 self.data = Data::default();
