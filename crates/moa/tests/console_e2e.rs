@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::path::Path;
+
 use moa_core::central::opening::{BRIEFED_KEY, OPENING};
 use moa_platform::ensure_private_dir;
 use moa_testkit::{StubStep, TempBrain, Terminal, stub_moa_toml, wait_for, write_stub_script};
@@ -271,25 +273,29 @@ fn moa_needs_you_without_a_console() {
     tmux(&c.tb, &["kill-pane", "-t", &c.pane]);
     assert!(!cockpit_panes(&c.tb).iter().any(|p| p.id == c.pane));
 
-    let said = std::thread::scope(|s| {
-        let asker = s.spawn(|| run(&c.tb, &["console", "prompt", "tidy up"], &brain));
-        let needs = wait_for(SHOWS, || status().contains("moa needs you").then_some(()));
-        assert!(
-            needs.is_some(),
-            "the status line: {}\n{}",
-            status(),
-            what_happened(&c.tb, &c.term)
-        );
+    // Started from the test's own thread, as it outlives the calls below ([`spawn_exe`]).
+    let asker = spawn_exe(
+        &c.tb,
+        Path::new(MOA),
+        &["console", "prompt", "tidy up"],
+        &brain,
+    );
+    let needs = wait_for(SHOWS, || status().contains("moa needs you").then_some(()));
+    assert!(
+        needs.is_some(),
+        "the status line: {}\n{}",
+        status(),
+        what_happened(&c.tb, &c.term)
+    );
 
-        let o = run(&c.tb, &["console", "answer", "no"], &brain);
-        assert!(o.status.success(), "{}{}", out(&o), err(&o));
-        assert_eq!(out(&o), "refused\n");
-        let cleared = wait_for(SHOWS, || {
-            (!status().contains("moa needs you")).then_some(())
-        });
-        assert!(cleared.is_some(), "the status line: {}", status());
-        asker.join().unwrap()
+    let o = run(&c.tb, &["console", "answer", "no"], &brain);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    assert_eq!(out(&o), "refused\n");
+    let cleared = wait_for(SHOWS, || {
+        (!status().contains("moa needs you")).then_some(())
     });
+    assert!(cleared.is_some(), "the status line: {}", status());
+    let said = asker.ended();
     assert!(said.status.success(), "{}{}", out(&said), err(&said));
     assert_eq!(out(&said), "left it as it is\n");
     assert_eq!(c.outcome(), "no");

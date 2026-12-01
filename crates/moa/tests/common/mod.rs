@@ -198,6 +198,12 @@ pub fn run_exe(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]
 
 /// `exe args…` started, with the root's environment plus `extra`, no input, and its output
 /// kept for [`Reaped::ended`]. Killed if the test lets go of it before it ends.
+///
+/// A program that outlives the commands a test runs meanwhile is started this way, from the
+/// test's own thread, never by [`run`] on a thread of its own. macOS has no `pipe2`, so Rust
+/// makes a pipe and only then marks it close-on-exec: a program another thread starts in
+/// between keeps that pipe's write end, and the `output()` that made it waits until that
+/// program ends (`ctl.rs`'s racing clients met the same).
 pub fn spawn_exe(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]) -> Reaped {
     let child = command(tb, exe, args, extra)
         .stdin(Stdio::null())
