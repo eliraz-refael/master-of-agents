@@ -350,6 +350,55 @@ fn send_parses() {
     );
 }
 
+/// The coach's verbs are in the help: each form of `task` and `project` in its usage, the
+/// verb list's lines for them and `send`, and `send`'s `--task`.
+#[test]
+fn coach_verbs_are_in_the_help() {
+    use clap::CommandFactory;
+    let mut cmd = Moactl::command();
+    let top = cmd.render_help().to_string();
+    let line = |verb: &str| {
+        top.lines()
+            .find(|l| l.trim_start().starts_with(&format!("{verb} ")))
+            .unwrap_or_else(|| panic!("{top}"))
+            .to_string()
+    };
+    assert!(line("task").contains("skip or show"), "{top}");
+    assert!(line("project").contains("`set` and `rename`"), "{top}");
+    assert!(line("send").contains("without waiting"), "{top}");
+    let mut sub = |verb: &str| {
+        cmd.find_subcommand_mut(verb)
+            .unwrap()
+            .render_help()
+            .to_string()
+    };
+    let task = sub("task");
+    for form in [
+        "task add PROJECT TITLE",
+        "--under ID",
+        "task set ID",
+        "--look D",
+        "--blocks ID,ID",
+        "task ls",
+        "task skip ID",
+        "task show ID",
+    ] {
+        assert!(task.contains(form), "{form}: {task}");
+    }
+    let project = sub("project");
+    for form in [
+        "project set NAME",
+        "--status paused|active|done",
+        "--hint TEXT",
+        "project rename OLD NEW",
+        "--path PATH",
+    ] {
+        assert!(project.contains(form), "{form}: {project}");
+    }
+    let send = sub("send");
+    assert!(send.contains("--task <ID>"), "{send}");
+}
+
 /// The asks' verbs (slice 7): the wait is in seconds, 540 when not given; the daemon checks
 /// its range.
 #[test]

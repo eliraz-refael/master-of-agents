@@ -155,6 +155,7 @@ pub enum Verb {
         path: Option<String>,
     },
     /// Add, change, list, skip or show tasks.
+    #[command(override_usage = TASK_USAGE)]
     Task {
         op: TaskOp,
         args: Vec<String>,
@@ -368,6 +369,8 @@ const TASK_LS_USAGE: &str = "moactl task ls [PROJECT] [--all]";
 const TASK_SKIP_USAGE: &str = "moactl task skip ID";
 const TASK_SHOW_USAGE: &str = "moactl task show ID";
 const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]";
+/// Every form of `task`, for `moactl task --help`.
+const TASK_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID] | task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID] | task ls [PROJECT] [--all] | task skip ID | task show ID";
 
 const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] | project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT] | project rename OLD NEW [--path PATH]";
 const PROJECT_SET_USAGE: &str =
