@@ -32,7 +32,12 @@ fn a_fresh_copy_runs_while_other_threads_start_programs() {
         for _ in 0..4 {
             s.spawn(|| {
                 while !stop.load(Ordering::SeqCst) {
-                    let _ = Command::new("true").status();
+                    // A start that failed would race nothing, and the test would pass empty.
+                    let started = Command::new("true").status();
+                    assert!(
+                        started.as_ref().is_ok_and(|s| s.success()),
+                        "`true` didn't run: {started:?}"
+                    );
                 }
             });
         }
