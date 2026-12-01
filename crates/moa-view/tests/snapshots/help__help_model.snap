@@ -19,6 +19,8 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  -      [text]split the agent or terminal tab you're on: a shell below it, in the
 [text]         [text]same folder; `exit` closes it
 [head]  m      [text]back to moa's cockpit, from an agent's own tab
+[head]  d      [text]leave moa: this terminal detaches, and moa and every agent keep running
+[text]         [text](run moa to come back)
 [head]  z      [text]zoom the panel or split you're on to the whole tab (again to unzoom)
 [head]  1      [text]switch to the cockpit layout
 [head]  2      [text]switch to the focus layout

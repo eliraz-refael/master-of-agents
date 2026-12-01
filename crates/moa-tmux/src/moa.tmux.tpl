@@ -37,7 +37,10 @@ set -g  visual-bell off
 
 # --- Status line -----------------------------------------------------------------
 # Two lines: a blank one for breathing room under the panes, then the bar. Pills are
-# rounded with the Nerd Font half circles … (the terminal needs the symbols).
+# rounded with the Nerd Font half circles U+E0B6 and U+E0B4 (the terminal needs the
+# symbols). They're written `\ue0b6` and `\ue0b4`, which tmux expands inside a
+# double-quoted string as it reads this file (3.4 too): as raw private-use characters, an
+# editor or a model could drop them unseen.
 set -g  status {{STATUS_LINES}}
 set -g  status-format[0] ""
 set -g  status-format[1] '#[align=left range=left #{E:status-left-style}]#[push-default]#{T;=/#{status-left-length}:status-left}#[pop-default]#[norange default]#[list=on align=#{status-justify}]#[list=left-marker]<#[list=right-marker]>#[list=on]#{W:#[range=window|#{window_index} #{E:window-status-style}#{?#{&&:#{window_last_flag},#{!=:#{E:window-status-last-style},default}}, #{E:window-status-last-style},}#{?#{&&:#{window_bell_flag},#{!=:#{E:window-status-bell-style},default}}, #{E:window-status-bell-style},#{?#{&&:#{||:#{window_activity_flag},#{window_silence_flag}},#{!=:#{E:window-status-activity-style},default}}, #{E:window-status-activity-style},}}]#[push-default]#{T:window-status-format}#[pop-default]#[norange default]#{?loop_last_flag,,#{E:window-status-separator}},#[range=window|#{window_index} list=focus #{?#{!=:#{E:window-status-current-style},default},#{E:window-status-current-style},#{E:window-status-style}}#{?#{&&:#{window_last_flag},#{!=:#{E:window-status-last-style},default}}, #{E:window-status-last-style},}#{?#{&&:#{window_bell_flag},#{!=:#{E:window-status-bell-style},default}}, #{E:window-status-bell-style},#{?#{&&:#{||:#{window_activity_flag},#{window_silence_flag}},#{!=:#{E:window-status-activity-style},default}}, #{E:window-status-activity-style},}}]#[push-default]#{T:window-status-current-format}#[pop-default]#[norange list=on default]#{?loop_last_flag,,#{E:window-status-separator}}}#[nolist align=right range=right #{E:status-right-style}]#[push-default]#{T;=/#{status-right-length}:status-right}#[pop-default]#[norange default]'
@@ -51,7 +54,7 @@ set -g  status-style "bg=default,fg=#d8dee9"
 # raised pill with its agent's state (the cockpit reads "cockpit"). It lives here rather
 # than in the window list so it stays put, first, however many agents wait on you.
 set -g  status-left-length 160
-set -g  status-left "#{?#{==:#{client_key_table},moa},#[fg=#d08770]#[bg=#d08770 fg=#2e3440 bold] ◆ moa #[bg=default fg=#d08770 nobold] #[fg=#3b4252]#[bg=#3b4252 fg=#eceff4] ←↑↓→ move · / find · c console · t sessions · p big picture · g agent · $ terminal · z zoom · Space menu · ? help #[bg=default fg=#3b4252]   ,#{?client_prefix,#[fg=#d08770]#[bg=#d08770],#{?pane_in_mode,#[fg=#ebcb8b]#[bg=#ebcb8b],#[fg=#88c0d0]#[bg=#88c0d0]}}#[fg=#2e3440 bold] ◆ moa #[bg=default nobold]#{?client_prefix,#[fg=#d08770],#{?pane_in_mode,#[fg=#ebcb8b],#[fg=#88c0d0]}} #[fg=#8c9ab3] ^a keys  #[fg=#3b4252]#[bg=#3b4252]#{?#{==:#{@moa_state},waiting},#[fg=#ebcb8b]⚠ ,#{?#{==:#{@moa_state},question},#[fg=#d08770]? ,#{?#{==:#{@moa_state},done},#[fg=#a3be8c]✓ ,#{?#{==:#{@moa_state},working},#[fg=#88c0d0]◐ ,#{?#{==:#{@moa_state},idle},#[fg=#8c9ab3]● ,#{?#{==:#{@moa_state},failed},#[fg=#d57780]✗ ,}}}}}}#[fg=#eceff4 bold]#{?#{==:#{window_name},moa},▦ cockpit,#W}#{?window_zoomed_flag,#[fg=#88c0d0] ⤢,}#[bg=default fg=#3b4252 nobold]  }"
+set -g  status-left "#{?#{==:#{client_key_table},moa},#[fg=#d08770]\ue0b6#[bg=#d08770 fg=#2e3440 bold] ◆ moa #[bg=default fg=#d08770 nobold]\ue0b4 #[fg=#3b4252]\ue0b6#[bg=#3b4252 fg=#eceff4] ←↑↓→ move · / find · c console · t sessions · p big picture · g agent · $ terminal · T terminals · z zoom · d leave · Space menu · ? help #[bg=default fg=#3b4252]\ue0b4   ,#{?client_prefix,#[fg=#d08770]\ue0b6#[bg=#d08770],#{?pane_in_mode,#[fg=#ebcb8b]\ue0b6#[bg=#ebcb8b],#[fg=#88c0d0]\ue0b6#[bg=#88c0d0]}}#[fg=#2e3440 bold] ◆ moa #[bg=default nobold]#{?client_prefix,#[fg=#d08770],#{?pane_in_mode,#[fg=#ebcb8b],#[fg=#88c0d0]}}\ue0b4 #[fg=#8c9ab3] ^a keys  #[fg=#3b4252]\ue0b6#[bg=#3b4252]#{?#{==:#{@moa_state},waiting},#[fg=#ebcb8b]⚠ ,#{?#{==:#{@moa_state},question},#[fg=#d08770]? ,#{?#{==:#{@moa_state},done},#[fg=#a3be8c]✓ ,#{?#{==:#{@moa_state},working},#[fg=#88c0d0]◐ ,#{?#{==:#{@moa_state},idle},#[fg=#8c9ab3]● ,#{?#{==:#{@moa_state},failed},#[fg=#d57780]✗ ,}}}}}}#[fg=#eceff4 bold]#{?#{==:#{window_name},moa},▦ cockpit,#W}#{?window_zoomed_flag,#[fg=#88c0d0] ⤢,}#[bg=default fg=#3b4252 nobold]\ue0b4  }"
 
 # Window list: scales to dozens of agents by not listing them. Only agents waiting on
 # you (⚠, a permission prompt) or asking you something (?) are named, since those are
@@ -71,7 +74,7 @@ set -g  window-status-activity-style "fg=#ebcb8b"
 # Right: how many agents are in each state (@moa_status, coloured per state by moa) in a
 # grey pill; then the date and the time (@moa_clock, written by moa at each minute).
 set -g  status-right-length 120
-set -g  status-right "#{?#{@moa_status},#[fg=#3b4252]#[bg=#3b4252] #{@moa_status} #[bg=default fg=#3b4252]  ,}#[fg=#3b4252]#[bg=#3b4252 fg=#8c9ab3] %a %d %b #[fg=#eceff4 bold]#{@moa_clock} #[bg=default fg=#3b4252 nobold] "
+set -g  status-right "#{?#{@moa_status},#[fg=#3b4252]\ue0b6#[bg=#3b4252] #{@moa_status} #[bg=default fg=#3b4252]\ue0b4  ,}#[fg=#3b4252]\ue0b6#[bg=#3b4252 fg=#8c9ab3] %a %d %b #[fg=#eceff4 bold]#{@moa_clock} #[bg=default fg=#3b4252 nobold]\ue0b4 "
 
 # --- Panes: gutters, not lines ---------------------------------------------------
 # tmux can't round its pane borders, so they're blank gutters (spacing between panes)
@@ -85,7 +88,7 @@ set -g  pane-border-indicators off
 set -g  pane-border-status top
 set -g  pane-border-style        "fg=#4c566a"
 set -g  pane-active-border-style "fg=#88c0d0"
-set -g  pane-border-format "#{?#{@moa_framed},,#{?pane_active,#[fg=#88c0d0]#[fg=#2e3440 bg=#88c0d0 bold],#[fg=#3b4252]#[fg=#eceff4 bg=#3b4252]} #{?#{@moa_label},#{@moa_label},● #W} #{?pane_active,#[fg=#88c0d0 bg=default nobold],#[fg=#3b4252 bg=default]}#[default]}#{?window_zoomed_flag,#[fg=#8c9ab3]  zoomed · Ctrl-a z,}"
+set -g  pane-border-format "#{?#{@moa_framed},,#{?pane_active,#[fg=#88c0d0]\ue0b6#[fg=#2e3440 bg=#88c0d0 bold],#[fg=#3b4252]\ue0b6#[fg=#eceff4 bg=#3b4252]} #{?#{@moa_label},#{@moa_label},● #W} #{?pane_active,#[fg=#88c0d0 bg=default nobold],#[fg=#3b4252 bg=default]}\ue0b4#[default]}#{?window_zoomed_flag,#[fg=#8c9ab3]  zoomed · Ctrl-a z,}"
 
 # --- Messages, menus, popups ------------------------------------------------------
 set -g  message-style            "bg=#3b4252,fg=#eceff4"
@@ -117,11 +120,14 @@ bind -n C-a switch-client -T moa
 {{DAEMON_KEYS}}
 # | and -: split the pane you're on (a shell beside or below an agent, in its folder);
 # its border says it's a shell, and its mark (@moa_term) lists it with moa's terminals;
-# `exit` closes it. Not in the cockpit, where panes belong to the layout, nor in the
-# picker's or help's full tab, which waits parked for its next open.
-bind -T moa '|'     if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -h -c '#{pane_current_path}' ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
-bind -T moa -       if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -v -c '#{pane_current_path}' ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
+# MOA_BRAIN tells a moactl typed in it which brain it belongs to; `exit` closes it. Not
+# in the cockpit, where panes belong to the layout, nor in the picker's or help's full
+# tab, which waits parked for its next open.
+bind -T moa '|'     if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -h -c '#{pane_current_path}' -e MOA_BRAIN={{BRAIN}} ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
+bind -T moa -       if -F "{{SPLIT_REFUSED}}" "display 'split an agent or terminal tab; {{SPLIT_WHY}}'" "split-window -v -c '#{pane_current_path}' -e MOA_BRAIN={{BRAIN}} ; set -p @moa_label '⌨ shell' ; set -p @moa_term 1"
 bind -T moa m       select-window -t moa:moa
+# d: leave moa. This terminal detaches; moa and every agent keep running.
+bind -T moa d       detach-client
 bind -T moa z       resize-pane -Z
 bind -T moa [       previous-window
 bind -T moa ]       next-window

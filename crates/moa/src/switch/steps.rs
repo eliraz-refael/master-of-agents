@@ -1070,7 +1070,31 @@ fn daemons(ctx: &mut SwitchCtx) -> Result<Said, String> {
             || format!("the spike's setup couldn't be taken off the {b} brain's terminal server");
         let hooks = server.run(&["show-hooks", "-g"]).map_err(|_| failed())?;
         let keys = server.run(&["list-keys"]).map_err(|_| failed())?;
-        for cmd in cleanup_cmds(&spellings, &hooks, &keys) {
+        let env = server
+            .run(&["show-environment", "-g"])
+            .map_err(|_| failed())?;
+        // What the spike's launcher left in the environment (brain.sh's, and the `MOA_`
+        // variables of the brain's `.env`) is kept before it goes, for `moa switch back`. The
+        // first record stands: a run after one that took off only some of it would keep
+        // only what was left.
+        let dir = progress::switch_dir(&ctx.paths).join(&ctx.stamp);
+        let names: Vec<String> = ctx
+            .plan
+            .brains
+            .iter()
+            .find(|at| &at.name == b)
+            .and_then(|at| spike_tmux::brain_env_text(&dir, b.as_str(), &at.env_file))
+            .and_then(|text| spike_tmux::env_file_vars(&text).ok())
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .collect();
+        let vars = spike_tmux::spike_env(&env, &names);
+        let file = spike_tmux::env_record(&dir, b.as_str());
+        if !vars.is_empty() && !file.exists() {
+            write_if_changed(&file, &spike_tmux::env_record_text(&vars)).map_err(|_| failed())?;
+        }
+        for cmd in cleanup_cmds(&spellings, &hooks, &keys, &env, &names) {
             let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
             server.run(&args).map_err(|_| failed())?;
         }

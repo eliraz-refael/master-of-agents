@@ -75,6 +75,94 @@ fn the_current_window_pill_shows_failed() {
     assert!(left.contains("✗ "), "{left}");
 }
 
+/// The Nerd Font half circles that round the status line's and the borders' pills.
+const LEFT_ROUND: char = '\u{e0b6}';
+const RIGHT_ROUND: char = '\u{e0b4}';
+
+/// The pills are rounded as the spike's are: tmux holds each option with the spike's count
+/// of each half circle (the template writes them as `\u` escapes, which tmux expands as it
+/// reads the file, so an editor can't drop them unseen).
+#[test]
+fn the_pills_keep_their_rounded_ends() {
+    let sb = Sandbox::start().unwrap();
+    load(&sb);
+    // (option, left ends, right ends), counted in the spike's `tmux.conf`.
+    for (option, left, right) in [
+        ("status-left", 6, 4),
+        ("status-right", 2, 2),
+        ("pane-border-format", 2, 1),
+    ] {
+        let value = sb.tmux(&["show-options", "-gv", option]).unwrap();
+        let count = |c: char| value.chars().filter(|&x| x == c).count();
+        assert_eq!(
+            (count(LEFT_ROUND), count(RIGHT_ROUND)),
+            (left, right),
+            "{option}: {value}"
+        );
+    }
+}
+
+/// The two branches of `status-left` as tmux holds it: while Ctrl-a is held (the key
+/// hints), and otherwise.
+fn status_left_branches(value: &str) -> (String, String) {
+    let rest = value
+        .strip_prefix("#{?#{==:#{client_key_table},moa},")
+        .unwrap_or_else(|| panic!("{value}"));
+    // The comma that ends the first branch is the first one outside any `#{…}`.
+    let mut depth = 0;
+    let chars: Vec<char> = rest.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '#' if chars.get(i + 1) == Some(&'{') => {
+                depth += 1;
+                i += 1;
+            }
+            '}' => depth -= 1,
+            ',' if depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    let held: String = chars[..i].iter().collect();
+    let other: String = chars[i + 1..].iter().collect();
+    (held, other)
+}
+
+/// What a status line text shows: without its `#[…]` styles, one column a character (every
+/// character in it is one column wide).
+fn shown(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("#[") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].split_once(']').map_or("", |(_, r)| r);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The key hints shown while Ctrl-a is held name `T` (the terminals) and `d` (leave moa),
+/// and still fit `status-left-length`.
+#[test]
+fn the_key_hints_name_terminals_and_leave() {
+    let sb = Sandbox::start().unwrap();
+    load(&sb);
+    let value = sb.tmux(&["show-options", "-gv", "status-left"]).unwrap();
+    let (held, _) = status_left_branches(value.trim_end());
+    let hints = shown(&held);
+    assert!(hints.contains("$ terminal · T terminals"), "{hints}");
+    assert!(hints.contains("d leave"), "{hints}");
+    let length: usize = sb
+        .tmux(&["show-options", "-gv", "status-left-length"])
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let width = hints.chars().count();
+    assert!(width <= length, "{width} columns: {hints}");
+}
+
 /// V11: moa's file turns the mouse on, so tmux hands a panel its clicks, motion and wheel;
 /// with `[ui] mouse = false` it says nothing about the mouse, leaving the user's own setting.
 #[test]
@@ -360,8 +448,14 @@ fn menu_item(text: &str, label: &str) -> String {
         .lines()
         .filter_map(|l| l.trim_start().strip_prefix(&head))
         .collect();
-    // Each item is in the short menu and the tall one, in each of the three bindings.
-    assert_eq!(items.len(), 6, "{label}: {items:?}");
+    // Each item is in the short menu and the tall one, in each of the three bindings; the
+    // picker's other form (`s`) is in the tall one only.
+    let menus = if label.starts_with("Find a session, ") {
+        1
+    } else {
+        2
+    };
+    assert_eq!(items.len(), 3 * menus, "{label}: {items:?}");
     items[0].trim_end_matches(" \\").to_string()
 }
 
@@ -810,10 +904,10 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (27
-/// rows, `Terminals…` being in it only) and the status line's (2) the short one opens,
-/// without the separators and the note on moving between splits. At each height its last
-/// item is drawn.
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (28
+/// rows) and the status line's (2) the short one opens, without the separators, the note on
+/// moving between splits, `Terminals…` and the picker's other form (`s`). At each height
+/// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
 #[test]
 fn the_menu_fits_a_small_terminal() {
     for (rows, tall) in [
@@ -821,7 +915,8 @@ fn the_menu_fits_a_small_terminal() {
         (26, false),
         (27, false),
         (28, false),
-        (29, true),
+        (29, false),
+        (30, true),
     ] {
         let sb = Sandbox::start().unwrap();
         load(&sb);
@@ -831,6 +926,11 @@ fn the_menu_fits_a_small_terminal() {
             term.wait_for_text("Send Ctrl-a to the app", Duration::from_secs(5)),
             "{rows} rows: the menu's last item wasn't drawn; the terminal showed: {}",
             term.tail(600)
+        );
+        let shown = String::from_utf8_lossy(&term.output()).into_owned();
+        assert!(
+            shown.contains("Leave moa"),
+            "{rows} rows: no Leave moa in {shown}"
         );
         let note = String::from_utf8_lossy(&term.output()).contains("move between splits");
         assert_eq!(note, tall, "{rows} rows: the note on moving between splits");
@@ -945,18 +1045,20 @@ fn the_split_keys_mark_terminals() {
 }
 
 /// What a plain key runs, as tmux lists it with the quoting taken off: what the table's
-/// `Does` stands for. `None` for the keys that go to the daemon or open a popup, which
+/// `Does` stands for. A split's shell is told its brain (`MOA_BRAIN`), as an agent's tab
+/// is, so a `moactl` typed in it goes to this brain. `None` for the keys that go to the daemon or open a popup, which
 /// `every_daemon_key_reaches_the_mailbox` and the popup tests cover, and for the two that
 /// are no command of their own.
 fn runs(does: Does) -> Option<&'static str> {
     match does {
         Does::SplitBeside => Some(
-            "split-window -h -c #{pane_current_path} ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
+            "split-window -h -c #{pane_current_path} -e MOA_BRAIN=default ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
         ),
         Does::SplitBelow => Some(
-            "split-window -v -c #{pane_current_path} ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
+            "split-window -v -c #{pane_current_path} -e MOA_BRAIN=default ; set -p @moa_label ⌨ shell ; set -p @moa_term 1",
         ),
         Does::BackToMoa => Some("select-window -t moa:moa"),
+        Does::Detach => Some("detach-client"),
         Does::Zoom => Some("resize-pane -Z"),
         Does::PrevTab => Some("previous-window"),
         Does::NextTab => Some("next-window"),
@@ -1064,7 +1166,7 @@ fn the_plain_keys_do_what_the_table_says() {
         }
         checked.push(b.key);
     }
-    assert_eq!(checked, ["|", "-", "m", "z", "[", "]", "a"]);
+    assert_eq!(checked, ["|", "-", "m", "d", "z", "[", "]", "a"]);
 }
 
 /// A daemon key and the popup's both say so; the popup opens nothing.

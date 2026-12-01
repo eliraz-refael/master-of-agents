@@ -356,7 +356,9 @@ fn a_hook_between_the_flag_and_the_daemon_lands_once() {
     assert_eq!(r.sql("work", &ended_turns), ["1"]);
 }
 
-/// Step 6 takes the spike's hooks and keys off its servers before moa's own go on.
+/// Step 6 takes the spike's hooks and keys off its servers before moa's own go on, and the
+/// spike launcher's environment: `brain.sh`'s, and what the brain's `.env` set. The user's
+/// own stays.
 #[test]
 fn step_6_cleans_the_spikes_tmux_setup() {
     let r = rig();
@@ -387,6 +389,14 @@ fn step_6_cleans_the_spikes_tmux_setup() {
         r.spike_tmux("default", &["list-keys", "-T", "moa"])
             .contains("F12")
     );
+    r.as_launched();
+    assert_eq!(r.spike_env("default").len(), SPIKE_ENV.len());
+    assert!(
+        r.spike_env("work")
+            .iter()
+            .any(|l| l == "MOA_ACCOUNT=acct-a")
+    );
+    r.spike_tmux("default", &["set-environment", "-g", "MOA_MINE", "1"]);
     let o = r.switch(&[]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert!(
@@ -394,6 +404,12 @@ fn step_6_cleans_the_spikes_tmux_setup() {
         "a panel with a session was closed"
     );
     for b in ["default", "work"] {
+        // The spike's environment is gone from the server, so no new tab inherits it.
+        assert_eq!(r.spike_env(b), Vec::<String>::new(), "{b}");
+        if b == "default" {
+            let env = r.spike_tmux(b, &["show-environment", "-g"]);
+            assert!(env.lines().any(|l| l == "MOA_MINE=1"), "{env}");
+        }
         let hooks = r.spike_tmux(b, &["show-hooks", "-g"]);
         assert!(!hooks.contains("@moa_wake"), "{b}: {hooks}");
         let keys = r.spike_tmux(b, &["list-keys"]);

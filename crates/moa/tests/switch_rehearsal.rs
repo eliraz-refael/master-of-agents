@@ -19,7 +19,7 @@ use moa_testkit::{FakeStep, ids, wait_for};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value, json};
 use spike::{SpikeRig, gate_step};
-use switch_rig::{LOADED, err, out, step_lines};
+use switch_rig::{LOADED, SPIKE_ENV, err, out, step_lines};
 
 /// The rehearsal's agents' conversations.
 const LANTERN: &str = "7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5";
@@ -432,6 +432,16 @@ fn assert_back(
     }
 }
 
+/// The spike launcher's environment ([`SPIKE_ENV`]) that brain `b`'s server holds, as
+/// `NAME=value` lines.
+fn spike_env(rig: &SpikeRig, b: &str) -> Vec<String> {
+    let env = rig.spike_tmux(b, &["show-environment", "-g"]).unwrap();
+    env.lines()
+        .filter(|l| SPIKE_ENV.iter().any(|n| l.starts_with(&format!("{n}="))))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Roadmap 10.8: the spike runs; the dry run says the export matches; then three times over,
 /// the switch, a turn under v1, the way back and a turn under the spike, with every agent
 /// kept, every turn where the flag says, and the frozen spike DBs untouched while v1 runs.
@@ -443,6 +453,11 @@ fn the_switch_rehearsal_passes_three_times() {
     let panes_of = the_spike_runs(&rig);
     let before = rig.agent_panes();
     assert_eq!(before.len(), AGENTS.len(), "{before:?}");
+    // What the spike's launcher left in its servers' environment (`brain.sh`'s at least).
+    let env_before = ["default", "work"].map(|b| spike_env(&rig, b));
+    for env in &env_before {
+        assert!(env.iter().any(|l| l.starts_with("MOA_DB=")), "{env:?}");
+    }
 
     // The dry run.
     let o = rig.switch(&["--dry-run"]);
@@ -454,6 +469,14 @@ fn the_switch_rehearsal_passes_three_times() {
     for round in 1..=ROUNDS {
         let o = rig.switch(&[]);
         assert_switched(&rig, &o, &before, &panes_of);
+        // The spike's environment is off its servers: no new tab inherits it.
+        for b in ["default", "work"] {
+            assert_eq!(
+                spike_env(&rig, b),
+                Vec::<String>::new(),
+                "round {round}: {b}"
+            );
+        }
         // Once switched, nothing of the spike's writes its DBs (its consoles are stopped and
         // its hooks forward to v1), and v1 never does: the frozen DBs stay as they are now.
         let dumps = [rig.spike_dump(None), rig.spike_dump(Some("work"))];
@@ -465,6 +488,9 @@ fn the_switch_rehearsal_passes_three_times() {
         );
         let o = rig.switch_back();
         assert_back(&rig, &o, &before, round);
+        // And back on them, as the spike's launcher left it.
+        let env = ["default", "work"].map(|b| spike_env(&rig, b));
+        assert_eq!(env, env_before, "round {round}");
         // The respawned consoles start their threads before the next round's switch.
         rig.console_settled("default");
         rig.console_settled("work");

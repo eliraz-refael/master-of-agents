@@ -125,9 +125,12 @@ const SPLIT_WHY: &str =
 
 /// The menu command for what a key does.
 fn menu_command(does: Does, popups: Popups) -> String {
+    // A split's shell is told its brain, as an agent's tab is: a `moactl` typed in it goes
+    // there. (A brain's name is letters, digits, `-` and `_`: nothing to quote.)
+    let brain = popups.brain;
     let split = |flag: &str| {
         format!(
-            "if -F '{SPLIT_REFUSED}' 'display \"split an agent or terminal tab; {SPLIT_WHY}\"' 'split-window -{flag} -c \"##{{pane_current_path}}\" ; set -p @moa_label \"⌨ shell\" ; set -p @moa_term 1'"
+            "if -F '{SPLIT_REFUSED}' 'display \"split an agent or terminal tab; {SPLIT_WHY}\"' 'split-window -{flag} -c \"##{{pane_current_path}}\" -e MOA_BRAIN={brain} ; set -p @moa_label \"⌨ shell\" ; set -p @moa_term 1'"
         )
     };
     match does {
@@ -136,6 +139,7 @@ fn menu_command(does: Does, popups: Popups) -> String {
         Does::SplitBeside => split("h"),
         Does::SplitBelow => split("v"),
         Does::BackToMoa => "select-window -t moa:moa".into(),
+        Does::Detach => "detach-client".into(),
         Does::Zoom => "resize-pane -Z".into(),
         Does::PrevTab => "previous-window".into(),
         Does::NextTab => "next-window".into(),
@@ -146,7 +150,8 @@ fn menu_command(does: Does, popups: Popups) -> String {
 
 /// The menu's lines, written from the key table, without the menu's own key. `tall`: a
 /// separator between groups, and the greyed note on moving between splits; otherwise
-/// neither, and without `Terminals…`, for a short terminal.
+/// neither, and without `Terminals…` and the picker's other form (`s`), for a short
+/// terminal.
 fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     for (i, group) in ctrl_a(form).into_iter().enumerate() {
@@ -161,8 +166,11 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
                 }
                 // The menu doesn't list itself.
                 Does::Move | Does::Menu => continue,
-                // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view.
+                // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view, and
+                // `Ctrl-a s` the picker's other form (`Find a session…` opens the picker).
+                // `Leave moa` stays: it is the way out.
                 Does::Popup(View::Terms) if !tall => continue,
+                _ if !tall && b.key == "s" => continue,
                 _ => format!(
                     "\"{}\" {} {}",
                     b.label,
@@ -245,6 +253,7 @@ pub fn moa_tmux(brain: &str, ui: &UiConfig, launch: &PanelLaunch, home: &Path) -
         .replace("{{REPAIR}}", &guarded(KeyAction::Repair, "-"))
         .replace("{{SPLIT_REFUSED}}", SPLIT_REFUSED)
         .replace("{{SPLIT_WHY}}", SPLIT_WHY)
+        .replace("{{BRAIN}}", &in_double_quotes(brain))
 }
 
 /// The server options tmux reads about a terminal only when it attaches: sourcing the file
