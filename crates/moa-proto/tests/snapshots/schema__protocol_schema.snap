@@ -906,6 +906,58 @@ expression: all
             ]
           },
           {
+            "description": "Records that the user stepped around open task `id` (a `skipped` history row).",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "task.skip"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "Task `id`, its steps, what it blocks and its last history rows.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "task.show"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "type": "object",
             "properties": {
               "method": {
@@ -1827,7 +1879,7 @@ expression: all
         ]
       },
       "TaskSet": {
-        "description": "`task set`'s arguments. `Some(\"\")` clears `due`, `priority`, `session`, `note` and\n`blocked_on`.",
+        "description": "`task set`'s arguments. `Some(\"\")` clears `due`, `priority`, `session`, `note`,\n`blocked_on`, `look` and `blocks`.",
         "type": "object",
         "properties": {
           "id": {
@@ -1897,6 +1949,22 @@ expression: all
           "not_today": {
             "type": "boolean",
             "default": false
+          },
+          "look": {
+            "description": "The day moa looks at the task again, in the due-date grammar.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "blocks": {
+            "description": "The ids of the tasks it blocks, comma-separated (`3,7`); it replaces the set.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         },
         "required": [

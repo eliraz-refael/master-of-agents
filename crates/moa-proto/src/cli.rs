@@ -54,6 +54,8 @@ pub enum TaskOp {
     Add,
     Set,
     Ls,
+    Skip,
+    Show,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -136,7 +138,7 @@ pub enum Verb {
         #[arg(long)]
         summary: Option<String>,
     },
-    /// Add, change or list tasks.
+    /// Add, change, list, skip or show tasks.
     Task {
         op: TaskOp,
         args: Vec<String>,
@@ -165,6 +167,12 @@ pub enum Verb {
         // `task add`: the parent task's id, for a step.
         #[arg(long, value_name = "ID")]
         under: Option<String>,
+        // `task set`: the day moa looks at it again, in the due-date grammar.
+        #[arg(long, value_name = "DATE")]
+        look: Option<String>,
+        // `task set`: the tasks it blocks.
+        #[arg(long, value_name = "ID,ID")]
+        blocks: Option<String>,
     },
     /// Propose something; each --do is a button action.
     Suggest {
@@ -333,6 +341,8 @@ impl std::error::Error for VerbError {}
 const GROUP_USAGE: &str = "moactl group add PATH | group rename OLD NEW | group rm PATH";
 const TASK_ADD_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]";
 const TASK_LS_USAGE: &str = "moactl task ls [PROJECT] [--all]";
+const TASK_SKIP_USAGE: &str = "moactl task skip ID";
+const TASK_SHOW_USAGE: &str = "moactl task show ID";
 const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
@@ -493,10 +503,30 @@ impl Verb {
                 all,
                 priority,
                 under,
+                look,
+                blocks,
             } => match op {
-                // `--under` is only `task add`'s.
-                TaskOp::Ls if under.is_some() => return usage(TASK_LS_USAGE),
+                // `--under` is only `task add`'s; `--look` and `--blocks` only `task set`'s.
+                TaskOp::Ls if under.is_some() || look.is_some() || blocks.is_some() => {
+                    return usage(TASK_LS_USAGE);
+                }
                 TaskOp::Set if under.is_some() => return usage(TASK_SET_USAGE),
+                TaskOp::Add if look.is_some() || blocks.is_some() => {
+                    return usage(TASK_ADD_USAGE);
+                }
+                TaskOp::Skip | TaskOp::Show => {
+                    let only_id = under.is_none() && look.is_none() && blocks.is_none();
+                    let id = match args.as_slice() {
+                        [id] if only_id => id.parse::<i64>().ok(),
+                        _ => None,
+                    };
+                    match (op, id) {
+                        (TaskOp::Skip, Some(id)) => Op::TaskSkip { id },
+                        (TaskOp::Skip, None) => return usage(TASK_SKIP_USAGE),
+                        (_, Some(id)) => Op::TaskShow { id },
+                        (_, None) => return usage(TASK_SHOW_USAGE),
+                    }
+                }
                 TaskOp::Ls => Op::TaskLs {
                     project: args.first().cloned(),
                     all: *all,
@@ -542,6 +572,8 @@ impl Verb {
                         blocked_on: blocked_on.clone(),
                         today: *today,
                         not_today: *not_today,
+                        look: look.clone(),
+                        blocks: blocks.clone(),
                     })
                 }
             },

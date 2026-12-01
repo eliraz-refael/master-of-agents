@@ -16,6 +16,7 @@ pub mod term;
 use crate::Now;
 use crate::core::Tx;
 use crate::effect::Effect;
+use crate::model::TaskId;
 use crate::op::{Done, Op, OpError};
 use crate::state::{Caller, State};
 
@@ -51,6 +52,8 @@ pub(crate) fn run(
         Op::TaskLs { project, all } => tasks::ls(state, now, project.as_deref(), all),
         Op::TaskAdd(a) => tasks::add(state, tx, now, &a),
         Op::TaskSet(a) => tasks::set(state, tx, now, &a),
+        Op::TaskSkip { id } => tasks::skip(state, tx, now, TaskId(id)),
+        Op::TaskShow { id } => tasks::show(state, now, TaskId(id)),
         Op::NoteAdd {
             text,
             project,

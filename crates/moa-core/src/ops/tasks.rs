@@ -1,4 +1,4 @@
-//! `task ls|add|set` and `note`.
+//! `task ls|add|set|skip|show` and `note`.
 
 use std::fmt::Display;
 use std::str::FromStr;
@@ -52,11 +52,37 @@ fn parse_priority(text: &str) -> Result<Priority, OpError> {
     parse_enum(text, "--priority", Priority::ALL, " (or empty for none)")
 }
 
-fn parse_due_text(text: &str, now: &Now) -> Result<Option<Date>, OpError> {
-    match parse_due(text, now.local_day).map_err(|e| OpError(e.to_string()))? {
+/// `--due`'s or `--look`'s date (`flag` names which in an error); `""` is none.
+fn parse_due_text(text: &str, now: &Now, flag: &'static str) -> Result<Option<Date>, OpError> {
+    match parse_due(text, now.local_day).map_err(|e| OpError(e.for_flag(flag).to_string()))? {
         Due::Clear => Ok(None),
         Due::On(d) => Ok(Some(d)),
     }
+}
+
+/// `--blocks ID,ID` for task `id`: tasks that exist, never `id` itself, sorted with no
+/// repeats; `""` is none.
+fn parse_blocks(state: &State, id: TaskId, text: &str) -> Result<Vec<TaskId>, OpError> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    for part in text.split(',').map(str::trim) {
+        let other = part
+            .parse::<i64>()
+            .map(TaskId)
+            .map_err(|_| OpError(format!("--blocks: '{part}' isn't a task id")))?;
+        if other == id {
+            return Err(OpError("--blocks: a task can't block itself".into()));
+        }
+        if !state.tasks.contains_key(&other) {
+            return Err(OpError(format!("--blocks: no task #{other}")));
+        }
+        ids.push(other);
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// A `task_history` row for task `task`, at `now`.
@@ -275,7 +301,7 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
         None => None,
     };
     let due = match &a.due {
-        Some(d) => parse_due_text(d, now)?,
+        Some(d) => parse_due_text(d, now, "--due")?,
         None => None,
     };
     let session_id: Option<SessionId> = match non_empty(&a.session) {
@@ -368,7 +394,17 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
     let due = a
         .due
         .as_deref()
-        .map(|d| parse_due_text(d, now))
+        .map(|d| parse_due_text(d, now, "--due"))
+        .transpose()?;
+    let look = a
+        .look
+        .as_deref()
+        .map(|d| parse_due_text(d, now, "--look"))
+        .transpose()?;
+    let blocks = a
+        .blocks
+        .as_deref()
+        .map(|b| parse_blocks(state, old.id, b))
         .transpose()?;
     let session = match a.session.as_deref() {
         Some("") => Some(None),
@@ -388,6 +424,9 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
     }
     if let Some(d) = due {
         t.due = d;
+    }
+    if let Some(l) = look {
+        t.look_at = l;
     }
     if let Some(s) = session {
         t.session_id = s;
@@ -413,7 +452,7 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
     if t.status != old.status {
         t.done_at = (t.status == TaskStatus::Done).then_some(now.wall);
     }
-    // Bookkeeping (priority, today, due, note, session) doesn't move a task.
+    // Bookkeeping (priority, today, due, note, session, look, blocks) doesn't move a task.
     if t.status != old.status || t.title != old.title || t.who != old.who {
         t.moved_at = now.wall;
     }
@@ -436,10 +475,130 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
             changes.push(brain_row(state, tx, now, text));
         }
     }
+    // A set of its own: it leaves the task's row alone.
+    if let Some(b) = blocks
+        && b.as_slice() != state.blocks_of(t.id)
+    {
+        changes.push(Change::Blocks {
+            task_id: t.id,
+            blocks: b,
+        });
+    }
     tx.commit(state, changes)?;
     Ok(Done {
         text: "ok".into(),
         data: row_json(state, &t),
+    })
+}
+
+/// `task skip ID`: the user stepped around an open task. A `skipped` row, nothing else.
+pub(crate) fn skip(state: &mut State, tx: &mut Tx, now: &Now, id: TaskId) -> Result<Done, OpError> {
+    let t = state
+        .tasks
+        .get(&id)
+        .ok_or_else(|| OpError(format!("no task #{id}")))?;
+    if !t.status.is_open() {
+        return Err(OpError(format!(
+            "task #{id} is {}; only an open task can be skipped",
+            t.status
+        )));
+    }
+    let data = row_json(state, t);
+    let row = history_row(state, tx, now, id, HistoryKind::Skipped, None);
+    tx.commit(state, vec![row])?;
+    Ok(Done {
+        text: "ok".into(),
+        data,
+    })
+}
+
+/// How many history rows `task show` lists.
+const SHOWN_HISTORY: usize = 10;
+/// How many days without movement make an open task stalled.
+const STALLED_DAYS: i64 = 7;
+
+/// Whole days since `t` last moved, when that makes it stalled: open, not on someone else
+/// (`waiting`, `blocked`), and at least [`STALLED_DAYS`]. This reads `moved_at` alone.
+fn stalled_days(t: &Task, now: &Now) -> Option<i64> {
+    let open = t.status.is_open() && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked);
+    let days = now.wall.0.saturating_sub(t.moved_at.0) / crate::time::DAY;
+    (open && days >= STALLED_DAYS).then_some(days)
+}
+
+/// `task show ID`: the task, what it blocks, its look day, its steps and its last history
+/// rows, as text and as data.
+pub(crate) fn show(state: &State, now: &Now, id: TaskId) -> Result<Done, OpError> {
+    let t = state
+        .tasks
+        .get(&id)
+        .ok_or_else(|| OpError(format!("no task #{id}")))?;
+    let project = t
+        .project_id
+        .and_then(|p| state.projects.get(&p))
+        .map(|p| p.name.as_str());
+    let stalled = stalled_days(t, now);
+    let mut head = vec![format!("#{} {}", t.id, t.title), t.status.to_string()];
+    head.extend(project.map(str::to_string));
+    head.extend(t.who.map(|w| format!("on {w}")));
+    head.extend(stalled.map(|d| format!("stalled {d}d")));
+    let mut lines = vec![head.join(" · ")];
+
+    let blocks: Vec<(TaskId, Option<&str>)> = state
+        .blocks_of(id)
+        .iter()
+        .map(|b| (*b, state.tasks.get(b).map(|o| o.title.as_str())))
+        .collect();
+    if !blocks.is_empty() {
+        let named: Vec<String> = blocks
+            .iter()
+            .map(|(b, title)| match title {
+                Some(title) => format!("#{b} {title}"),
+                None => format!("#{b}"),
+            })
+            .collect();
+        lines.push(format!("  blocks: {}", named.join(", ")));
+    }
+    if let Some(d) = t.look_at {
+        lines.push(format!("  look again: {d}"));
+    }
+    let mut steps = state.steps_of(id);
+    steps.sort_by_key(|s| s.id);
+    if !steps.is_empty() {
+        lines.push("  steps:".into());
+        for s in &steps {
+            lines.push(format!("    #{} {} · {}", s.id, s.title, s.status));
+        }
+    }
+    let history = state.history_of(id, SHOWN_HISTORY);
+    if !history.is_empty() {
+        lines.push("  history (newest first):".into());
+        for e in &history {
+            let at = crate::time::local_format(e.at, &now.tz, "%Y-%m-%d %H:%M");
+            let detail = e
+                .detail
+                .as_deref()
+                .map(|d| format!(" {d}"))
+                .unwrap_or_default();
+            lines.push(format!("    {at} {}{detail}", e.kind));
+        }
+    }
+
+    let data = json!({
+        "task": row_json(state, t),
+        "stalled_days": stalled,
+        "blocks": blocks
+            .iter()
+            .map(|(b, title)| json!({"id": b, "title": title}))
+            .collect::<Vec<_>>(),
+        "steps": steps.iter().map(|s| row_json(state, s)).collect::<Vec<_>>(),
+        "history": history
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap_or_default())
+            .collect::<Vec<_>>(),
+    });
+    Ok(Done {
+        text: lines.join("\n"),
+        data,
     })
 }
 

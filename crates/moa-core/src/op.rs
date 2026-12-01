@@ -149,6 +149,12 @@ pub enum Op {
     TaskAdd(TaskAdd),
     #[serde(rename = "task.set")]
     TaskSet(TaskSet),
+    /// Records that the user stepped around open task `id` (a `skipped` history row).
+    #[serde(rename = "task.skip")]
+    TaskSkip { id: i64 },
+    /// Task `id`, its steps, what it blocks and its last history rows.
+    #[serde(rename = "task.show")]
+    TaskShow { id: i64 },
     #[serde(rename = "note.add")]
     NoteAdd {
         text: String,
@@ -482,8 +488,8 @@ pub struct TaskAdd {
     pub under: Option<TaskId>,
 }
 
-/// `task set`'s arguments. `Some("")` clears `due`, `priority`, `session`, `note` and
-/// `blocked_on`.
+/// `task set`'s arguments. `Some("")` clears `due`, `priority`, `session`, `note`,
+/// `blocked_on`, `look` and `blocks`.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskSet {
@@ -508,6 +514,12 @@ pub struct TaskSet {
     pub today: bool,
     #[serde(default)]
     pub not_today: bool,
+    /// The day moa looks at the task again, in the due-date grammar.
+    #[serde(default)]
+    pub look: Option<String>,
+    /// The ids of the tasks it blocks, comma-separated (`3,7`); it replaces the set.
+    #[serde(default)]
+    pub blocks: Option<String>,
 }
 
 impl Op {
@@ -539,6 +551,8 @@ impl Op {
         "task.ls",
         "task.add",
         "task.set",
+        "task.skip",
+        "task.show",
         "note.add",
         "project.show",
         "project.add",
@@ -596,6 +610,7 @@ impl Op {
             | Op::TermTimeout { .. }
             | Op::TaskAdd(_)
             | Op::TaskSet(_)
+            | Op::TaskSkip { .. }
             | Op::NoteAdd { .. }
             | Op::ProjectAdd { .. }
             | Op::Suggest { .. }
@@ -620,6 +635,7 @@ impl Op {
             Op::SessionLs { .. }
             | Op::SessionFind { .. }
             | Op::TaskLs { .. }
+            | Op::TaskShow { .. }
             | Op::ProjectShow { .. }
             | Op::Brief(_)
             | Op::Attention(_)
@@ -671,6 +687,8 @@ impl Op {
             Op::TaskLs { .. } => "task.ls",
             Op::TaskAdd(_) => "task.add",
             Op::TaskSet(_) => "task.set",
+            Op::TaskSkip { .. } => "task.skip",
+            Op::TaskShow { .. } => "task.show",
             Op::NoteAdd { .. } => "note.add",
             Op::ProjectShow { .. } => "project.show",
             Op::ProjectAdd { .. } => "project.add",

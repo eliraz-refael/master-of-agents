@@ -1118,6 +1118,365 @@ fn dropping_a_task_writes_pruned() {
     assert!(history(&st, 4).is_empty());
 }
 
+// ---------- look, blocks, skip, show ----------
+
+/// `now`, `days` whole days of milliseconds earlier, with that moment's local day.
+fn ago(now: &Now, days: i64) -> Now {
+    Now::at(
+        UtcMs(now.wall.0 - days * 86_400_000),
+        now.mono,
+        now.tz.clone(),
+    )
+}
+
+fn blocks(st: &State, id: i64) -> Vec<i64> {
+    st.blocks_of(TaskId(id)).iter().map(|t| t.0).collect()
+}
+
+fn skip(id: i64) -> Op {
+    Op::TaskSkip { id }
+}
+
+fn show(st: &mut State, id: i64, now: &Now) -> Done {
+    ok(st, Op::TaskShow { id }, now)
+}
+
+#[test]
+fn look_and_blocks_set_and_clear() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = task(&st, 1);
+    let then = later(&now, 1);
+    let fx = effects(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            look: s("in 3 days"),
+            ..task_set(1)
+        }),
+        &then,
+    );
+    assert!(reply_of(&fx).unwrap().is_ok());
+    let t = task(&st, 1);
+    assert_eq!(t.look_at, Some(date(2026, 11, 18)));
+    // Bookkeeping: it changes `updated_at`, never `moved_at`.
+    assert_eq!((t.updated_at, t.moved_at), (then.wall, before.moved_at));
+    assert!(activity_texts(&fx).is_empty());
+
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            look: s("fri"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert_eq!(task(&st, 1).look_at, Some(date(2026, 11, 20)));
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            look: s(""),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert_eq!(task(&st, 1).look_at, None);
+    assert_eq!(
+        err(
+            &mut st,
+            Op::TaskSet(TaskSet {
+                look: s("soon"),
+                ..task_set(1)
+            }),
+            &now
+        ),
+        "--look: 'soon' isn't YYYY-MM-DD, today, tomorrow, +N or a weekday (fri, friday)"
+    );
+    // `--due` takes "in N days" too.
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            due: s("in 2 days"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert_eq!(task(&st, 1).due, Some(date(2026, 11, 17)));
+
+    let fx = effects(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            blocks: s("3, 5,3"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert_eq!(commits(&fx), 1);
+    assert_eq!(blocks(&st, 1), [3, 5]);
+    assert!(changes(&fx).iter().any(|c| matches!(
+        c,
+        Change::Blocks { task_id, blocks } if *task_id == TaskId(1) && blocks == &[TaskId(3), TaskId(5)]
+    )));
+    // It replaces the set.
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            blocks: s("5"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert_eq!(blocks(&st, 1), [5]);
+    // The same set again writes nothing.
+    let fx = effects(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            blocks: s("5"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert!(changes(&fx).is_empty());
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            blocks: s(""),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    assert!(blocks(&st, 1).is_empty());
+    assert_eq!(task(&st, 1).moved_at, before.moved_at);
+}
+
+#[test]
+fn blocks_refuses_self_and_unknown_ids_and_applies_nothing() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            blocks: s("3"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    let before = task(&st, 1);
+    for (given, want) in [
+        ("1,3", "--blocks: a task can't block itself"),
+        ("3,99", "--blocks: no task #99"),
+        ("3,x", "--blocks: 'x' isn't a task id"),
+        ("3,,5", "--blocks: '' isn't a task id"),
+    ] {
+        let set = TaskSet {
+            status: s("done"),
+            look: s("fri"),
+            blocks: s(given),
+            ..task_set(1)
+        };
+        let fx = effects(&mut st, Op::TaskSet(set), &now);
+        assert_eq!(
+            reply_of(&fx).unwrap().as_ref().unwrap_err().0,
+            want,
+            "{given}"
+        );
+        assert!(!persisted(&fx), "{given}");
+        assert_eq!(task(&st, 1), before);
+        assert_eq!(blocks(&st, 1), [3]);
+    }
+    // A bad `--look` stops a good `--blocks` too.
+    let set = TaskSet {
+        look: s("someday"),
+        blocks: s("5"),
+        ..task_set(1)
+    };
+    assert!(!persisted(&effects(&mut st, Op::TaskSet(set), &now)));
+    assert_eq!(blocks(&st, 1), [3]);
+}
+
+#[test]
+fn skip_writes_skipped() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = task(&st, 1);
+    let fx = effects(&mut st, skip(1), &now);
+    assert_eq!(reply_of(&fx).unwrap().as_ref().unwrap().text, "ok");
+    assert_eq!(commits(&fx), 1);
+    assert_eq!(history(&st, 1), [(HistoryKind::Skipped, None)]);
+    assert_eq!(task(&st, 1), before);
+    assert!(activity_texts(&fx).is_empty());
+    // Waiting and blocked are open too.
+    ok(&mut st, skip(3), &now);
+    ok(&mut st, skip(5), &now);
+    assert_eq!(history(&st, 5), [(HistoryKind::Skipped, None)]);
+}
+
+#[test]
+fn skip_refuses_a_closed_task() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    for (id, want) in [
+        (2, "task #2 is done; only an open task can be skipped"),
+        (4, "task #4 is dropped; only an open task can be skipped"),
+        (99, "no task #99"),
+    ] {
+        let fx = effects(&mut st, skip(id), &now);
+        assert_eq!(reply_of(&fx).unwrap().as_ref().unwrap_err().0, want);
+        assert!(!persisted(&fx));
+    }
+    assert!(history(&st, 2).is_empty());
+}
+
+#[test]
+fn show_lists_steps_blocks_and_history() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    // The last step, added a minute after the first, moves the parent 17 days ago.
+    let early = later(&ago(&now, 17), -5);
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &early);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &later(&early, 1));
+    ok(&mut st, status_op(6, "done"), &later(&early, 2));
+    ok(&mut st, Op::TaskAdd(task_add("Lantern", "DNS")), &early);
+    ok(&mut st, Op::TaskAdd(task_add("Lantern", "HTTPS")), &early);
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            look: s("in 3 days"),
+            blocks: s("9,8"),
+            ..task_set(1)
+        }),
+        &now,
+    );
+    ok(&mut st, skip(1), &now);
+
+    let fx = effects(&mut st, Op::TaskShow { id: 1 }, &now);
+    assert!(!persisted(&fx));
+    let d = reply_of(&fx).unwrap().as_ref().unwrap().clone();
+    let lines: Vec<&str> = d.text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "#1 Order the dimmer board · todo · Lantern · on you · stalled 17d",
+            "  blocks: #8 DNS, #9 HTTPS",
+            "  look again: 2026-11-18",
+            "  steps:",
+            "    #6 Find a supplier · done",
+            "    #7 Pay · todo",
+            "  history (newest first):",
+            "    2026-11-15 12:00 skipped",
+            "    2026-10-29 12:56 broke_down step 7",
+            "    2026-10-29 12:55 broke_down step 6",
+        ]
+    );
+    assert_eq!(d.data["task"]["id"], 1);
+    assert_eq!(d.data["task"]["project"], "Lantern");
+    assert_eq!(d.data["task"]["look_at"], "2026-11-18");
+    assert_eq!(d.data["stalled_days"], 17);
+    assert_eq!(
+        d.data["blocks"],
+        serde_json::json!([{"id": 8, "title": "DNS"}, {"id": 9, "title": "HTTPS"}])
+    );
+    let steps: Vec<i64> = d.data["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(steps, [6, 7]);
+    assert_eq!(d.data["steps"][0]["status"], "done");
+    let kinds: Vec<&str> = d.data["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["skipped", "broke_down", "broke_down"]);
+    assert_eq!(d.data["history"][1]["detail"], "step 7");
+
+    // A bare task: no project, no one on it, nothing to list.
+    let bare = show(&mut st, 5, &now);
+    assert_eq!(bare.text, "#5 Reply about the lease · waiting");
+    assert_eq!(bare.data["stalled_days"], serde_json::Value::Null);
+    assert_eq!(bare.data["steps"], serde_json::json!([]));
+    assert_eq!(bare.data["blocks"], serde_json::json!([]));
+    assert_eq!(bare.data["history"], serde_json::json!([]));
+
+    assert_eq!(err(&mut st, Op::TaskShow { id: 99 }, &now), "no task #99");
+}
+
+#[test]
+fn show_keeps_the_last_ten_history_rows() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    for i in 0..12 {
+        ok(&mut st, skip(1), &later(&now, i));
+    }
+    let d = show(&mut st, 1, &later(&now, 20));
+    let rows: Vec<&str> = d
+        .text
+        .lines()
+        .skip_while(|l| *l != "  history (newest first):")
+        .skip(1)
+        .collect();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0], "    2026-11-15 12:11 skipped");
+    assert_eq!(rows[9], "    2026-11-15 12:02 skipped");
+    assert_eq!(d.data["history"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn stalled_shows_only_on_an_open_task_on_no_one_else() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let first =
+        |st: &mut State, id: i64| show(st, id, &now).text.lines().next().unwrap().to_string();
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Solder")),
+        &ago(&now, 7),
+    );
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Sand")),
+        &ago(&now, 6),
+    );
+    ok(
+        &mut st,
+        Op::TaskAdd(TaskAdd {
+            status: s("waiting"),
+            ..task_add("Lantern", "Hear back")
+        }),
+        &ago(&now, 30),
+    );
+    ok(
+        &mut st,
+        Op::TaskAdd(TaskAdd {
+            blocked_on: s("a part"),
+            ..task_add("Lantern", "Fit the part")
+        }),
+        &ago(&now, 30),
+    );
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Ship")),
+        &ago(&now, 30),
+    );
+    ok(&mut st, status_op(10, "done"), &ago(&now, 30));
+    assert_eq!(
+        first(&mut st, 6),
+        "#6 Solder · todo · Lantern · on you · stalled 7d"
+    );
+    assert_eq!(first(&mut st, 7), "#7 Sand · todo · Lantern · on you");
+    assert_eq!(
+        first(&mut st, 8),
+        "#8 Hear back · waiting · Lantern · on you"
+    );
+    assert_eq!(
+        first(&mut st, 9),
+        "#9 Fit the part · blocked · Lantern · on you"
+    );
+    assert_eq!(first(&mut st, 10), "#10 Ship · done · Lantern · on you");
+}
+
 // ---------- notes ----------
 
 fn note_op(text: &str, project: Option<&str>, kind: Option<&str>) -> Op {

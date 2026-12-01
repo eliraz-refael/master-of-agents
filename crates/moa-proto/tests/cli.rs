@@ -202,6 +202,8 @@ const EACH_VERB: &[&[&str]] = &[
     &["note", "x"],
     &["project", "x"],
     &["task", "ls"],
+    &["task", "skip", "1"],
+    &["task", "show", "1"],
     &["suggest", "x"],
     &["suggestion", "ls"],
     &["brief"],
@@ -240,6 +242,8 @@ fn verb_names_match_clap_and_the_enum() {
     }
     let mut each: Vec<&str> = EACH_VERB.iter().map(|a| a[0]).collect();
     each.sort();
+    // A verb's subcommands share its name.
+    each.dedup();
     assert_eq!(each, listed);
 }
 
@@ -483,6 +487,71 @@ fn under_is_refused_off_task_add() {
         err(&["task", "ls", "Lantern", "--under", "1"]),
         "moactl task ls [PROJECT] [--all]"
     );
+}
+
+#[test]
+fn look_blocks_skip_and_show_parse() {
+    assert_eq!(
+        op(&[
+            "task",
+            "set",
+            "12",
+            "--look",
+            "in 3 days",
+            "--blocks",
+            "13,14"
+        ]),
+        Op::TaskSet(TaskSet {
+            id: 12,
+            look: Some("in 3 days".into()),
+            blocks: Some("13,14".into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        op(&["task", "set", "12", "--look", "", "--blocks", ""]),
+        Op::TaskSet(TaskSet {
+            id: 12,
+            look: Some("".into()),
+            blocks: Some("".into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(op(&["task", "skip", "12"]), Op::TaskSkip { id: 12 });
+    assert_eq!(op(&["task", "show", "12"]), Op::TaskShow { id: 12 });
+    for bad in [
+        &["task", "skip"][..],
+        &["task", "skip", "x"],
+        &["task", "skip", "1", "2"],
+    ] {
+        assert_eq!(err(bad), "moactl task skip ID", "{bad:?}");
+    }
+    for bad in [
+        &["task", "show"][..],
+        &["task", "show", "x"],
+        &["task", "show", "1", "2"],
+    ] {
+        assert_eq!(err(bad), "moactl task show ID", "{bad:?}");
+    }
+    // `--look` and `--blocks` are only `task set`'s.
+    assert_eq!(
+        err(&["task", "add", "Lantern", "Solder", "--look", "fri"]),
+        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]"
+    );
+    assert_eq!(
+        err(&["task", "ls", "--blocks", "3"]),
+        "moactl task ls [PROJECT] [--all]"
+    );
+    assert_eq!(
+        err(&["task", "skip", "1", "--look", "fri"]),
+        "moactl task skip ID"
+    );
+    assert_eq!(
+        err(&["task", "show", "1", "--under", "2"]),
+        "moactl task show ID"
+    );
+    // A suggestion can skip a task.
+    assert_eq!(act("task", &["skip", "3"]), Ok(Op::TaskSkip { id: 3 }));
 }
 
 #[test]

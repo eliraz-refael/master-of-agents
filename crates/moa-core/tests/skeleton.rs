@@ -419,6 +419,8 @@ fn op_methods_match_the_variants() {
             not_today: true,
             ..Default::default()
         }),
+        Op::TaskSkip { id: 1 },
+        Op::TaskShow { id: 1 },
         Op::NoteAdd {
             text: "n".into(),
             project: None,
@@ -600,6 +602,7 @@ const WRITES: &[&str] = &[
     "term.timeout",
     "task.add",
     "task.set",
+    "task.skip",
     "note.add",
     "project.add",
     "suggest",
