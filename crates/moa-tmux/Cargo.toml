@@ -17,6 +17,7 @@ tracing.workspace = true
 insta.workspace = true
 moa-testkit = { path = "../moa-testkit" }
 proptest.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

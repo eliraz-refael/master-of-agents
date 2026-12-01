@@ -3,6 +3,7 @@
 pub mod client;
 pub mod conf;
 mod parse;
+pub mod whole;
 
 pub use moa_core::tmux::cmd::Cmd;
 pub use moa_core::tmux::mailbox::Mailbox;

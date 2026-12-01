@@ -1473,6 +1473,7 @@ dependencies = [
  "moa-platform",
  "moa-testkit",
  "proptest",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

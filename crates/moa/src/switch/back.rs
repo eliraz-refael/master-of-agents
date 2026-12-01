@@ -1613,14 +1613,14 @@ impl PaneRow {
 
 /// Every pane of `b`'s server, or `None` when no server runs.
 fn list_panes(server: &Server, b: &BrainName) -> Result<Option<Vec<PaneRow>>, String> {
-    let listed = match server.run(&["list-panes", "-a", "-F", ROW_FORMAT]) {
-        Ok(text) => text,
+    let listed = match server.listed(&["list-panes", "-a", "-F"], ROW_FORMAT) {
+        Ok(lines) => lines,
         Err(line) if no_server(&line) => return Ok(None),
         Err(_) => return Err(format!("the {b} brain's terminal server couldn't be read")),
     };
     Ok(Some(
         listed
-            .lines()
+            .iter()
             .filter_map(|l| {
                 let f: Vec<&str> = l.splitn(11, '\t').collect();
                 if f.len() < 11 {

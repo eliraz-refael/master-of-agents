@@ -567,6 +567,10 @@ impl Actor {
                 );
                 self.back_off(tried);
             }
+            Err(ConnectError::Cut) => {
+                tracing::info!("the terminal server cut the link's first answer short");
+                self.back_off(tried);
+            }
             // A slow server is tried again, as one that turned the link away is.
             Err(ConnectError::TimedOut) => {
                 tracing::info!("the terminal server didn't answer the link in time");

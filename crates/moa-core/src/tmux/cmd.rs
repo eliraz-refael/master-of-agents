@@ -212,6 +212,44 @@ impl Cmd {
         self.parts.is_some() || self.name == "source-file"
     }
 
+    /// Where the format of this command's answer sits among its arguments: `-F`'s value for
+    /// a listing or a `new-window`, or `display-message -p`'s message. `None` when it prints
+    /// none, or when the format expands nothing (a ping's fixed text): tmux cuts only an
+    /// expansion short.
+    pub fn printed_format(&self) -> Option<usize> {
+        if self.parts.is_some() {
+            return None;
+        }
+        let (flags, first) = flags_of(self.name, &self.args);
+        let at = match self.name {
+            "list-sessions" | "list-panes" | "list-clients" => flags.get("-F").copied(),
+            "new-window" if flags.contains_key("-P") => flags.get("-F").copied(),
+            "display-message" if flags.contains_key("-p") => {
+                (first + 1 == self.args.len()).then_some(first)
+            }
+            _ => None,
+        }?;
+        self.args.get(at)?.contains("#{").then_some(at)
+    }
+
+    /// Whether running this command again changes nothing: a listing or a `display-message
+    /// -p`, which only ask.
+    pub fn asks_only(&self) -> bool {
+        match self.name {
+            "list-sessions" | "list-panes" | "list-clients" => true,
+            "display-message" => flags_of(self.name, &self.args).0.contains_key("-p"),
+            _ => false,
+        }
+    }
+
+    /// This command with argument `i` replaced by `a`. Panics on a chain, like [`Cmd::arg`].
+    pub fn with_arg(&self, i: usize, a: impl Into<String>) -> Cmd {
+        assert!(self.parts.is_none(), "a chain takes no arguments");
+        let mut cmd = self.clone();
+        cmd.args[i] = a.into();
+        cmd
+    }
+
     /// Whether moa may send this command: for a chain, whether it may send every part.
     pub fn check(&self) -> Result<(), Refused> {
         if let Some(parts) = &self.parts {
@@ -457,6 +495,38 @@ fn check_respawn(args: &[String]) -> Result<(), Refused> {
         Some(word) if !word.starts_with('-') => Ok(()),
         _ => Err(Refused(RESPAWN)),
     }
+}
+
+/// The flags of `name` before its first argument that isn't one, each with where its value
+/// is (or where the flag is, for one that takes none), and where that first other argument
+/// is. Only the commands moa sends that print a format are known; another's flags all
+/// count as taking none.
+fn flags_of<'a>(
+    name: &str,
+    args: &'a [String],
+) -> (std::collections::BTreeMap<&'a str, usize>, usize) {
+    let valued: &[&str] = match name {
+        "new-window" => &["-c", "-e", "-F", "-n", "-t"],
+        "display-message" => &["-c", "-d", "-t"],
+        "list-sessions" | "list-panes" | "list-clients" => &["-F", "-f", "-t"],
+        _ => &[],
+    };
+    let mut flags = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match a.as_str() {
+            f if valued.contains(&f) => {
+                flags.insert(f, i + 1);
+                i += 2;
+            }
+            f if f.starts_with('-') && f.len() > 1 && f != "--" => {
+                flags.insert(f, i);
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    (flags, i.min(args.len()))
 }
 
 /// `new-window`'s flags, read up to the command it runs: `-d` (the user's view stays put)
@@ -845,5 +915,59 @@ mod tests {
         ] {
             assert_eq!(paste(args), Err(Refused(paste_text)), "{args:?}");
         }
+    }
+
+    /// The format tmux prints an answer in is found where tmux reads it: `-F`'s value
+    /// before a new window's command (whose own `-F` is its own), or `display-message -p`'s
+    /// message. A fixed text expands nothing and is left alone.
+    #[test]
+    fn printed_format_is_found_where_tmux_reads_it() {
+        let f = "#{pane_id}";
+        let cases: Vec<(Cmd, Option<usize>)> = vec![
+            (Cmd::new("list-panes").args(["-a", "-F", f]), Some(2)),
+            (Cmd::new("list-sessions").args(["-F", f]), Some(1)),
+            (Cmd::new("list-clients").args(["-F", "#{a} #{b}"]), Some(1)),
+            (Cmd::new("list-clients").args(["-F"]), None),
+            (Cmd::new("list-panes").args(["-a"]), None),
+            (new_window(&["-d", "-P", "-F", f]), Some(3)),
+            (new_window(&["-d", "-P"]).args(["-F", f]), None),
+            (new_window(&["-d", "-F", f]), None),
+            (
+                Cmd::new("display-message").args(["-p", "-t", "%5", f]),
+                Some(3),
+            ),
+            (Cmd::new("display-message").args(["-p", f]), Some(1)),
+            (Cmd::new("display-message").args(["-p", "moa:ping"]), None),
+            (Cmd::new("display-message").args(["-p", "-t", "%5"]), None),
+            (
+                Cmd::new("display-message").args(["-c", "c1", "-d", "4000", "-l", f]),
+                None,
+            ),
+            (Cmd::new("show-options").args(["-gqv", "@moa_ctl"]), None),
+            (
+                Cmd::chain(vec![Cmd::new("list-panes").args(["-F", f])]),
+                None,
+            ),
+        ];
+        for (cmd, at) in cases {
+            assert_eq!(cmd.printed_format(), at, "{}", cmd.line());
+        }
+        let marked = Cmd::new("list-panes")
+            .args(["-a", "-F", f])
+            .with_arg(2, "<#{pane_id}>");
+        assert_eq!(marked.argv(), ["-a", "-F", "<#{pane_id}>"]);
+    }
+
+    #[test]
+    fn only_a_listing_or_a_printed_message_asks_only() {
+        assert!(Cmd::new("list-panes").args(["-a", "-F", "x"]).asks_only());
+        assert!(Cmd::new("display-message").args(["-p", "x"]).asks_only());
+        assert!(
+            !Cmd::new("display-message")
+                .args(["-c", "c1", "x"])
+                .asks_only()
+        );
+        assert!(!new_window(&["-d", "-P", "-F", "x"]).asks_only());
+        assert!(!Cmd::chain(vec![Cmd::new("list-panes")]).asks_only());
     }
 }
