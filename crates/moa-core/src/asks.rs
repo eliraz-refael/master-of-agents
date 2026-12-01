@@ -980,14 +980,17 @@ fn expire_typed(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
 /// ([`takes_enter`]), whatever became of its ask meanwhile, so no text is left in the box. One
 /// held is never given up while its session is live in that tab, and nothing else is typed
 /// there until it goes ([`State::is_free`]); held past [`ASK_RECEIPT_MS`] it is logged, once.
-/// One whose session ended, or whose tab went to another, is forgotten. The sessions an
-/// Enter went to now.
+/// One whose session ended, or whose tab went to another while the link is up, is forgotten;
+/// with the link down, all wait for it. The sessions an Enter went to now.
 fn press_enters(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) -> BTreeSet<SessionId> {
     let mut cmds = Vec::new();
     let mut pressed = BTreeSet::new();
+    // With the link down no tab is known: a reconnect to the same server finds the text still
+    // in its box, so nothing is forgotten (or pressed) until the link is back.
+    let linked = state.tmux().conn().is_some();
     let mut typed = std::mem::take(&mut state.asks_mem.typed);
     typed.retain_mut(|t| {
-        if t.entered.is_some() {
+        if t.entered.is_some() || !linked {
             return true;
         }
         if !state.is_live(t.to) || bound_pane(state, t.to) != Some(t.pane) {

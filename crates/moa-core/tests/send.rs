@@ -385,6 +385,33 @@ fn no_second_prompt_is_pasted_while_an_enter_is_pending() {
     assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(3))]);
 }
 
+/// A held Enter outlives a link that drops and comes back to the same server: its text is
+/// still in the box, so it is pressed at the next Idle rather than forgotten.
+#[test]
+fn a_held_enter_survives_a_reconnect() {
+    let mut r = live_rig();
+    r.op(1, live::moa(), send_op("Kite", "first", None), live::T0);
+    r.hook(live::T0 + 200, live::KITE, menu());
+    assert!(live::typed(&r.fire(live::T0 + 500)).is_empty());
+    let down = TmuxIn::Down(moa_core::effect::Down::Lost);
+    moa_core::effect::handle_checked(
+        &mut r.st,
+        moa_core::effect::Input::Tmux(down),
+        live::now(live::T0 + SEC),
+    );
+    r.link_up(live::T0 + 2 * SEC);
+    // Still held: nothing else goes into Kite's box.
+    let fx = r.op(
+        1,
+        live::moa(),
+        send_op("Kite", "second", None),
+        live::T0 + 3 * SEC,
+    );
+    assert_eq!(ok_text(&fx), "queued for Kite");
+    let fx = r.stopped(live::T0 + 4 * SEC, live::KITE, "done");
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+}
+
 /// A queued send whose session ends before it is free is dropped, with a line.
 #[test]
 fn a_queued_send_to_a_session_that_ends_is_dropped() {
