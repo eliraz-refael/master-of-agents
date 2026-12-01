@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use moa_core::model::SuggestionAction;
+use moa_core::model::{SuggestionAction, TaskId};
 use moa_core::op::{Answer, NoParams, Op, TaskAdd, TaskSet};
 use moa_proto::cli::{Moactl, VERB_NAMES, VerbCtx, parse_action, parse_command};
 
@@ -451,6 +451,29 @@ fn sleep_parses_to_session_sleep() {
 }
 
 #[test]
+fn task_add_under_a_parent() {
+    assert_eq!(
+        op(&[
+            "task", "add", "Lantern", "Find", "a", "supplier", "--under", "12"
+        ]),
+        Op::TaskAdd(TaskAdd {
+            project: "Lantern".into(),
+            title: "Find a supplier".into(),
+            under: Some(TaskId(12)),
+            ..Default::default()
+        })
+    );
+    let usage = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]";
+    for bad in ["x", "", "1.5"] {
+        assert_eq!(
+            err(&["task", "add", "Lantern", "x", "--under", bad]),
+            usage,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn usage_errors_are_the_spikes() {
     assert_eq!(
         err(&["task", "set", "x"]),
@@ -458,7 +481,7 @@ fn usage_errors_are_the_spikes() {
     );
     assert_eq!(
         err(&["task", "add", "Lantern"]),
-        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S]"
+        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]"
     );
     assert_eq!(
         err(&["group", "rename", "A"]),

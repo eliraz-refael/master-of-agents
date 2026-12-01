@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 use moa_core::change::Change;
 use moa_core::config::BrainName;
 use moa_core::effect::{Effect, Input, handle_checked, reply_of};
-use moa_core::model::{Priority, TaskId, TaskStatus, Who};
+use moa_core::model::{HistoryKind, Priority, TaskId, TaskStatus, Who};
 use moa_core::op::{ConnId, Done, Op, OpError, ReqId, TaskAdd, TaskSet};
 use moa_core::state::{CallerInfo, LoadNote, State};
 use moa_core::{Now, UtcMs};
@@ -663,6 +663,287 @@ fn a_task_with_an_unknown_value_is_not_edited() {
     insta::assert_snapshot!("unknown_task", e.as_ref().unwrap_err().0);
     assert!(!persisted(&fx));
     assert_eq!(task(&st, 3).status, TaskStatus::Blocked);
+}
+
+// ---------- steps and last movement ----------
+
+fn step_under(parent: i64, project: &str, title: &str) -> Op {
+    Op::TaskAdd(TaskAdd {
+        under: Some(TaskId(parent)),
+        ..task_add(project, title)
+    })
+}
+
+fn status_op(id: i64, status: &str) -> Op {
+    Op::TaskSet(TaskSet {
+        status: s(status),
+        ..task_set(id)
+    })
+}
+
+/// Task `id`'s history rows, oldest first.
+fn history(st: &State, id: i64) -> Vec<(HistoryKind, Option<String>)> {
+    let mut rows: Vec<_> = st
+        .history_of(TaskId(id), 100)
+        .into_iter()
+        .map(|e| (e.kind, e.detail.clone()))
+        .collect();
+    rows.reverse();
+    rows
+}
+
+/// `now`, `minutes` later on the same local day.
+fn later(now: &Now, minutes: i64) -> Now {
+    let mut n = now.clone();
+    n.wall = UtcMs(now.wall.0 + minutes * 60_000);
+    n
+}
+
+fn commits(fx: &[Effect]) -> usize {
+    fx.iter()
+        .filter(|e| matches!(e, Effect::Persist(_)))
+        .count()
+}
+
+#[test]
+fn a_step_is_added_under_its_parent() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = task(&st, 1);
+    assert_ne!(before.moved_at, now.wall);
+    let fx = effects(&mut st, step_under(1, " lantern ", "Find a supplier"), &now);
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap().text,
+        "task #6 added"
+    );
+    assert_eq!(commits(&fx), 1);
+    let step = task(&st, 6);
+    assert_eq!(step.parent_id, Some(TaskId(1)));
+    assert_eq!(step.project_id, before.project_id);
+    assert_eq!(step.moved_at, now.wall);
+    let parent = task(&st, 1);
+    assert_eq!(parent.moved_at, now.wall);
+    assert_eq!(parent.status, before.status);
+    assert_eq!(parent.parent_id, None);
+    assert_eq!(history(&st, 1), [(HistoryKind::BrokeDown, s("step 6"))]);
+    assert!(history(&st, 6).is_empty());
+    let steps: Vec<TaskId> = st.steps_of(TaskId(1)).iter().map(|t| t.id).collect();
+    assert_eq!(steps, [TaskId(6)]);
+}
+
+#[test]
+fn a_step_under_a_step_is_refused() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    let fx = effects(&mut st, step_under(6, "Lantern", "Call them"), &now);
+    let e = reply_of(&fx).unwrap().as_ref().unwrap_err().0.clone();
+    assert!(e.contains("steps are one level deep"), "{e}");
+    assert!(!persisted(&fx));
+    assert_eq!(st.tasks().count(), 6);
+    assert_eq!(history(&st, 1).len(), 1);
+    assert!(history(&st, 6).is_empty());
+}
+
+#[test]
+fn a_step_in_another_project_is_refused() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let moved = task(&st, 1).moved_at;
+    // Task 1 is in Lantern; task 5 has no project.
+    for (parent, project) in [(1, "Tidepool"), (5, "Lantern")] {
+        let fx = effects(&mut st, step_under(parent, project, "x"), &now);
+        let e = reply_of(&fx).unwrap().as_ref().unwrap_err().0.clone();
+        assert!(e.contains("a step stays in its parent's project"), "{e}");
+        assert!(!persisted(&fx));
+    }
+    // A parent that isn't there, or is closed (2 is done, 4 dropped), is refused too.
+    for (parent, project) in [(99, "Lantern"), (2, "Lantern"), (4, "Driftwood")] {
+        let fx = effects(&mut st, step_under(parent, project, "x"), &now);
+        assert!(reply_of(&fx).unwrap().is_err(), "#{parent}");
+        assert!(!persisted(&fx), "#{parent}");
+    }
+    assert_eq!(
+        err(&mut st, step_under(99, "Lantern", "x"), &now),
+        "no task #99"
+    );
+    assert_eq!(st.tasks().count(), 5);
+    assert_eq!(task(&st, 1).moved_at, moved);
+    assert!(history(&st, 1).is_empty());
+}
+
+#[test]
+fn the_last_step_done_closes_the_parent() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &now);
+    ok(&mut st, status_op(6, "dropped"), &later(&now, 1));
+    assert_eq!(task(&st, 1).status, TaskStatus::Todo);
+    assert_eq!(task(&st, 1).moved_at, now.wall);
+
+    let then = later(&now, 2);
+    let fx = effects(&mut st, status_op(7, "done"), &then);
+    assert!(reply_of(&fx).unwrap().is_ok());
+    // The parent closes in the same commit as its last step.
+    assert_eq!(commits(&fx), 1);
+    let parent = task(&st, 1);
+    assert_eq!(parent.status, TaskStatus::Done);
+    assert_eq!(parent.done_at, Some(then.wall));
+    assert_eq!(parent.moved_at, then.wall);
+    let step = task(&st, 7);
+    assert_eq!(
+        (step.status, step.done_at),
+        (TaskStatus::Done, Some(then.wall))
+    );
+    assert_eq!(step.moved_at, then.wall);
+}
+
+#[test]
+fn all_steps_dropped_leaves_the_parent_open() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &now);
+    ok(&mut st, status_op(6, "dropped"), &later(&now, 1));
+    ok(&mut st, status_op(7, "dropped"), &later(&now, 2));
+    let parent = task(&st, 1);
+    assert_eq!((parent.status, parent.done_at), (TaskStatus::Todo, None));
+    assert_eq!(parent.moved_at, now.wall);
+}
+
+#[test]
+fn closing_a_parent_drops_its_open_steps() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Unpack"), &now);
+    ok(&mut st, status_op(6, "done"), &now);
+    // One step done and two open: the parent stays open.
+    assert_eq!(task(&st, 1).status, TaskStatus::Todo);
+
+    let then = later(&now, 5);
+    let fx = effects(&mut st, status_op(1, "done"), &then);
+    assert!(reply_of(&fx).unwrap().is_ok());
+    assert_eq!(commits(&fx), 1);
+    assert_eq!(task(&st, 1).status, TaskStatus::Done);
+    // The done step stays done, as it was.
+    let done = task(&st, 6);
+    assert_eq!(
+        (done.status, done.done_at),
+        (TaskStatus::Done, Some(now.wall))
+    );
+    assert_eq!(done.moved_at, now.wall);
+    for id in [7, 8] {
+        let t = task(&st, id);
+        assert_eq!(t.status, TaskStatus::Dropped, "#{id}");
+        assert_eq!(
+            (t.done_at, t.moved_at),
+            (Some(then.wall), then.wall),
+            "#{id}"
+        );
+        // Dropped along with the parent, not pruned on their own.
+        assert!(history(&st, id).is_empty(), "#{id}");
+    }
+
+    // A parent dropped drops its open steps too.
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Paint the case")),
+        &now,
+    );
+    ok(&mut st, step_under(9, "Lantern", "Buy paint"), &now);
+    ok(&mut st, status_op(9, "dropped"), &then);
+    assert_eq!(task(&st, 10).status, TaskStatus::Dropped);
+    assert_eq!(history(&st, 9).last(), Some(&(HistoryKind::Pruned, None)));
+    assert!(history(&st, 10).is_empty());
+}
+
+#[test]
+fn moved_at_moves_only_on_status_title_or_who() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, Op::TaskAdd(task_add("Lantern", "Solder")), &now);
+    assert_eq!(task(&st, 6).moved_at, now.wall);
+
+    let t1 = later(&now, 1);
+    for op in [
+        TaskSet {
+            priority: s("p0"),
+            ..task_set(6)
+        },
+        TaskSet {
+            today: true,
+            ..task_set(6)
+        },
+        TaskSet {
+            due: s("fri"),
+            ..task_set(6)
+        },
+        TaskSet {
+            note: s("use the fine tip"),
+            ..task_set(6)
+        },
+    ] {
+        ok(&mut st, Op::TaskSet(op), &t1);
+    }
+    let t = task(&st, 6);
+    assert_eq!(t.updated_at, t1.wall);
+    assert_eq!(t.moved_at, now.wall);
+
+    let t2 = later(&now, 2);
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            title: s("Solder the board"),
+            ..task_set(6)
+        }),
+        &t2,
+    );
+    assert_eq!(task(&st, 6).moved_at, t2.wall);
+
+    let t3 = later(&now, 3);
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            who: s("agent"),
+            ..task_set(6)
+        }),
+        &t3,
+    );
+    assert_eq!(task(&st, 6).moved_at, t3.wall);
+
+    let t4 = later(&now, 4);
+    ok(&mut st, status_op(6, "active"), &t4);
+    assert_eq!(task(&st, 6).moved_at, t4.wall);
+
+    // The same title, who and status again move nothing.
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            title: s("Solder the board"),
+            who: s("agent"),
+            status: s("active"),
+            ..task_set(6)
+        }),
+        &later(&now, 5),
+    );
+    assert_eq!(task(&st, 6).moved_at, t4.wall);
+}
+
+#[test]
+fn dropping_a_task_writes_pruned() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let fx = effects(&mut st, status_op(1, "dropped"), &now);
+    assert_eq!(commits(&fx), 1);
+    assert_eq!(history(&st, 1), [(HistoryKind::Pruned, None)]);
+    // Done isn't pruned, and a task already dropped isn't pruned again.
+    ok(&mut st, status_op(3, "done"), &now);
+    assert!(history(&st, 3).is_empty());
+    ok(&mut st, status_op(4, "dropped"), &now);
+    assert!(history(&st, 4).is_empty());
 }
 
 // ---------- notes ----------

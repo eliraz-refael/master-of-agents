@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::central::wire::PermKind;
 use crate::layout::Leaf;
+use crate::model::TaskId;
 use crate::panel::View;
 
 /// A client connection, as the daemon numbers them.
@@ -453,7 +454,7 @@ impl<'de> Deserialize<'de> for NoParams {
     }
 }
 
-/// `task add`'s arguments, all the user's raw text.
+/// `task add`'s arguments, all the user's raw text but `under`, the parent's id.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskAdd {
@@ -475,6 +476,10 @@ pub struct TaskAdd {
     pub note: Option<String>,
     #[serde(default)]
     pub priority: Option<String>,
+    /// The parent, for a step (`--under ID`).
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<i64>"))]
+    pub under: Option<TaskId>,
 }
 
 /// `task set`'s arguments. `Some("")` clears `due`, `priority`, `session`, `note` and

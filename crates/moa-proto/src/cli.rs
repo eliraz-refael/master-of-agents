@@ -11,7 +11,7 @@ use clap::builder::PossibleValuesParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use moa_core::console;
 use moa_core::layout::{LEAVES, Leaf};
-use moa_core::model::{ACTION_VERBS, SuggestionAction};
+use moa_core::model::{ACTION_VERBS, SuggestionAction, TaskId};
 use moa_core::op::{ADOPT_USAGE, Answer, NoParams, Op, SLEEP_USAGE, TaskAdd, TaskSet};
 use moa_core::terminals::parse_after;
 use moa_core::tmux::ids::PaneId;
@@ -162,6 +162,9 @@ pub enum Verb {
         all: bool,
         #[arg(long, value_parser = priority())]
         priority: Option<String>,
+        // `task add`: the parent task's id, for a step.
+        #[arg(long, value_name = "ID")]
+        under: Option<String>,
     },
     /// Propose something; each --do is a button action.
     Suggest {
@@ -328,7 +331,7 @@ impl fmt::Display for VerbError {
 impl std::error::Error for VerbError {}
 
 const GROUP_USAGE: &str = "moactl group add PATH | group rename OLD NEW | group rm PATH";
-const TASK_ADD_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S]";
+const TASK_ADD_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]";
 const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
@@ -488,6 +491,7 @@ impl Verb {
                 note,
                 all,
                 priority,
+                under,
             } => match op {
                 TaskOp::Ls => Op::TaskLs {
                     project: args.first().cloned(),
@@ -497,6 +501,13 @@ impl Verb {
                     if args.len() < 2 {
                         return usage(TASK_ADD_USAGE);
                     }
+                    let under = match under {
+                        Some(u) => match u.parse::<i64>() {
+                            Ok(id) => Some(TaskId(id)),
+                            Err(_) => return usage(TASK_ADD_USAGE),
+                        },
+                        None => None,
+                    };
                     Op::TaskAdd(TaskAdd {
                         project: args[0].clone(),
                         title: args[1..].join(" "),
@@ -508,6 +519,7 @@ impl Verb {
                         session: session.clone(),
                         note: note.clone(),
                         priority: priority.clone(),
+                        under,
                     })
                 }
                 TaskOp::Set => {

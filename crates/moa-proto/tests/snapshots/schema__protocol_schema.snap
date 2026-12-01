@@ -1,5 +1,6 @@
 ---
 source: crates/moa-proto/tests/schema.rs
+assertion_line: 19
 expression: all
 ---
 {
@@ -1748,7 +1749,7 @@ expression: all
         ]
       },
       "TaskAdd": {
-        "description": "`task add`'s arguments, all the user's raw text.",
+        "description": "`task add`'s arguments, all the user's raw text but `under`, the parent's id.",
         "type": "object",
         "properties": {
           "project": {
@@ -1808,6 +1809,15 @@ expression: all
               "string",
               "null"
             ],
+            "default": null
+          },
+          "under": {
+            "description": "The parent, for a step (`--under ID`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
             "default": null
           }
         },

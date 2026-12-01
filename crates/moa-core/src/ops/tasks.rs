@@ -12,7 +12,10 @@ use crate::activity;
 use crate::change::Change;
 use crate::core::Tx;
 use crate::due::{Due, parse_due};
-use crate::model::{Note, NoteId, NoteKind, Priority, SessionId, Task, TaskId, TaskStatus, Who};
+use crate::model::{
+    HistoryKind, Note, NoteId, NoteKind, Priority, ProjectId, SessionId, Task, TaskEvent, TaskId,
+    TaskStatus, Who,
+};
 use crate::op::{Done, OpError, TaskAdd, TaskSet};
 use crate::state::{State, Table};
 
@@ -54,6 +57,90 @@ fn parse_due_text(text: &str, now: &Now) -> Result<Option<Date>, OpError> {
         Due::Clear => Ok(None),
         Due::On(d) => Ok(Some(d)),
     }
+}
+
+/// A `task_history` row for task `task`, at `now`.
+pub(crate) fn history_row(
+    state: &State,
+    tx: &mut Tx,
+    now: &Now,
+    task: TaskId,
+    kind: HistoryKind,
+    detail: Option<String>,
+) -> Change {
+    Change::TaskEvent(TaskEvent {
+        id: tx.next_id(state, Table::TaskHistory),
+        task_id: task,
+        at: now.wall,
+        kind,
+        detail,
+    })
+}
+
+/// The parent a step goes under: there, open, not a step itself, and in the step's project.
+fn parent_for_step(state: &State, id: TaskId, project_id: ProjectId) -> Result<Task, OpError> {
+    let parent = state
+        .tasks
+        .get(&id)
+        .ok_or_else(|| OpError(format!("no task #{id}")))?;
+    if parent.parent_id.is_some() {
+        return Err(OpError(format!(
+            "task #{id} is a step; steps are one level deep"
+        )));
+    }
+    if !parent.status.is_open() {
+        return Err(OpError(format!(
+            "task #{id} is {}; a step goes under an open task",
+            parent.status
+        )));
+    }
+    if parent.project_id != Some(project_id) {
+        let theirs = match parent.project_id.and_then(|p| state.projects.get(&p)) {
+            Some(p) => format!("task #{id} is in {}", p.name),
+            None => format!("task #{id} has no project"),
+        };
+        return Err(OpError(format!(
+            "a step stays in its parent's project: {theirs}"
+        )));
+    }
+    Ok(parent.clone())
+}
+
+/// `t` closed as of `now`: its open steps are dropped, and a step that was the last open one
+/// closes its parent if any step is done. The steps and parent as changed.
+fn close_follows(state: &State, now: &Now, t: &Task) -> Vec<Change> {
+    let mut changes = Vec::new();
+    if t.status.is_open() {
+        return changes;
+    }
+    for step in state.steps_of(t.id) {
+        if step.status.is_open() {
+            let mut s = step.clone();
+            s.status = TaskStatus::Dropped;
+            s.done_at = Some(now.wall);
+            s.moved_at = now.wall;
+            s.updated_at = now.wall;
+            changes.push(Change::Task(s));
+        }
+    }
+    let parent = t.parent_id.and_then(|p| state.tasks.get(&p));
+    if let Some(parent) = parent.filter(|p| p.status.is_open()) {
+        // `state` still holds `t` as it was.
+        let statuses: Vec<TaskStatus> = state
+            .steps_of(parent.id)
+            .iter()
+            .map(|s| if s.id == t.id { t.status } else { s.status })
+            .collect();
+        if statuses.iter().all(|s| !s.is_open()) && statuses.contains(&TaskStatus::Done) {
+            let mut p = parent.clone();
+            p.status = TaskStatus::Done;
+            p.done_at = Some(now.wall);
+            p.moved_at = now.wall;
+            p.updated_at = now.wall;
+            changes.push(Change::Task(p));
+        }
+    }
+    changes
 }
 
 /// The row, with its project's name beside it.
@@ -152,6 +239,10 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
     if a.title.trim().is_empty() {
         return Err(OpError("a task needs a title".into()));
     }
+    let parent = a
+        .under
+        .map(|id| parent_for_step(state, id, project_id))
+        .transpose()?;
     let blocked_on = non_empty(&a.blocked_on).map(str::to_string);
     // An empty flag is unset, as for every other optional field here.
     let status = match non_empty(&a.status) {
@@ -191,7 +282,7 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
         created_at: now.wall,
         updated_at: now.wall,
         done_at: (status == TaskStatus::Done).then_some(now.wall),
-        parent_id: None,
+        parent_id: parent.as_ref().map(|p| p.id),
         moved_at: now.wall,
         look_at: None,
     };
@@ -202,7 +293,25 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
         activity::new_task(&task.title, Some(&project_name)),
     );
     let data = row_json(state, &task);
-    tx.commit(state, vec![Change::Task(task), row])?;
+    let mut changes = vec![Change::Task(task)];
+    // A step added moves its parent.
+    if let Some(mut p) = parent {
+        p.moved_at = now.wall;
+        p.updated_at = now.wall;
+        let pid = p.id;
+        changes.push(Change::Task(p));
+        let detail = Some(format!("step {id}"));
+        changes.push(history_row(
+            state,
+            tx,
+            now,
+            pid,
+            HistoryKind::BrokeDown,
+            detail,
+        ));
+    }
+    changes.push(row);
+    tx.commit(state, changes)?;
     Ok(Done {
         text: format!("task #{id} added"),
         data,
@@ -280,6 +389,10 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
     if t.status != old.status {
         t.done_at = (t.status == TaskStatus::Done).then_some(now.wall);
     }
+    // Bookkeeping (priority, today, due, note, session) doesn't move a task.
+    if t.status != old.status || t.title != old.title || t.who != old.who {
+        t.moved_at = now.wall;
+    }
 
     let mut changes = Vec::new();
     if t != old {
@@ -289,6 +402,10 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
             // The title as it was before this call.
             let text = activity::task_status(&old.title, old.status.as_str(), t.status.as_str());
             changes.push(brain_row(state, tx, now, text));
+            if t.status == TaskStatus::Dropped {
+                changes.push(history_row(state, tx, now, t.id, HistoryKind::Pruned, None));
+            }
+            changes.extend(close_follows(state, now, &t));
         }
         if t.today.is_some() && t.today != old.today {
             let text = activity::added_to_today(&t.title);
