@@ -122,6 +122,7 @@ impl TempBrain {
             ("SHELL".into(), "/bin/sh".into()),
         ];
         env.extend(std::env::var_os("TZDIR").map(|d| ("TZDIR".into(), d)));
+        env.extend(std::env::var_os("MOA_LOG").map(|d| ("MOA_LOG".into(), d)));
         env
     }
 
@@ -231,7 +232,8 @@ impl TempBrain {
     /// message: the daemon's lines carry ids and counts only, never a record's text.
     pub fn log_tail(&self, brain: &str, n: usize) -> String {
         let paths = self.paths();
-        [paths.log(brain), paths.stderr_log(brain)]
+        let n = n.max(400);
+        [paths.log(brain), paths.stderr_log(brain), paths.log_dir().join("panel.log")]
             .iter()
             .map(|path| {
                 let text = fs::read_to_string(path).unwrap_or_else(|e| format!("({e})\n"));

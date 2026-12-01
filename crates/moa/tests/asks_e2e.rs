@@ -91,6 +91,7 @@ impl Cockpit {
     /// moa's agent is up, so nothing an ask does later has to start it.
     #[track_caller]
     fn moa_up(&self) {
+        eprintln!("probe: {} moa_up", probe_now());
         tmux(&self.tb, &["send-keys", "-t", &self.console, "-l", "hello"]);
         tmux(&self.tb, &["send-keys", "-t", &self.console, "Enter"]);
         self.shows(&self.console, &[HELLO, "● ready"]);

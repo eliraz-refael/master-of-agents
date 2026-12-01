@@ -66,6 +66,7 @@ impl Console {
 
     /// `text` typed as is, then Enter.
     fn say(&self, text: &str) {
+        eprintln!("probe: {} say {text:?}", probe_now());
         tmux(&self.tb, &["send-keys", "-t", &self.pane, "-l", text]);
         self.keys(&["Enter"]);
     }

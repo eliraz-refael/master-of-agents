@@ -656,6 +656,7 @@ pub fn panes_of(tb: &TempBrain, target: &str) -> Vec<PaneRow> {
     list.lines()
         .map(|l| {
             let f: Vec<&str> = l.splitn(10, '\t').collect();
+            assert!(f.len() == 10, "probe: short list-panes line {l:?} in {list:?}");
             let n = |i: usize| f[i].parse::<u32>().unwrap_or_else(|_| panic!("{l}"));
             PaneRow {
                 id: f[0].to_string(),
@@ -1042,6 +1043,12 @@ pub fn console_linked(tb: &TempBrain, pane: &str) {
         "{pane} never took a line (linked, its input drawn)\n{}",
         tab_shows(tb, pane)
     );
+    eprintln!("probe: {} console_linked passed", probe_now());
+}
+
+#[allow(dead_code)]
+pub fn probe_now() -> String {
+    jiff::Timestamp::now().to_string()
 }
 
 /// Ctrl-c, typed on a terminal.

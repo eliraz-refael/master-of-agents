@@ -650,6 +650,7 @@ impl Loop {
     /// Starts a connect, as the first ops say from the panel's view and folder now. Only
     /// the first connect may start the daemon.
     fn connect(&mut self, waited: usize) {
+        self.log(&format!("probe: connect waited={waited} linked_once={}", self.linked_once));
         let here = self.here();
         let (pane, placed) = (self.opts.pane, self.placed());
         let first = if self.opts.once {
@@ -696,6 +697,17 @@ impl Loop {
         match self.opts.once {
             true => ONCE_MISMATCH,
             false => MISMATCH,
+        }
+    }
+
+    fn probe_link(&self) -> &'static str {
+        match &self.link {
+            Link::Connecting { .. } => "connecting",
+            Link::Up { .. } => "up",
+            Link::Waiting { .. } => "waiting",
+            Link::Down(_) => "down",
+            Link::Following { .. } => "following",
+            Link::Mismatch(_) => "mismatch",
         }
     }
 
@@ -753,7 +765,10 @@ impl Loop {
                         live.send(Op::UiClose(NoParams));
                     }
                 }
-                Out::Send(op) => match &mut self.link {
+                Out::Send(op) => {
+                    let probe = format!("probe: send {:?} link={}", std::mem::discriminant(&op), self.probe_link());
+                    self.log(&probe);
+                    match &mut self.link {
                     Link::Up { live, .. } => {
                         let tag = live.send(op);
                         self.asked.insert(tag);
@@ -766,7 +781,7 @@ impl Loop {
                         let line = self.link_line();
                         self.panel.note(line.as_deref().unwrap_or(CONNECTING));
                     }
-                },
+                }},
             }
         }
         false
@@ -823,7 +838,11 @@ impl Loop {
         let ctx = self.ctx();
         let redraw = match event {
             Event::Key(k) => {
+                if matches!(k.code, crossterm::event::KeyCode::Enter) {
+                    self.log(&format!("probe: key Enter {k:?} link={}", self.probe_link()));
+                }
                 let Some(key) = key_of(k) else {
+                    self.log(&format!("probe: key dropped {k:?}"));
                     return Turn::Go(false);
                 };
                 // Ctrl-c is the panel's however the connection is (L14). A cancel gives the
@@ -929,6 +948,7 @@ impl Loop {
                 self.closing |= self.act(out.into_iter().collect());
             }
             LiveMsg::Closed => {
+                self.log("probe: connection closed");
                 // No reply still owed will come: a pick or a console request waiting on one
                 // is forgotten.
                 self.asked.clear();
@@ -948,6 +968,7 @@ impl Loop {
     /// A popup doesn't wait: it is open only while you look at it, so it says moa is down
     /// at once (giving up, as `panel.log` says), and a key closes it.
     fn wait(&mut self, waited: usize) {
+        self.log(&format!("probe: wait {waited}"));
         if self.opts.once {
             self.link = Link::Down(None);
             self.panel.note(ONCE_DOWN);
@@ -986,6 +1007,12 @@ impl Loop {
             _ => (0, None),
         };
         self.first_ended = true;
+        self.log(&format!("probe: linked ok={} waited={waited}", match &result {
+            Ok(l) => format!("true refused={:?}", l.refused),
+            Err(Failed::Follow { build, .. }) => format!("follow {build}"),
+            Err(Failed::Mismatch(_)) => "mismatch".into(),
+            Err(Failed::Down(line)) => format!("down {line}"),
+        }));
         match result {
             Ok(linked) => {
                 self.data = Data::default();
