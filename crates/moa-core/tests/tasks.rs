@@ -797,6 +797,14 @@ fn the_last_step_done_closes_the_parent() {
         (TaskStatus::Done, Some(then.wall))
     );
     assert_eq!(step.moved_at, then.wall);
+    // The parent's close is written as a hand `set` writes it.
+    assert_eq!(
+        activity_texts(&fx),
+        [
+            "task \"Pay\": todo → done",
+            "task \"Order the dimmer board\": todo → done"
+        ]
+    );
 }
 
 #[test]
@@ -828,6 +836,14 @@ fn closing_a_parent_drops_its_open_steps() {
     assert!(reply_of(&fx).unwrap().is_ok());
     assert_eq!(commits(&fx), 1);
     assert_eq!(task(&st, 1).status, TaskStatus::Done);
+    assert_eq!(
+        activity_texts(&fx),
+        [
+            "task \"Order the dimmer board\": todo → done",
+            "task \"Pay\": todo → dropped",
+            "task \"Unpack\": todo → dropped"
+        ]
+    );
     // The done step stays done, as it was.
     let done = task(&st, 6);
     assert_eq!(
@@ -838,11 +854,8 @@ fn closing_a_parent_drops_its_open_steps() {
     for id in [7, 8] {
         let t = task(&st, id);
         assert_eq!(t.status, TaskStatus::Dropped, "#{id}");
-        assert_eq!(
-            (t.done_at, t.moved_at),
-            (Some(then.wall), then.wall),
-            "#{id}"
-        );
+        // As a step dropped by hand: no `done_at`.
+        assert_eq!((t.done_at, t.moved_at), (None, then.wall), "#{id}");
         // Dropped along with the parent, not pruned on their own.
         assert!(history(&st, id).is_empty(), "#{id}");
     }
@@ -858,6 +871,165 @@ fn closing_a_parent_drops_its_open_steps() {
     assert_eq!(task(&st, 10).status, TaskStatus::Dropped);
     assert_eq!(history(&st, 9).last(), Some(&(HistoryKind::Pruned, None)));
     assert!(history(&st, 10).is_empty());
+}
+
+#[test]
+fn reopening_a_step_reopens_its_closed_parent() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &now);
+    ok(&mut st, status_op(6, "done"), &now);
+    ok(&mut st, status_op(7, "done"), &now);
+    assert_eq!(task(&st, 1).status, TaskStatus::Done);
+
+    let then = later(&now, 3);
+    let fx = effects(&mut st, status_op(7, "active"), &then);
+    assert!(reply_of(&fx).unwrap().is_ok());
+    assert_eq!(commits(&fx), 1);
+    let parent = task(&st, 1);
+    assert_eq!(parent.status, TaskStatus::Todo);
+    assert_eq!((parent.done_at, parent.moved_at), (None, then.wall));
+    assert_eq!(
+        activity_texts(&fx),
+        [
+            "task \"Pay\": done → active",
+            "task \"Order the dimmer board\": done → todo"
+        ]
+    );
+
+    // A dropped parent reopens too, from a step it dropped.
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Paint the case")),
+        &now,
+    );
+    ok(&mut st, step_under(8, "Lantern", "Buy paint"), &now);
+    ok(&mut st, status_op(8, "dropped"), &now);
+    assert_eq!(task(&st, 9).status, TaskStatus::Dropped);
+    let fx = effects(&mut st, status_op(9, "todo"), &then);
+    assert_eq!(commits(&fx), 1);
+    let parent = task(&st, 8);
+    assert_eq!(parent.status, TaskStatus::Todo);
+    assert_eq!((parent.done_at, parent.moved_at), (None, then.wall));
+    assert_eq!(
+        activity_texts(&fx),
+        [
+            "task \"Buy paint\": dropped → todo",
+            "task \"Paint the case\": dropped → todo"
+        ]
+    );
+
+    // A step reopened under an open parent leaves it alone.
+    let before = task(&st, 1);
+    let fx = effects(&mut st, status_op(6, "active"), &later(&now, 4));
+    assert_eq!(task(&st, 1), before);
+    assert_eq!(
+        activity_texts(&fx),
+        ["task \"Find a supplier\": done → active"]
+    );
+}
+
+#[test]
+fn adding_a_done_step_can_close_the_parent() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, status_op(6, "dropped"), &now);
+    // A dropped step added beside a dropped one: nothing is done, the parent stays open.
+    ok(
+        &mut st,
+        Op::TaskAdd(TaskAdd {
+            status: s("dropped"),
+            ..TaskAdd {
+                under: Some(TaskId(1)),
+                ..task_add("Lantern", "Ask around")
+            }
+        }),
+        &now,
+    );
+    assert_eq!(task(&st, 1).status, TaskStatus::Todo);
+
+    let then = later(&now, 2);
+    let fx = effects(
+        &mut st,
+        Op::TaskAdd(TaskAdd {
+            status: s("done"),
+            ..TaskAdd {
+                under: Some(TaskId(1)),
+                ..task_add("Lantern", "Bought one")
+            }
+        }),
+        &then,
+    );
+    assert!(reply_of(&fx).unwrap().is_ok());
+    assert_eq!(commits(&fx), 1);
+    let parent = task(&st, 1);
+    assert_eq!(parent.status, TaskStatus::Done);
+    assert_eq!(
+        (parent.done_at, parent.moved_at),
+        (Some(then.wall), then.wall)
+    );
+    assert_eq!(
+        activity_texts(&fx),
+        [
+            "new task \"Bought one\" in Lantern",
+            "task \"Order the dimmer board\": todo → done"
+        ]
+    );
+    assert_eq!(
+        history(&st, 1).last(),
+        Some(&(HistoryKind::BrokeDown, s("step 8")))
+    );
+
+    // A done step added beside an open one leaves the parent open.
+    ok(
+        &mut st,
+        Op::TaskAdd(task_add("Lantern", "Paint the case")),
+        &now,
+    );
+    ok(&mut st, step_under(9, "Lantern", "Buy paint"), &now);
+    ok(
+        &mut st,
+        Op::TaskAdd(TaskAdd {
+            status: s("done"),
+            ..TaskAdd {
+                under: Some(TaskId(9)),
+                ..task_add("Lantern", "Sand it")
+            }
+        }),
+        &now,
+    );
+    assert_eq!(task(&st, 9).status, TaskStatus::Todo);
+}
+
+#[test]
+fn a_closed_to_closed_step_edit_leaves_a_reopened_parent_alone() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, step_under(1, "Lantern", "Find a supplier"), &now);
+    ok(&mut st, step_under(1, "Lantern", "Pay"), &now);
+    ok(&mut st, status_op(6, "done"), &now);
+    ok(&mut st, status_op(7, "done"), &now);
+    assert_eq!(task(&st, 1).status, TaskStatus::Done);
+    // The user reopens the parent by hand; its steps stay closed.
+    ok(&mut st, status_op(1, "todo"), &later(&now, 1));
+    assert_eq!(task(&st, 1).status, TaskStatus::Todo);
+
+    let fx = effects(&mut st, status_op(7, "dropped"), &later(&now, 2));
+    assert!(reply_of(&fx).unwrap().is_ok());
+    ok(
+        &mut st,
+        Op::TaskSet(TaskSet {
+            title: s("Pay the supplier"),
+            ..task_set(6)
+        }),
+        &later(&now, 3),
+    );
+    let parent = task(&st, 1);
+    assert_eq!((parent.status, parent.done_at), (TaskStatus::Todo, None));
+    assert_eq!(parent.moved_at, later(&now, 1).wall);
+    assert_eq!(activity_texts(&fx), ["task \"Pay\": done → dropped"]);
 }
 
 #[test]

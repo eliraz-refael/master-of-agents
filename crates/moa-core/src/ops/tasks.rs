@@ -106,39 +106,55 @@ fn parent_for_step(state: &State, id: TaskId, project_id: ProjectId) -> Result<T
     Ok(parent.clone())
 }
 
-/// `t` closed as of `now`: its open steps are dropped, and a step that was the last open one
-/// closes its parent if any step is done. The steps and parent as changed.
-fn close_follows(state: &State, now: &Now, t: &Task) -> Vec<Change> {
+/// `task` moved to `status` by the core, written as a hand `task set` writes it: the row (with
+/// `done_at` only when done) and its activity row.
+fn moved_to(state: &State, tx: &mut Tx, now: &Now, task: &Task, status: TaskStatus) -> [Change; 2] {
+    let mut t = task.clone();
+    t.status = status;
+    t.done_at = (status == TaskStatus::Done).then_some(now.wall);
+    t.moved_at = now.wall;
+    t.updated_at = now.wall;
+    let text = activity::task_status(&task.title, task.status.as_str(), status.as_str());
+    [Change::Task(t), brain_row(state, tx, now, text)]
+}
+
+/// Whether `parent`'s steps, `step` as given (new or changed), are all closed and one is done.
+fn steps_done(state: &State, parent: TaskId, step: &Task) -> bool {
+    let mut statuses: Vec<TaskStatus> = state
+        .steps_of(parent)
+        .iter()
+        .filter(|s| s.id != step.id)
+        .map(|s| s.status)
+        .collect();
+    statuses.push(step.status);
+    statuses.iter().all(|s| !s.is_open()) && statuses.contains(&TaskStatus::Done)
+}
+
+/// What `t`'s status change from `old` does to its steps and parent. Open to closed: its open
+/// steps are dropped, and its open parent closes as done if every step is closed and one is
+/// done. Closed to open: its closed parent reopens as todo.
+fn status_follows(state: &State, tx: &mut Tx, now: &Now, old: &Task, t: &Task) -> Vec<Change> {
     let mut changes = Vec::new();
-    if t.status.is_open() {
-        return changes;
-    }
-    for step in state.steps_of(t.id) {
-        if step.status.is_open() {
-            let mut s = step.clone();
-            s.status = TaskStatus::Dropped;
-            s.done_at = Some(now.wall);
-            s.moved_at = now.wall;
-            s.updated_at = now.wall;
-            changes.push(Change::Task(s));
-        }
-    }
     let parent = t.parent_id.and_then(|p| state.tasks.get(&p));
-    if let Some(parent) = parent.filter(|p| p.status.is_open()) {
-        // `state` still holds `t` as it was.
-        let statuses: Vec<TaskStatus> = state
-            .steps_of(parent.id)
-            .iter()
-            .map(|s| if s.id == t.id { t.status } else { s.status })
-            .collect();
-        if statuses.iter().all(|s| !s.is_open()) && statuses.contains(&TaskStatus::Done) {
-            let mut p = parent.clone();
-            p.status = TaskStatus::Done;
-            p.done_at = Some(now.wall);
-            p.moved_at = now.wall;
-            p.updated_at = now.wall;
-            changes.push(Change::Task(p));
+    match (old.status.is_open(), t.status.is_open()) {
+        (true, false) => {
+            for step in state.steps_of(t.id) {
+                if step.status.is_open() {
+                    changes.extend(moved_to(state, tx, now, step, TaskStatus::Dropped));
+                }
+            }
+            if let Some(p) = parent.filter(|p| p.status.is_open())
+                && steps_done(state, p.id, t)
+            {
+                changes.extend(moved_to(state, tx, now, p, TaskStatus::Done));
+            }
         }
+        (false, true) => {
+            if let Some(p) = parent.filter(|p| !p.status.is_open()) {
+                changes.extend(moved_to(state, tx, now, p, TaskStatus::Todo));
+            }
+        }
+        _ => {}
     }
     changes
 }
@@ -293,13 +309,22 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
         activity::new_task(&task.title, Some(&project_name)),
     );
     let data = row_json(state, &task);
-    let mut changes = vec![Change::Task(task)];
+    // A step added closed closes its parent when every step is closed and one is done.
+    let closes_parent = !status.is_open()
+        && parent
+            .as_ref()
+            .is_some_and(|p| steps_done(state, p.id, &task));
+    let mut changes = vec![Change::Task(task), row];
     // A step added moves its parent.
     if let Some(mut p) = parent {
-        p.moved_at = now.wall;
-        p.updated_at = now.wall;
         let pid = p.id;
-        changes.push(Change::Task(p));
+        if closes_parent {
+            changes.extend(moved_to(state, tx, now, &p, TaskStatus::Done));
+        } else {
+            p.moved_at = now.wall;
+            p.updated_at = now.wall;
+            changes.push(Change::Task(p));
+        }
         let detail = Some(format!("step {id}"));
         changes.push(history_row(
             state,
@@ -310,7 +335,6 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
             detail,
         ));
     }
-    changes.push(row);
     tx.commit(state, changes)?;
     Ok(Done {
         text: format!("task #{id} added"),
@@ -405,7 +429,7 @@ pub(crate) fn set(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskSet) -> Res
             if t.status == TaskStatus::Dropped {
                 changes.push(history_row(state, tx, now, t.id, HistoryKind::Pruned, None));
             }
-            changes.extend(close_follows(state, now, &t));
+            changes.extend(status_follows(state, tx, now, &old, &t));
         }
         if t.today.is_some() && t.today != old.today {
             let text = activity::added_to_today(&t.title);

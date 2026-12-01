@@ -332,6 +332,7 @@ impl std::error::Error for VerbError {}
 
 const GROUP_USAGE: &str = "moactl group add PATH | group rename OLD NEW | group rm PATH";
 const TASK_ADD_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]";
+const TASK_LS_USAGE: &str = "moactl task ls [PROJECT] [--all]";
 const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
@@ -493,6 +494,9 @@ impl Verb {
                 priority,
                 under,
             } => match op {
+                // `--under` is only `task add`'s.
+                TaskOp::Ls if under.is_some() => return usage(TASK_LS_USAGE),
+                TaskOp::Set if under.is_some() => return usage(TASK_SET_USAGE),
                 TaskOp::Ls => Op::TaskLs {
                     project: args.first().cloned(),
                     all: *all,

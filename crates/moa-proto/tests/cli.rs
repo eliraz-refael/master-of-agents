@@ -474,6 +474,18 @@ fn task_add_under_a_parent() {
 }
 
 #[test]
+fn under_is_refused_off_task_add() {
+    assert_eq!(
+        err(&["task", "set", "3", "--status", "done", "--under", "1"]),
+        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]"
+    );
+    assert_eq!(
+        err(&["task", "ls", "Lantern", "--under", "1"]),
+        "moactl task ls [PROJECT] [--all]"
+    );
+}
+
+#[test]
 fn usage_errors_are_the_spikes() {
     assert_eq!(
         err(&["task", "set", "x"]),
