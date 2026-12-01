@@ -2,7 +2,7 @@
 //! returns at once. Unlike `ask` it saves no ask, frames no marker and waits for nothing: the
 //! session's reports come back to moa as reports always do.
 //!
-//! - A live session has TEXT typed into its tab as an ask is ([`asks::deliver_send`]): pasted,
+//! - A live session has TEXT typed into its tab as an ask is ([`asks::queue_send`]): pasted,
 //!   its Enter half a second later.
 //! - An asleep or ended one is resumed with TEXT as its first prompt (after `--` in its argv;
 //!   `claude --resume ID PROMPT` takes one), through resume's own checks and pane query, told

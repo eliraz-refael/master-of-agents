@@ -729,7 +729,7 @@ fn go_on(
             };
             // Its rows are saved: it waits in line for the session, as any send to it would.
             if let Some(text) = prompt {
-                let title = crate::text::cut(&crate::text::one_line(&text), 40);
+                let title = crate::text::cut(&crate::text::one_line(&text), super::send::TITLE_CUT);
                 let at = state.now;
                 crate::asks::queue_send(state, id, &text, &title, at, true);
                 return Vec::new();

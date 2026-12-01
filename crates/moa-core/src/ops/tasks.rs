@@ -555,8 +555,7 @@ pub(crate) fn show(state: &State, now: &Now, id: TaskId) -> Result<Done, OpError
     if let Some(d) = t.look_at {
         lines.push(format!("  look again: {d}"));
     }
-    let mut steps = state.steps_of(id);
-    steps.sort_by_key(|s| s.id);
+    let steps = state.steps_of(id);
     if !steps.is_empty() {
         lines.push("  steps:".into());
         for s in &steps {

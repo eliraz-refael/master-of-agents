@@ -906,6 +906,10 @@ fn claim_send(state: &mut State, now: &Now, seq: u64, to: SessionId, fx: &mut Ve
 /// back: a send moa made then may no longer be what it wants.
 fn drop_sends(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     let linked = state.tmux().conn().is_some();
+    let queued = std::mem::take(&mut state.asks_mem.queued);
+    if queued.is_empty() {
+        return;
+    }
     let why = |q: &QueuedSend| {
         if UtcMs(q.at.0 + ASK_WAIT_DEFAULT_MS) <= now.wall {
             return Some("it stayed busy");
@@ -913,7 +917,6 @@ fn drop_sends(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
         let waits = q.starting && bound_pane(state, q.to).is_some();
         (linked && !state.is_live(q.to) && !waits).then_some("it stopped before it was free")
     };
-    let queued = state.asks_mem.queued.clone();
     let mut gone = Vec::new();
     let mut kept = Vec::new();
     for q in queued {
