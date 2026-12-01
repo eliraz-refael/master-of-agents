@@ -14,6 +14,7 @@ use moa_agents::claude::{find_transcript, project_slot};
 use moa_core::UtcMs;
 use moa_core::change::Change;
 use moa_core::effect::{Effect, TmuxIn, TmuxToken};
+use moa_core::hook::HookKind;
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, FeedEntry, HistoryKind, Lifecycle,
     Location, MoaThread, Project, ProjectId, ProjectStatus, Session, SessionId, Task, TaskEvent,
@@ -28,6 +29,7 @@ use moa_testkit::brain::TypicalBrain;
 use common::asks::{self as live, Rig};
 
 /// The task handed off, in project 900.
+const SEC: i64 = 1_000;
 const TASK: i64 = 900;
 const TITLE: &str = "Renew the domain";
 const TEXT: &str = "Renew the harbor domain before Friday; the registrar login is in the vault.";
@@ -148,19 +150,14 @@ fn ok_text(fx: &[Effect]) -> String {
 #[test]
 fn send_to_a_live_session_pastes_and_presses_enter_without_waiting() {
     let mut r = live_rig();
-    // Harbor is mid-turn: a send doesn't wait for it to be free, or for any answer.
-    let fx = r.op(
-        1,
-        live::moa(),
-        send_op("Harbor", TEXT, Some(TASK)),
-        live::T0,
-    );
-    assert_eq!(ok_text(&fx), "sent to Harbor");
+    // Kite is idle: the send is typed at once, and nothing waits for an answer.
+    let fx = r.op(1, live::moa(), send_op("Kite", TEXT, Some(TASK)), live::T0);
+    assert_eq!(ok_text(&fx), "sent to Kite");
     assert_eq!(
         live::typed(&fx),
         [
-            Cmd::set_buffer("moa-send-2", TEXT),
-            Cmd::paste_buffer("moa-send-2", PaneId(2)),
+            Cmd::set_buffer("moa-send-1", TEXT),
+            Cmd::paste_buffer("moa-send-1", PaneId(1)),
         ]
     );
     for c in live::typed(&fx) {
@@ -175,8 +172,189 @@ fn send_to_a_live_session_pastes_and_presses_enter_without_waiting() {
     // Its Enter, half a second later.
     assert_eq!(live::set_at(&fx), Some(UtcMs(live::T0 + 500)));
     let fx = r.fire(live::T0 + 500);
-    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(2))]);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
     assert!(live::replies(&fx).is_empty(), "{fx:?}");
+}
+
+/// A send waits for its session to be free, as an ask does, so it never lands mid-turn or
+/// at a menu; its rows and answer come at once.
+#[test]
+fn send_to_a_busy_session_waits_until_it_is_free() {
+    let mut r = live_rig();
+    // Harbor is mid-turn.
+    let fx = r.op(
+        1,
+        live::moa(),
+        send_op("Harbor", TEXT, Some(TASK)),
+        live::T0,
+    );
+    assert_eq!(ok_text(&fx), "queued for Harbor");
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    assert_eq!(history(&common::changes(&fx)).len(), 1);
+    // At a menu: still not.
+    let menu = HookKind::NeedsPermission {
+        tool: "Bash".into(),
+    };
+    let fx = r.hook(live::T0 + SEC, live::HARBOR, menu);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    // Its turn ends: it is typed now, its Enter half a second later.
+    let fx = r.stopped(live::T0 + 2 * SEC, live::HARBOR, "done");
+    assert_eq!(
+        live::typed(&fx),
+        [
+            Cmd::set_buffer("moa-send-2", TEXT),
+            Cmd::paste_buffer("moa-send-2", PaneId(2)),
+        ]
+    );
+    let fx = r.fire(live::T0 + 2 * SEC + 500);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(2))]);
+}
+
+#[test]
+fn an_ask_in_flight_holds_a_send_back() {
+    let mut r = live_rig();
+    let fx = r.ask(1, live::from(live::KITE), "Beacon", "Which branch?", 540);
+    assert_eq!(live::typed(&fx).len(), 2, "{fx:?}");
+    let fx = r.op(2, live::moa(), send_op("Beacon", TEXT, None), live::T0);
+    assert_eq!(ok_text(&fx), "queued for Beacon");
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    // Only the ask's Enter.
+    let fx = r.fire(live::T0 + 500);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(3))]);
+    // Beacon takes the ask and answers it: then the send.
+    let framed = live::framed(1, "Kite", "Which branch?");
+    let fx = r.started(live::T0 + SEC, live::BEACON, &framed);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.stopped(live::T0 + 2 * SEC, live::BEACON, "main");
+    assert_eq!(
+        live::typed(&fx),
+        [
+            Cmd::set_buffer("moa-send-3", TEXT),
+            Cmd::paste_buffer("moa-send-3", PaneId(3)),
+        ]
+    );
+}
+
+#[test]
+fn a_send_in_flight_holds_an_ask_back() {
+    let mut r = live_rig();
+    let fx = r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
+    assert_eq!(ok_text(&fx), "sent to Kite");
+    // Pasted, its Enter not yet pressed: the ask waits.
+    let fx = r.ask(2, live::from(live::BEACON), "Kite", "Which branch?", 540);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.fire(live::T0 + 500);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+    // Entered, but its turn not started yet: still waits.
+    assert!(live::typed(&r.fire(live::T0 + 600)).is_empty());
+    let fx = r.started(live::T0 + SEC, live::KITE, TEXT);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    // The send's turn ends: now the ask.
+    let fx = r.stopped(live::T0 + 2 * SEC, live::KITE, "renewed");
+    let typed = live::typed(&fx);
+    assert_eq!(typed.len(), 2, "{fx:?}");
+    assert_eq!(
+        typed[0],
+        Cmd::set_buffer("moa-ask-1", &live::framed(1, "Beacon", "Which branch?"))
+    );
+}
+
+#[test]
+fn two_sends_to_one_session_are_two_prompts() {
+    let mut r = live_rig();
+    let fx = r.op(1, live::moa(), send_op("Kite", "first", None), live::T0);
+    assert_eq!(ok_text(&fx), "sent to Kite");
+    let fx = r.op(1, live::moa(), send_op("Kite", "second", None), live::T0);
+    assert_eq!(ok_text(&fx), "queued for Kite");
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.fire(live::T0 + 500);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+    r.started(live::T0 + SEC, live::KITE, "first");
+    let fx = r.stopped(live::T0 + 2 * SEC, live::KITE, "ok");
+    assert_eq!(
+        live::typed(&fx),
+        [
+            Cmd::set_buffer("moa-send-1", "second"),
+            Cmd::paste_buffer("moa-send-1", PaneId(1)),
+        ]
+    );
+    let fx = r.fire(live::T0 + 2 * SEC + 500);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+}
+
+fn logged(fx: &[Effect]) -> Vec<String> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Log(l) => Some(l.message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A menu that comes up between the paste and the Enter holds the Enter, which would answer
+/// it, until the menu is gone; past the send's time in flight it is given up and logged.
+#[test]
+fn an_enter_is_held_while_its_session_is_at_a_menu() {
+    let menu = || HookKind::NeedsPermission {
+        tool: "Bash".into(),
+    };
+    let mut r = live_rig();
+    r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
+    r.hook(live::T0 + 200, live::KITE, menu());
+    let fx = r.fire(live::T0 + 500);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.hook(live::T0 + 3 * SEC, live::KITE, HookKind::NeedsCleared);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(1))]);
+
+    // A menu that stays: no Enter, ever.
+    let mut r = live_rig();
+    r.op(1, live::moa(), send_op("Kite", TEXT, None), live::T0);
+    r.hook(live::T0 + 200, live::KITE, menu());
+    assert!(live::typed(&r.fire(live::T0 + 500)).is_empty());
+    let fx = r.fire(live::T0 + 20 * SEC);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    assert!(
+        logged(&fx)
+            .iter()
+            .any(|l| l.contains("send to Kite wasn't taken")),
+        "{fx:?}"
+    );
+    assert!(live::typed(&r.fire(live::T0 + 30 * SEC)).is_empty());
+
+    // An ask's Enter too.
+    let mut r = live_rig();
+    let fx = r.ask(1, live::from(live::KITE), "Beacon", "Which branch?", 540);
+    assert_eq!(live::typed(&fx).len(), 2, "{fx:?}");
+    r.hook(live::T0 + 200, live::BEACON, menu());
+    let fx = r.fire(live::T0 + 500);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let fx = r.hook(live::T0 + 3 * SEC, live::BEACON, HookKind::NeedsCleared);
+    assert_eq!(live::typed(&fx), [Cmd::enter(PaneId(3))]);
+}
+
+/// A queued send whose session ends before it is free is dropped, with a line.
+#[test]
+fn a_queued_send_to_a_session_that_ends_is_dropped() {
+    let mut r = live_rig();
+    let fx = r.op(
+        1,
+        live::moa(),
+        send_op("Harbor", TEXT, Some(TASK)),
+        live::T0,
+    );
+    assert_eq!(ok_text(&fx), "queued for Harbor");
+    let ended = HookKind::SessionEnded {
+        reason: "prompt_input_exit".into(),
+    };
+    let fx = r.hook(live::T0 + SEC, live::HARBOR, ended);
+    assert!(live::typed(&fx).is_empty(), "{fx:?}");
+    let saved = common::changes(&fx);
+    let line = format!("couldn't send '{TITLE}' to Harbor: it stopped before it was free");
+    assert!(
+        feed_rows(&saved).iter().any(|f| body(f) == line),
+        "{saved:?}"
+    );
+    assert!(live::typed(&r.fire(live::T0 + 10 * SEC)).is_empty());
 }
 
 #[test]
@@ -202,7 +380,8 @@ fn send_writes_handed_and_a_feed_line() {
         send_op("harbor", TEXT, Some(TASK)),
         live::T0,
     );
-    assert_eq!(ok_text(&fx), "sent to Harbor");
+    // Harbor is busy: the send waits, but its rows are saved now.
+    assert_eq!(ok_text(&fx), "queued for Harbor");
     // One commit.
     assert_eq!(persists(&fx), 1, "{fx:?}");
     let saved = common::changes(&fx);

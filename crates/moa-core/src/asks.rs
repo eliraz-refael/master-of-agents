@@ -35,7 +35,7 @@ use crate::core::{Tx, finish_op, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, TimerKey, rearm};
 use crate::hook::{HookKind, StartSource};
 use crate::live::{display_state, spike_state};
-use crate::model::{Ask, AskId, AskStatus, AskTarget, Session, SessionId};
+use crate::model::{Activity, Ask, AskId, AskStatus, AskTarget, Session, SessionId};
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::ops::term::with_tilde;
 use crate::state::{Caller, State, Table};
@@ -115,8 +115,11 @@ pub struct Parked {
 ///   saved;
 /// - `enter`: the Enters due for asks just pasted, the tab and when (one a restart loses
 ///   leaves its ask to fail for want of a receipt);
-/// - `sends`: the Enters due for `send`s just pasted, each the session's, its tab and when
-///   (one a restart loses leaves the text in the box, unsent);
+/// - `queued`: the `send`s to live sessions waiting in line with the asks to them, oldest
+///   first, each typed once its session is free ([`claim_send`]); `next_send` numbers them;
+/// - `sends`: the `send`s typed and still in flight ([`PastedSend`]): the session isn't free
+///   until each is taken (a restart loses both lists: a queued send is never typed, and a
+///   pasted one's text stays in the box, unsent);
 /// - `unheard`: the sessions whose last ask got no receipt, held back from the next until moa
 ///   hears from them again (a restart forgets them);
 /// - `held`: the endings a refused commit didn't save, each as its ended row with the status
@@ -129,10 +132,43 @@ pub struct AsksMem {
     pub parked: Vec<Parked>,
     pub waits: BTreeMap<AskId, UtcMs>,
     pub enter: BTreeMap<AskId, (PaneId, UtcMs)>,
-    pub sends: Vec<(SessionId, PaneId, UtcMs)>,
+    pub queued: Vec<QueuedSend>,
+    pub next_send: u64,
+    pub sends: Vec<PastedSend>,
     pub unheard: BTreeSet<SessionId>,
     pub held: BTreeMap<AskId, (AskStatus, Ask)>,
     pub armed: Option<UtcMs>,
+}
+
+/// A `send` to a live session waiting in line (task coach §5): the next prompt of session
+/// `to`, once it is free. `title` names it in a line if it is dropped.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct QueuedSend {
+    pub seq: u64,
+    pub to: SessionId,
+    pub text: String,
+    pub title: String,
+    pub at: UtcMs,
+}
+
+/// A `send` typed into `pane`, session `to`'s tab, at `pasted`: its Enter is due at `due`,
+/// held while the session is at a menu ([`at_a_menu`]). Once `entered`, its receipt is the
+/// session's next turn ([`heard_from`]). It is in flight, and the session not free, until
+/// then, or [`ASK_RECEIPT_MS`] after `pasted` ([`expire_sends`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PastedSend {
+    pub to: SessionId,
+    pub pane: PaneId,
+    pub pasted: UtcMs,
+    pub due: UtcMs,
+    pub entered: bool,
+}
+
+/// What a session takes next: an ask, or a queued `send` by its number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    Ask(AskId),
+    Send(u64),
 }
 
 /// Whether an ask with `status` is still open: not answered, failed or dropped.
@@ -520,7 +556,11 @@ fn to_label(state: &State, a: &Ask) -> String {
 /// - every open ask to a session that isn't live ends, while the link is up
 ///   ([`end_unreachable`]), and every ask to moa that moa can't answer any more ends
 ///   ([`end_unanswerable`]);
-/// - an Enter that is due goes to its tab, while its ask is still `sent` there;
+/// - a `send` queued for a session that isn't live any more is dropped, with a line
+///   ([`drop_unreachable_sends`]);
+/// - an Enter that is due goes to its tab, while its ask is still `sent` there or its send
+///   still in flight, unless the session is at a menu ([`press_enters`]); a send in flight
+///   [`ASK_RECEIPT_MS`] ends ([`expire_sends`]);
 /// - a `sent` ask with no receipt [`ASK_RECEIPT_MS`] after its claim fails ([`NO_RECEIPT`]),
 ///   and holds its peer back until moa hears from it again ([`heard_from`]);
 /// - a `pending` ask whose own wait ran out ([`AsksMem`]'s `waits`) is dropped (`stayed
@@ -528,7 +568,8 @@ fn to_label(state: &State, a: &Ask) -> String {
 ///   (R3, amended: an asker whose call was killed mustn't have its question typed hours
 ///   later). Any other wait that runs out, a `reply`'s, or one on an ask already sent, hears
 ///   "no reply yet", which exits 0, and the ask stays as it is: a `reply` never drops one;
-/// - each session's oldest `pending` ask is delivered once the session is free ([`claim`]);
+/// - each session's oldest `pending` ask or queued `send` is delivered once the session is
+///   free ([`claim`], [`claim_send`]);
 /// - the `Asks` timer is armed at the next deadline ([`deadline`]), or cancelled, when that
 ///   changed or when this input is the timer firing (`fired`).
 ///
@@ -554,9 +595,11 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
     if writes {
         save_held(state, now, fx);
         end_unreachable(state, now, fx);
+        drop_unreachable_sends(state, now, fx);
         end_unanswerable(state, now, fx);
     }
     press_enters(state, now.wall, fx);
+    expire_sends(state, now.wall, fx);
     if writes {
         fail_unreceived(state, now, fx);
     }
@@ -569,8 +612,11 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
     let more = answer_waiting(state, ran_out);
     fold_in(fx, more);
     if writes {
-        for (id, to) in next_in_line(state) {
-            claim(state, now, id, to, fx);
+        for (next, to) in next_in_line(state) {
+            match next {
+                Next::Ask(id) => claim(state, now, id, to, fx),
+                Next::Send(seq) => claim_send(state, now, seq, to, fx),
+            }
         }
     }
     let next = deadline(state, now.wall);
@@ -590,7 +636,12 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
 fn deadline(state: &State, now: UtcMs) -> Option<UtcMs> {
     let waits = state.asks_mem.parked.iter().map(|p| p.until);
     let enters = state.asks_mem.enter.values().map(|(_, at)| *at);
-    let sends = state.asks_mem.sends.iter().map(|(_, _, at)| *at);
+    // A send's Enter, while not pressed, and the end of its time in flight.
+    let sends = state.asks_mem.sends.iter().flat_map(|s| {
+        let gone = UtcMs(s.pasted.0 + ASK_RECEIPT_MS);
+        [(!s.entered).then_some(s.due), Some(gone)]
+    });
+    let sends = sends.flatten();
     let drops = state
         .asks()
         .filter(|a| a.status == AskStatus::Pending)
@@ -665,20 +716,27 @@ fn after_claim(a: &Ask, ms: i64) -> Option<UtcMs> {
         .map(|at| UtcMs(at.0 + ms))
 }
 
-/// Each session's oldest `pending` ask, oldest first: the next each takes.
-fn next_in_line(state: &State) -> Vec<(AskId, SessionId)> {
-    let mut pending: Vec<&Ask> = state
+/// Each session's oldest `pending` ask or queued `send`, oldest first: the next each takes.
+/// Asks and sends wait in one line, so neither is typed over the other.
+fn next_in_line(state: &State) -> Vec<(Next, SessionId)> {
+    let asks = state
         .asks()
         .filter(|a| a.status == AskStatus::Pending)
-        .collect();
-    pending.sort_by_key(|a| (a.at, a.id));
+        .filter_map(|a| match a.to_session {
+            Some(AskTarget::Session(to)) => Some(((a.at, 0, a.id.0), Next::Ask(a.id), to)),
+            _ => None,
+        });
+    let sends = state.asks_mem.queued.iter().map(|q| {
+        let seq = i64::try_from(q.seq).unwrap_or(i64::MAX);
+        ((q.at, 1, seq), Next::Send(q.seq), q.to)
+    });
+    let mut pending: Vec<_> = asks.chain(sends).collect();
+    pending.sort_by_key(|(key, _, _)| *key);
     let mut seen = BTreeSet::new();
     pending
         .into_iter()
-        .filter_map(|a| match a.to_session {
-            Some(AskTarget::Session(to)) if seen.insert(to) => Some((a.id, to)),
-            _ => None,
-        })
+        .filter(|(_, _, to)| seen.insert(*to))
+        .map(|(_, next, to)| (next, to))
         .collect()
 }
 
@@ -733,49 +791,152 @@ pub(crate) fn deliver(tx: &mut Tx, buffer: &str, pane: PaneId, text: &str) -> Ut
     UtcMs(tx.wall.0 + ASK_ENTER_MS)
 }
 
-/// [`deliver`] of a `send` to session `to` in `pane`: its Enter is pressed when due, while
-/// `pane` is still `to`'s tab ([`press_enters`]).
-pub(crate) fn deliver_send(
+/// Queues a `send` of `text` to live session `to`, made at `at`, to be typed once `to` is
+/// free, as its next prompt ([`claim_send`], in this input's [`run`]). Whether it goes now:
+/// `to` is free, in a tab, and nothing waits in line before it.
+pub(crate) fn queue_send(
     state: &mut State,
-    tx: &mut Tx,
     to: SessionId,
-    pane: PaneId,
     text: &str,
-) {
-    let due = deliver(tx, &format!("moa-send-{}", pane.0), pane, text);
-    state.asks_mem.sends.push((to, pane, due));
+    title: &str,
+    at: UtcMs,
+) -> bool {
+    let ahead = state
+        .asks()
+        .any(|a| a.status == AskStatus::Pending && a.to_session == Some(AskTarget::Session(to)))
+        || state.asks_mem.queued.iter().any(|q| q.to == to);
+    let now = !ahead && state.is_free(to) && bound_pane(state, to).is_some();
+    state.asks_mem.next_send += 1;
+    state.asks_mem.queued.push(QueuedSend {
+        seq: state.asks_mem.next_send,
+        to,
+        text: text.to_string(),
+        title: title.to_string(),
+        at,
+    });
+    now
 }
 
-/// [`deliver_send`] with nothing to commit first: a `send`'s resume that found its session
-/// running meanwhile, its `handed` row and feed line already saved. Only with the link up.
-pub(crate) fn deliver_now(
-    state: &mut State,
-    to: SessionId,
-    pane: PaneId,
-    text: &str,
-) -> Vec<Effect> {
-    let Some(conn) = state.tmux().conn() else {
-        return vec![log(
-            LogLevel::Warn,
-            "a send wasn't typed: the link went".to_string(),
-        )];
+/// Types queued send `seq` into session `to`'s tab, when `to` is free once its stale asks
+/// fail, as [`claim`] does: they fail in one commit, then the text is pasted (no marker, and
+/// no row: the send's own rows were saved when it was made) and its Enter is due
+/// [`ASK_ENTER_MS`] later. Only with the link up.
+fn claim_send(state: &mut State, now: &Now, seq: u64, to: SessionId, fx: &mut Vec<Effect>) {
+    let Some(pane) = bound_pane(state, to) else {
+        return;
     };
+    let Some(conn) = state.tmux().conn() else {
+        return;
+    };
+    let is_stale = |a: &Ask| after_claim(a, STALE_AFTER_MS).is_some_and(|at| at <= now.wall);
+    if !state.is_free_once(to, is_stale) {
+        return;
+    }
+    let Some(at) = state.asks_mem.queued.iter().position(|q| q.seq == seq) else {
+        return;
+    };
+    let stale: Vec<AskId> = state.in_flight_to(to).map(|a| a.id).collect();
+    let mut tx = Tx::new(now);
+    let mut replies = Vec::new();
+    for old in stale {
+        replies.extend(end(state, &mut tx, old, AskStatus::Failed, STALE.into()));
+    }
+    fold_in(fx, post_commit(state, tx));
+    fold_in(fx, replies);
+    let q = state.asks_mem.queued.remove(at);
     let buffer = format!("moa-send-{}", pane.0);
-    let cmds = vec![
-        Cmd::set_buffer(&buffer, text),
-        Cmd::paste_buffer(&buffer, pane),
-    ];
-    let due = UtcMs(state.now.0 + ASK_ENTER_MS);
-    state.asks_mem.sends.push((to, pane, due));
-    vec![Effect::Tmux {
+    fx.push(Effect::Tmux {
         conn,
-        cmds,
+        cmds: vec![
+            Cmd::set_buffer(&buffer, &q.text),
+            Cmd::paste_buffer(&buffer, pane),
+        ],
         token: None,
-    }]
+    });
+    state.asks_mem.sends.push(PastedSend {
+        to,
+        pane,
+        pasted: now.wall,
+        due: UtcMs(now.wall.0 + ASK_ENTER_MS),
+        entered: false,
+    });
 }
 
-/// The Enters due by `now`, each to its tab while its ask is still `sent` there, or, for a
-/// `send`, while the tab is still its session's; the rest are forgotten.
+/// Every queued `send` to a session that isn't live any more (it ended, went to sleep or was
+/// archived before it was free) is dropped, with a line in moa's feed saying so, while the
+/// link is up (as [`end_unreachable`]). A resume doesn't bring it back: a send moa made then
+/// may no longer be what it wants.
+fn drop_unreachable_sends(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    if state.tmux().conn().is_none() {
+        return;
+    }
+    let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asks_mem.queued)
+        .into_iter()
+        .partition(|q| !state.is_live(q.to));
+    state.asks_mem.queued = kept;
+    if gone.is_empty() {
+        return;
+    }
+    let mut tx = Tx::new(now);
+    let mut changes = Vec::new();
+    for q in gone {
+        let name = state.label_of(AskTarget::Session(q.to));
+        let line = format!(
+            "couldn't send '{}' to {name}: it stopped before it was free",
+            q.title
+        );
+        let who = crate::model::ActivityWho::Brain;
+        changes.extend(crate::ops::send::lines(
+            state, &mut tx, now, line, who, q.to,
+        ));
+    }
+    if tx.commit(state, changes).is_err() {
+        fx.push(log(
+            LogLevel::Warn,
+            "a dropped send's line wasn't saved".to_string(),
+        ));
+    }
+    fold_in(fx, post_commit(state, tx));
+}
+
+/// Whether session `to` is at a permission or question menu, where an Enter would answer it.
+fn at_a_menu(state: &State, to: SessionId) -> bool {
+    state.session(to).is_some_and(|s| {
+        matches!(
+            s.activity,
+            Activity::NeedsPermission | Activity::NeedsAnswer
+        )
+    })
+}
+
+/// Every `send` in flight [`ASK_RECEIPT_MS`] after it was typed ends: one whose session
+/// never took it holds the session back until moa hears from it again, as an ask with no
+/// receipt does, and is said in the log (its text may still be in the box).
+fn expire_sends(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
+    let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asks_mem.sends)
+        .into_iter()
+        .partition(|s| UtcMs(s.pasted.0 + ASK_RECEIPT_MS) <= now);
+    state.asks_mem.sends = kept;
+    for s in gone {
+        let name = state.label_of(AskTarget::Session(s.to));
+        let why = if s.entered {
+            "no turn started"
+        } else {
+            "its Enter was held: it stayed at a menu"
+        };
+        fx.push(log(
+            LogLevel::Warn,
+            format!("a send to {name} wasn't taken ({why})"),
+        ));
+        state.asks_mem.unheard.insert(s.to);
+    }
+}
+
+/// The Enters due by `now`, each to its tab while its ask is still `sent` there, or its
+/// `send` still in flight there; the rest are forgotten. One whose session is at a menu
+/// ([`at_a_menu`]) is held, since the Enter would answer the menu, and pressed once it isn't;
+/// it gives up when its ask fails for want of a receipt ([`fail_unreceived`]) or its send's
+/// time in flight ends ([`expire_sends`]).
 fn press_enters(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
     let due: Vec<(AskId, PaneId)> = state
         .asks_mem
@@ -786,27 +947,36 @@ fn press_enters(state: &mut State, now: UtcMs, fx: &mut Vec<Effect>) {
         .collect();
     let mut cmds = Vec::new();
     for (id, pane) in due {
-        state.asks_mem.enter.remove(&id);
-        let there = state
+        let to = state
             .ask(id)
             .filter(|a| a.status == AskStatus::Sent)
             .and_then(|a| match a.to_session {
-                Some(AskTarget::Session(to)) => bound_pane(state, to),
+                Some(AskTarget::Session(to)) => Some(to),
                 _ => None,
             });
-        if there == Some(pane) {
+        if to.is_some_and(|to| at_a_menu(state, to) && bound_pane(state, to) == Some(pane)) {
+            continue;
+        }
+        state.asks_mem.enter.remove(&id);
+        if to.and_then(|to| bound_pane(state, to)) == Some(pane) {
             cmds.push(Cmd::enter(pane));
         }
     }
-    let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asks_mem.sends)
-        .into_iter()
-        .partition(|(_, _, at)| *at <= now);
-    state.asks_mem.sends = later;
-    for (to, pane, _) in due {
-        if bound_pane(state, to) == Some(pane) {
-            cmds.push(Cmd::enter(pane));
+    let mut sends = std::mem::take(&mut state.asks_mem.sends);
+    sends.retain_mut(|s| {
+        if s.entered || s.due > now {
+            return true;
         }
-    }
+        if bound_pane(state, s.to) != Some(s.pane) {
+            return false;
+        }
+        if !at_a_menu(state, s.to) {
+            cmds.push(Cmd::enter(s.pane));
+            s.entered = true;
+        }
+        true
+    });
+    state.asks_mem.sends = sends;
     if let (false, Some(conn)) = (cmds.is_empty(), state.tmux().conn()) {
         fx.push(Effect::Tmux {
             conn,
@@ -826,7 +996,12 @@ fn fail_unreceived(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
         .map(|a| a.id)
         .collect();
     for id in due {
-        state.asks_mem.enter.remove(&id);
+        if state.asks_mem.enter.remove(&id).is_some() {
+            fx.push(log(
+                LogLevel::Warn,
+                format!("ask #{id}'s Enter was held and given up: its peer stayed at a menu"),
+            ));
+        }
         let to = state.ask(id).and_then(|a| a.to_session);
         let mut tx = Tx::new(now);
         let replies = end(state, &mut tx, id, AskStatus::Failed, NO_RECEIPT.into());
@@ -838,10 +1013,15 @@ fn fail_unreceived(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     }
 }
 
-/// moa hears from session `id` (any hook event that is its): an ask that got no receipt
-/// there no longer holds it back ([`State::is_free`]).
-pub(crate) fn heard_from(state: &mut State, id: SessionId) {
+/// moa hears from session `id` (any hook event that is its, of `kind`): an ask or send that
+/// got no receipt there no longer holds it back ([`State::is_free`]), and a turn starting is
+/// the receipt of a send entered there.
+pub(crate) fn heard_from(state: &mut State, id: SessionId, kind: &HookKind) {
     state.asks_mem.unheard.remove(&id);
+    // A turn that starts after a send's Enter is its receipt: it is out of the way.
+    if matches!(kind, HookKind::TurnStarted { .. }) {
+        state.asks_mem.sends.retain(|s| !(s.to == id && s.entered));
+    }
 }
 
 // ---------- in a pane ----------

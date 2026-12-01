@@ -33,7 +33,6 @@ use crate::op::{Done, OpError};
 use crate::state::{Caller, State};
 use crate::text::{cut, one_line};
 use crate::tmux::focus::bound_pane;
-use crate::tmux::ids::PaneId;
 use crate::tmux::link::{Asked, LaunchKind, Launching};
 use crate::tmux::panes::list_panes;
 
@@ -98,10 +97,8 @@ pub(crate) fn send(
         AskTarget::Session(id) => id,
         AskTarget::Moa => return Err(OpError(TO_MOA.into())),
     };
-    if state.is_live(id)
-        && let Some(pane) = bound_pane(state, id)
-    {
-        return typed(state, tx, now, &sent, id, pane);
+    if state.is_live(id) && bound_pane(state, id).is_some() {
+        return queued(state, tx, now, &sent, id);
     }
     // Asleep, ended, or bound to a tab moa hasn't reconciled: resume's checks decide.
     let mut checks = Tx::new(now);
@@ -114,7 +111,7 @@ pub(crate) fn send(
     );
     logs.extend(post_commit(state, checks));
     match checked? {
-        Resume::Running(id, pane) => typed(state, tx, now, &sent, id, pane),
+        Resume::Running(id, _) => queued(state, tx, now, &sent, id),
         Resume::Waiting(id) => Err(OpError(format!(
             "{} is starting; send again once it's running",
             name_of(state, id)
@@ -136,7 +133,7 @@ pub(crate) fn send(
                 // `resume`'s checks found the link up: it went since, in this very input.
                 None => logs.push(warn(format!("a send to {name} wasn't resumed: no link"))),
             }
-            Ok(done(&name, id, &sent))
+            Ok(done(&name, id, &sent, false))
         }
     }
 }
@@ -163,19 +160,20 @@ fn name_of(state: &State, id: SessionId) -> String {
     state.label_of(AskTarget::Session(id))
 }
 
-/// A send to live session `id`, typed into `pane` once its commit is saved.
-fn typed(
+/// A send to live session `id`: its rows saved, it waits in line with the asks to `id` and
+/// is typed as its next prompt once `id` is free ([`asks::queue_send`]), never at a menu or
+/// over an ask or another send. The answer says whether it goes now or waits.
+fn queued(
     state: &mut State,
     tx: &mut Tx,
     now: &Now,
     sent: &Sent,
     id: SessionId,
-    pane: PaneId,
 ) -> Result<Done, OpError> {
     let name = name_of(state, id);
     commit(state, tx, now, sent, id, &name)?;
-    asks::deliver_send(state, tx, id, pane, sent.text);
-    Ok(done(&name, id, sent))
+    let at_once = asks::queue_send(state, id, sent.text, &sent.title(), now.wall);
+    Ok(done(&name, id, sent, !at_once))
 }
 
 /// `send new --task ID`: a fresh session in the task's project folder, opened by `open` with
@@ -229,7 +227,7 @@ fn send_new(
     if let Err(OpError(why)) = commit(state, tx, now, sent, id, &name) {
         logs.push(warn(format!("a send's handed row wasn't saved: {why}")));
     }
-    Ok(done(&name, id, sent))
+    Ok(done(&name, id, sent, false))
 }
 
 /// The send's one commit: its `handed` row (with a task), its system line in moa's feed
@@ -255,6 +253,21 @@ fn commit(
             detail,
         ));
     }
+    changes.extend(lines(state, tx, now, line, sent.who, id));
+    tx.commit(state, changes)
+}
+
+/// A send's `line`: in moa's feed, as a system line (when moa has a thread to write it in),
+/// and as an activity row by `who` that names session `id`. For the caller to commit.
+pub(crate) fn lines(
+    state: &State,
+    tx: &mut Tx,
+    now: &Now,
+    line: String,
+    who: ActivityWho,
+    id: SessionId,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
     if let Some(thread) = central::card_thread(state) {
         let body = feed::text_body(&line);
         let row = feed::row(
@@ -270,13 +283,21 @@ fn commit(
         changes.push(Change::Feed(row));
     }
     let of = Some(("session", id.to_string()));
-    changes.push(tx.activity_row(state, sent.who, line, of));
-    tx.commit(state, changes)
+    changes.push(tx.activity_row(state, who, line, of));
+    changes
 }
 
-fn done(name: &str, id: SessionId, sent: &Sent) -> Done {
+/// The answer: `sent to NAME`, or `queued for NAME` while it waits for the session to be
+/// free.
+fn done(name: &str, id: SessionId, sent: &Sent, waits: bool) -> Done {
+    let text = if waits {
+        format!("queued for {name}")
+    } else {
+        format!("sent to {name}")
+    };
+    let task = sent.task.map(|t| t.id);
     Done {
-        text: format!("sent to {name}"),
-        data: json!({ "session": id, "name": name, "task": sent.task.map(|t| t.id) }),
+        text,
+        data: json!({ "session": id, "name": name, "task": task, "queued": waits }),
     }
 }
