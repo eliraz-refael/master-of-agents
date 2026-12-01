@@ -130,13 +130,29 @@ pub enum Verb {
         #[arg(long, default_value = "fact")]
         kind: String,
     },
-    /// Show a project; with --add PATH, make that folder a new project.
+    /// Show a project; with --add PATH, make that folder a new project; `set` and `rename`
+    /// change one.
+    #[command(override_usage = PROJECT_USAGE)]
     Project {
-        name: String,
+        /// NAME, `set NAME` or `rename OLD NEW`.
+        #[arg(required = true, value_name = "NAME")]
+        args: Vec<String>,
         #[arg(long, value_name = "PATH")]
         add: Option<String>,
         #[arg(long)]
         summary: Option<String>,
+        // `project set`: `paused`, `active` or `done`.
+        #[arg(long)]
+        status: Option<String>,
+        // `project set`: the day moa looks at it again, in the due-date grammar.
+        #[arg(long, value_name = "DATE")]
+        look: Option<String>,
+        // `project set`: moa's note for the project's row; `""` clears it.
+        #[arg(long, value_name = "TEXT")]
+        hint: Option<String>,
+        // `project rename`: the project's new folder.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
     },
     /// Add, change, list, skip or show tasks.
     Task {
@@ -345,6 +361,11 @@ const TASK_SKIP_USAGE: &str = "moactl task skip ID";
 const TASK_SHOW_USAGE: &str = "moactl task show ID";
 const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]";
 
+const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] | project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT] | project rename OLD NEW [--path PATH]";
+const PROJECT_SET_USAGE: &str =
+    "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
+const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
+
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
 
 fn usage<T>(s: &str) -> Result<T, VerbError> {
@@ -479,15 +500,47 @@ impl Verb {
                 kind: Some(kind.clone()),
             },
             Verb::Project {
-                name,
-                add: Some(path),
+                args,
+                add,
                 summary,
-            } => Op::ProjectAdd {
-                name: name.clone(),
-                path: resolve_path(path, ctx)?,
-                summary: summary.clone(),
-            },
-            Verb::Project { name, .. } => Op::ProjectShow { name: name.clone() },
+                status,
+                look,
+                hint,
+                path,
+            } => {
+                // Each form refuses the flags it doesn't use.
+                let setting = status.is_some() || look.is_some() || hint.is_some();
+                let adding = add.is_some() || summary.is_some();
+                let words: Vec<&str> = args.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    // `project set` and `project rename` alone show a project of that name,
+                    // as they always did. `--summary` without `--add` is ignored, as before.
+                    [name] if !setting && path.is_none() => match add {
+                        Some(p) => Op::ProjectAdd {
+                            name: (*name).to_string(),
+                            path: resolve_path(p, ctx)?,
+                            summary: summary.clone(),
+                        },
+                        None => Op::ProjectShow {
+                            name: (*name).to_string(),
+                        },
+                    },
+                    ["set", name] if setting && !adding && path.is_none() => Op::ProjectSet {
+                        name: (*name).to_string(),
+                        status: status.clone(),
+                        look: look.clone(),
+                        hint: hint.clone(),
+                    },
+                    ["set", ..] => return usage(PROJECT_SET_USAGE),
+                    ["rename", old, new] if !setting && !adding => Op::ProjectRename {
+                        name: (*old).to_string(),
+                        new: (*new).to_string(),
+                        path: path.as_deref().map(|p| resolve_path(p, ctx)).transpose()?,
+                    },
+                    ["rename", ..] => return usage(PROJECT_RENAME_USAGE),
+                    _ => return usage(PROJECT_USAGE),
+                }
+            }
             Verb::Task {
                 op,
                 args,

@@ -201,6 +201,8 @@ const EACH_VERB: &[&[&str]] = &[
     &["group", "add", "A"],
     &["note", "x"],
     &["project", "x"],
+    &["project", "set", "x", "--hint", ""],
+    &["project", "rename", "x", "y"],
     &["task", "ls"],
     &["task", "skip", "1"],
     &["task", "show", "1"],
@@ -574,6 +576,138 @@ fn look_blocks_skip_and_show_parse() {
     }
     // A suggestion can skip a task.
     assert_eq!(act("task", &["skip", "3"]), Ok(Op::TaskSkip { id: 3 }));
+}
+
+const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] | project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT] | project rename OLD NEW [--path PATH]";
+const PROJECT_SET_USAGE: &str =
+    "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
+const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
+
+fn project_set(status: Option<&str>, look: Option<&str>, hint: Option<&str>) -> Op {
+    Op::ProjectSet {
+        name: "Lantern".into(),
+        status: status.map(Into::into),
+        look: look.map(Into::into),
+        hint: hint.map(Into::into),
+    }
+}
+
+#[test]
+fn project_set_and_rename_parse() {
+    assert_eq!(
+        op(&["project", "set", "Lantern", "--status", "paused"]),
+        project_set(Some("paused"), None, None)
+    );
+    assert_eq!(
+        op(&[
+            "project",
+            "set",
+            "Lantern",
+            "--look",
+            "in 3 days",
+            "--hint",
+            "rename?"
+        ]),
+        project_set(None, Some("in 3 days"), Some("rename?"))
+    );
+    assert_eq!(
+        op(&["project", "set", "Lantern", "--look", "", "--hint", ""]),
+        project_set(None, Some(""), Some(""))
+    );
+    assert_eq!(
+        op(&["project", "rename", "Lantern", "Beacon"]),
+        Op::ProjectRename {
+            name: "Lantern".into(),
+            new: "Beacon".into(),
+            path: None
+        }
+    );
+    // `--path` resolves as `--add` does.
+    assert_eq!(
+        op(&[
+            "project",
+            "rename",
+            "Lantern",
+            "Beacon",
+            "--path",
+            "../beacon"
+        ]),
+        Op::ProjectRename {
+            name: "Lantern".into(),
+            new: "Beacon".into(),
+            path: Some(PathBuf::from("/h/private/beacon"))
+        }
+    );
+    // The old forms read as they did: a project called `set` or `rename` still shows, and
+    // can still be added.
+    for name in ["set", "rename"] {
+        assert_eq!(
+            op(&["project", name]),
+            Op::ProjectShow { name: name.into() }
+        );
+        assert_eq!(
+            op(&["project", name, "--add", "~/x"]),
+            Op::ProjectAdd {
+                name: name.into(),
+                path: PathBuf::from("/h/x"),
+                summary: None
+            }
+        );
+    }
+    assert_eq!(
+        op(&["project", "Shore", "--summary", "s"]),
+        Op::ProjectShow {
+            name: "Shore".into()
+        }
+    );
+    // Each form refuses what it doesn't use, with its own usage line.
+    for bad in [
+        &["project", "set", "Lantern"][..],
+        &["project", "set", "--status", "paused"],
+        &[
+            "project", "set", "Lantern", "--status", "paused", "--add", "/x",
+        ],
+        &["project", "set", "Lantern", "--hint", "x", "--summary", "s"],
+        &["project", "set", "Lantern", "--look", "fri", "--path", "/x"],
+        &["project", "set", "A", "B", "--status", "done"],
+    ] {
+        assert_eq!(err(bad), PROJECT_SET_USAGE, "{bad:?}");
+    }
+    for bad in [
+        &["project", "rename", "Lantern"][..],
+        &["project", "rename", "A", "B", "C"],
+        &["project", "rename", "--path", "/x"],
+        &["project", "rename", "A", "B", "--status", "done"],
+        &["project", "rename", "A", "B", "--add", "/x"],
+        &["project", "rename", "A", "B", "--look", "fri"],
+        &["project", "rename", "A", "B", "--hint", ""],
+        &["project", "rename", "A", "B", "--summary", "s"],
+    ] {
+        assert_eq!(err(bad), PROJECT_RENAME_USAGE, "{bad:?}");
+    }
+    for bad in [
+        &["project", "Lantern", "--status", "paused"][..],
+        &["project", "Lantern", "--look", "fri"],
+        &["project", "Lantern", "--hint", "x"],
+        &["project", "Lantern", "--path", "/x"],
+        &["project", "Lantern", "--add", "/x", "--status", "done"],
+        &["project", "Lantern", "Tidepool"],
+    ] {
+        assert_eq!(err(bad), PROJECT_USAGE, "{bad:?}");
+    }
+    // A suggestion can run them, with a full path.
+    assert_eq!(
+        act("project", &["set", "Lantern", "--status", "paused"]),
+        Ok(project_set(Some("paused"), None, None))
+    );
+    assert_eq!(
+        act(
+            "project",
+            &["rename", "Lantern", "Beacon", "--path", "beacon"]
+        )
+        .unwrap_err(),
+        "use a full path in a suggestion"
+    );
 }
 
 #[test]

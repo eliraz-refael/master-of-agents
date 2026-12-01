@@ -173,6 +173,30 @@ pub enum Op {
         #[serde(default)]
         summary: Option<String>,
     },
+    /// Changes project `name` (matched whole, ignoring case). An empty `look` or `hint`
+    /// clears it.
+    #[serde(rename = "project.set")]
+    ProjectSet {
+        name: String,
+        /// `paused`, `active` or `done`.
+        #[serde(default)]
+        status: Option<String>,
+        /// The day moa looks at the project again, in the due-date grammar.
+        #[serde(default)]
+        look: Option<String>,
+        /// moa's one-line note for the project's row, at most 40 characters.
+        #[serde(default)]
+        hint: Option<String>,
+    },
+    /// Renames project `name` (matched whole, ignoring case) to `new`, and with `path` moves
+    /// its folder link there.
+    #[serde(rename = "project.rename")]
+    ProjectRename {
+        name: String,
+        new: String,
+        #[serde(default)]
+        path: Option<PathBuf>,
+    },
     #[serde(rename = "brief")]
     Brief(NoParams),
     #[serde(rename = "attention")]
@@ -556,6 +580,8 @@ impl Op {
         "note.add",
         "project.show",
         "project.add",
+        "project.set",
+        "project.rename",
         "brief",
         "attention",
         "suggest",
@@ -613,6 +639,8 @@ impl Op {
             | Op::TaskSkip { .. }
             | Op::NoteAdd { .. }
             | Op::ProjectAdd { .. }
+            | Op::ProjectSet { .. }
+            | Op::ProjectRename { .. }
             | Op::Suggest { .. }
             | Op::SuggestionAnswer { .. }
             | Op::LayoutSet { .. }
@@ -692,6 +720,8 @@ impl Op {
             Op::NoteAdd { .. } => "note.add",
             Op::ProjectShow { .. } => "project.show",
             Op::ProjectAdd { .. } => "project.add",
+            Op::ProjectSet { .. } => "project.set",
+            Op::ProjectRename { .. } => "project.rename",
             Op::Brief(_) => "brief",
             Op::Attention(_) => "attention",
             Op::Suggest { .. } => "suggest",

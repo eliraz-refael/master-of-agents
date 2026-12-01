@@ -54,7 +54,11 @@ fn parse_priority(text: &str) -> Result<Priority, OpError> {
 }
 
 /// `--due`'s or `--look`'s date (`flag` names which in an error); `""` is none.
-fn parse_due_text(text: &str, now: &Now, flag: &'static str) -> Result<Option<Date>, OpError> {
+pub(crate) fn parse_due_text(
+    text: &str,
+    now: &Now,
+    flag: &'static str,
+) -> Result<Option<Date>, OpError> {
     match parse_due(text, now.local_day).map_err(|e| OpError(e.for_flag(flag).to_string()))? {
         Due::Clear => Ok(None),
         Due::On(d) => Ok(Some(d)),

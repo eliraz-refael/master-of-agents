@@ -432,6 +432,17 @@ fn op_methods_match_the_variants() {
             path: "/x".into(),
             summary: None,
         },
+        Op::ProjectSet {
+            name: "P".into(),
+            status: Some("paused".into()),
+            look: Some("".into()),
+            hint: None,
+        },
+        Op::ProjectRename {
+            name: "P".into(),
+            new: "Q".into(),
+            path: Some("/x".into()),
+        },
         Op::SessionFind { q: "q".into() },
         Op::SessionOpen {
             path: "/x".into(),
@@ -605,6 +616,8 @@ const WRITES: &[&str] = &[
     "task.skip",
     "note.add",
     "project.add",
+    "project.set",
+    "project.rename",
     "suggest",
     "suggestion.answer",
     "layout.set",

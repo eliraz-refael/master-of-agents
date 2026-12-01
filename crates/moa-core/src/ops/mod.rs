@@ -65,6 +65,23 @@ pub(crate) fn run(
             path,
             summary,
         } => projects::add(state, tx, now, &name, &path, summary.as_deref()),
+        Op::ProjectSet {
+            name,
+            status,
+            look,
+            hint,
+        } => projects::set(
+            state,
+            tx,
+            now,
+            &name,
+            status.as_deref(),
+            look.as_deref(),
+            hint.as_deref(),
+        ),
+        Op::ProjectRename { name, new, path } => {
+            projects::rename(state, tx, now, &name, &new, path.as_deref())
+        }
         Op::Brief(_) => read::brief(state, now),
         Op::Attention(_) => read::attention(state, now),
         Op::Suggest { text, actions } => suggestions::suggest(state, tx, now, &text, &actions),

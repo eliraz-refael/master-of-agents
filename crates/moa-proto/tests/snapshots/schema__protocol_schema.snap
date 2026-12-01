@@ -1056,6 +1056,91 @@ expression: all
             ]
           },
           {
+            "description": "Changes project `name` (matched whole, ignoring case). An empty `look` or `hint`\nclears it.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "project.set"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "`paused`, `active` or `done`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  },
+                  "look": {
+                    "description": "The day moa looks at the project again, in the due-date grammar.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  },
+                  "hint": {
+                    "description": "moa's one-line note for the project's row, at most 40 characters.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "Renames project `name` (matched whole, ignoring case) to `new`, and with `path` moves\nits folder link there.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "project.rename"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "new": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  }
+                },
+                "required": [
+                  "name",
+                  "new"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "type": "object",
             "properties": {
               "method": {
