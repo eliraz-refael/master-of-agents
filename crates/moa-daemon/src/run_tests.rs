@@ -286,8 +286,9 @@ fn the_daemons_program_drops_linuxs_deleted_mark() {
         undeleted(PathBuf::from("/opt/moa/bin/moa")),
         Path::new("/opt/moa/bin/moa")
     );
-    // The path it was run as: the same one `moa_client::own_exe` names.
-    let exe = daemon_exe().unwrap();
+    // The path it was run as: the same one `moa_client::own_exe` names. `MOA_EXE` is passed
+    // over: a test run from a moa pane may inherit one.
+    let exe = exe_from(None, moa_platform::invoked_exe(), std::env::current_exe).unwrap();
     assert!(exe.is_absolute(), "{exe:?}");
     assert_eq!(exe, moa_platform::invoked_exe());
 }

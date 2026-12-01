@@ -475,23 +475,26 @@ fn a_daemon_started_through_a_profile_link_follows_it() {
     });
     assert!(up.is_some(), "the daemon never came up: {}", log_of(&tb));
     let old = build_of(&tb, &link);
-    assert_eq!(status_json(&tb)["build"], old.as_str());
-    let pid = status_json(&tb)["pid"].clone();
+    let before = status_json(&tb);
+    assert_eq!(before["build"], old.as_str(), "{before}");
+    let pid = before["pid"].clone();
 
     profile.put("b");
     let new = build_of(&tb, &link);
     assert_ne!(new, old, "the profile's new generation is a new build");
 
     let upgraded = wait_for(TAKES_UP, || {
-        (status_json(&tb)["build"] == new.as_str()).then_some(())
+        let s = status_json(&tb);
+        (s["build"] == new.as_str()).then_some(s)
     });
-    assert!(
-        upgraded.is_some(),
-        "the daemon stayed on {old}: {}\n{}",
-        status_json(&tb),
-        log_of(&tb)
-    );
-    assert_eq!(status_json(&tb)["pid"], pid, "the daemon upgraded in place");
+    let Some(after) = upgraded else {
+        panic!(
+            "the daemon stayed on {old}: {}\n{}",
+            status_json(&tb),
+            log_of(&tb)
+        );
+    };
+    assert_eq!(after["pid"], pid, "the daemon upgraded in place");
     assert!(log_of(&tb).contains("is a new build"), "{}", log_of(&tb));
     // What it hands its panels and its sessions' hooks is the profile's path, not a build's:
     // a hook naming the old build would run it after the upgrade.
