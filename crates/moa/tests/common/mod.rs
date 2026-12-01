@@ -1199,6 +1199,10 @@ pub fn popup_shows(term: &Terminal, title: &str, texts: &[&str]) {
 /// `press` opens a sheet (S9): the terminal's tab becomes one whose panel shows each of
 /// `says`, linked into session `moa` from `_moa`. `close`, typed, closes it: the terminal is
 /// back on the tab it was on, and session `moa` no longer has the sheet's tab.
+///
+/// One of `says` must be something the panel draws only once it is linked to moa (a row of
+/// moa's data): a sheet asks moa to close it, and one still connecting drops the close, so
+/// a close typed while the panel draws only its own hints would never come.
 #[track_caller]
 pub fn a_sheet_opens_and_closes(
     tb: &TempBrain,
