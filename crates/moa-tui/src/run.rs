@@ -578,8 +578,8 @@ struct Loop {
     first_ended: bool,
     /// The picker's pick went through: the panel closes once this turn is done.
     closing: bool,
-    /// A sheet's close was pressed while the link wasn't up: it is asked for as soon as it
-    /// is.
+    /// A sheet's close was pressed while the panel's first connect was under way: it is
+    /// asked for as soon as that link is up. A failed connect forgets it.
     close_asked: bool,
     /// `panel.log`, shared with the panic hook.
     log: Option<Logbook>,
@@ -752,13 +752,15 @@ impl Loop {
                 // moa placed asks moa to close it, and stays, parked, for its next open (S9).
                 // That reply isn't the footer's.
                 Out::Close if !self.panel.managed() => return true,
-                // Before the link is up (a sheet opened a moment ago), the close waits for it:
-                // the sheet is moa's to close.
+                // During the first connect (a sheet opened a moment ago), the close waits for
+                // the link: the sheet is moa's to close. Only then: a close kept across a
+                // reconnect could close a sheet reopened meanwhile.
                 Out::Close => match &mut self.link {
                     Link::Up { live, .. } => {
                         live.send(Op::UiClose(NoParams));
                     }
-                    _ => self.close_asked = true,
+                    Link::Connecting { .. } if !self.linked_once => self.close_asked = true,
+                    _ => {}
                 },
                 Out::Send(op) => match &mut self.link {
                     Link::Up { live, .. } => {
@@ -993,6 +995,10 @@ impl Loop {
             _ => (0, None),
         };
         self.first_ended = true;
+        // The connect failed (down, another build, a build to follow): a close it kept goes.
+        if result.is_err() {
+            self.close_asked = false;
+        }
         match result {
             Ok(linked) => {
                 self.data = Data::default();
@@ -2036,6 +2042,58 @@ mod tests {
             })
             .await;
             assert_eq!(closed, Ok(true), "moa never heard the close ({close:?})");
+        }
+    }
+
+    /// A close pressed while the link is down or waiting to reconnect (after it was up) is
+    /// never sent later: by the time the link is back, the user may have reopened the sheet
+    /// through moa, and that close would shut it.
+    #[tokio::test]
+    async fn a_close_pressed_while_down_is_never_sent_later() {
+        let waiting = || Link::Waiting {
+            waited: 0,
+            sleep: Box::pin(tokio::time::sleep(std::time::Duration::from_secs(60))),
+        };
+        let esc = || Event::Key(KeyEvent::from(KeyCode::Esc));
+        for (link, close) in [
+            (Link::Down(None), ctrl_c()),
+            (waiting(), ctrl_c()),
+            (waiting(), esc()),
+        ] {
+            let (_dir, client, mut heard) = scripted_daemon(false);
+            let mut lp = looped(Some(View::Picker), true);
+            lp.opts.client = client;
+            lp.linked_once = true;
+            lp.link = link;
+            assert!(matches!(input(&mut lp, close.clone()), Turn::Go(_)));
+            lp.connect(0);
+            let Link::Connecting { connect, .. } = &mut lp.link else {
+                panic!("not connecting");
+            };
+            let linked = connect.as_mut().await;
+            assert!(linked.is_ok(), "the connect failed");
+            lp.turn(Wake::Linked(linked));
+            // An op sent after any close would have been: ops arrive in order.
+            let Link::Up { live, .. } = &mut lp.link else {
+                panic!("not up");
+            };
+            live.send(Op::Brief(moa_core::op::NoParams));
+            let heard_ops = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut ops = Vec::new();
+                while let Some(op) = heard.ops.recv().await {
+                    if op == Op::Brief(moa_core::op::NoParams) {
+                        break;
+                    }
+                    ops.push(op);
+                }
+                ops
+            })
+            .await
+            .expect("the marker op never came");
+            assert!(
+                !heard_ops.contains(&Op::UiClose(moa_core::op::NoParams)),
+                "a close from before the reconnect was sent ({close:?}): {heard_ops:?}"
+            );
         }
     }
 
