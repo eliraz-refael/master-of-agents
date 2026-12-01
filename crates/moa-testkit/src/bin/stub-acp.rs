@@ -611,11 +611,14 @@ async fn main() -> Result<(), Error> {
             // A prompt is answered from a spawned task, so the loop stays free for `session/cancel`.
             async move |req: PromptRequest, responder, cx| {
                 s_prompt.log("session/prompt", &req, Value::Null);
+                // A cancel from before this turn isn't this turn's. It is dropped here, before
+                // the loop reads on: a cancel read after this prompt is this turn's, even when
+                // it is handled before the turn's task first runs (a stub whose process waited
+                // for a CPU reads both at once), and the task must not drop it.
+                let _ = tokio::time::timeout(Duration::ZERO, s_prompt.cancelled.notified()).await;
                 let stub = s_prompt.clone();
                 let task_cx = cx.clone();
                 cx.spawn(async move {
-                    // A cancel from before this turn isn't this turn's.
-                    let _ = tokio::time::timeout(Duration::ZERO, stub.cancelled.notified()).await;
                     for block in req.prompt {
                         let update = SessionUpdate::UserMessageChunk(ContentChunk::new(block));
                         append(

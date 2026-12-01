@@ -531,3 +531,31 @@ async fn the_second_prompt_plays_the_second_turn() {
     .unwrap();
     assert_eq!(logged(dir.path(), "burst.done")[0]["params"]["n"], 3);
 }
+
+/// A cancel that comes right behind its prompt ends that turn's hang. The stub reads both
+/// before the turn's task first runs, as it does when moa sends Esc's cancel while the
+/// stub's process waits for a CPU.
+#[tokio::test]
+async fn a_cancel_right_behind_its_prompt_ends_the_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let turns = 10;
+    write_stub_script(dir.path(), &vec![StubStep::Hang; turns]);
+    let mut child = spawn_stub(dir.path());
+    run_client(&mut child, async |cx, _events| {
+        initialize(&cx).await?;
+        let session = new_session(&cx, dir.path()).await?;
+        for turn in 0..turns {
+            let answered = prompt(&cx, &session, "wait")?;
+            cx.send_notification(CancelNotification::new(session.clone()))?;
+            // Well within `run_client`'s limit, so a hang says which turn it was.
+            let stop = tokio::time::timeout(LIMIT / 2, answered)
+                .await
+                .unwrap_or_else(|_| panic!("turn {turn}'s hang outlived its cancel"))
+                .expect("answered")?;
+            assert_eq!(stop, StopReason::Cancelled, "turn {turn}");
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
