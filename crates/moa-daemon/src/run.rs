@@ -196,18 +196,39 @@ fn tmux_link(
 }
 
 /// The daemon's own program, read once and handed to everything that runs it (the session
-/// plugin's hooks, the panels), watched for new builds and upgraded into (L2): `MOA_EXE`, the
-/// path the client that started it ran, links kept, when that is a full path that exists.
-/// Otherwise its real path. Linux names a binary replaced under a running daemon
-/// `<path> (deleted)`; the program to run is the one now at `<path>`.
+/// plugin's hooks, the panels), watched for new builds and upgraded into (L2), links kept:
+/// `MOA_EXE`, the path the client that started it ran, when that is a full path that exists;
+/// else the path it was run as ([`moa_platform::invoked_exe`]), as a login service runs it
+/// through a profile link, when that exists. Only when neither is known, its real path.
+/// Linux names a binary replaced under a running daemon `<path> (deleted)`; the program to
+/// run is the one now at `<path>`.
 pub fn daemon_exe() -> io::Result<PathBuf> {
-    if let Some(exe) = std::env::var_os("MOA_EXE").map(PathBuf::from)
+    exe_from(
+        std::env::var_os("MOA_EXE").map(PathBuf::from),
+        moa_platform::invoked_exe(),
+        std::env::current_exe,
+    )
+}
+
+/// [`daemon_exe`] with its inputs passed in: `given` is `MOA_EXE`, `invoked` the path the
+/// daemon was run as, and `current` reads its real program.
+fn exe_from(
+    given: Option<PathBuf>,
+    invoked: PathBuf,
+    current: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    if let Some(exe) = given
         && exe.is_absolute()
         && exe.exists()
     {
         return Ok(exe);
     }
-    let exe = undeleted(std::env::current_exe()?);
+    // Never resolved: the link it was run through is what moves on to a new build.
+    let invoked = undeleted(invoked);
+    if invoked.is_absolute() && invoked.exists() {
+        return Ok(invoked);
+    }
+    let exe = undeleted(current()?);
     // A replaced binary's new path may be missing for a moment: the path as read, then.
     Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
 }
