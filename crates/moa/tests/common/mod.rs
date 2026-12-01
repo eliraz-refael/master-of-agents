@@ -131,10 +131,12 @@ impl Installed {
     /// Each pane's process.
     pub fn pids(&self) -> Vec<String> {
         let pid_of = |pane: &str| {
-            tmux(
+            listed(
                 &self.tb,
-                &["display-message", "-p", "-t", pane, "#{pane_pid}"],
+                &["display-message", "-p", "-t", pane],
+                "#{pane_pid}",
             )
+            .join("\n")
         };
         self.panes.iter().map(|p| pid_of(p)).collect()
     }
@@ -277,22 +279,19 @@ pub fn tmux(tb: &TempBrain, args: &[&str]) -> String {
 
 /// The session each user's terminal (not a control client) is on.
 pub fn user_clients(tb: &TempBrain) -> Vec<String> {
-    let list = tmux(
+    let list = listed(
         tb,
-        &[
-            "list-clients",
-            "-F",
-            "#{client_control_mode} #{session_name}",
-        ],
+        &["list-clients"],
+        "#{client_control_mode} #{session_name}",
     );
-    list.lines()
+    list.iter()
         .filter_map(|l| l.strip_prefix("0 "))
         .map(str::to_string)
         .collect()
 }
 
 pub fn server_pid(tb: &TempBrain) -> String {
-    tmux(tb, &["display-message", "-p", "#{pid}"])
+    listed(tb, &["display-message", "-p"], "#{pid}").join("\n")
 }
 
 pub fn status_json(tb: &TempBrain) -> Value {
@@ -480,12 +479,9 @@ pub fn tab_shows(tb: &TempBrain, pane: &str) -> String {
 
 /// `format` for the client on `term`'s pty, or `None` while it isn't attached.
 pub fn client_field(tb: &TempBrain, term: &Terminal, format: &str) -> Option<String> {
-    let list = tmux(
-        tb,
-        &["list-clients", "-F", &format!("#{{client_name}} {format}")],
-    );
+    let list = listed(tb, &["list-clients"], &format!("#{{client_name}} {format}"));
     let prefix = format!("{} ", term.tty());
-    list.lines()
+    list.iter()
         .find_map(|l| l.strip_prefix(&prefix))
         .map(str::to_string)
 }
@@ -550,16 +546,12 @@ pub fn screen_of(tb: &TempBrain, pane: &str) -> String {
 /// message or prompt that names `line_text` is never the row clicked.
 #[track_caller]
 pub fn cell_of(tb: &TempBrain, pane: &str, line_text: &str) -> (u32, u32) {
-    let at = tmux(
+    let at = listed(
         tb,
-        &[
-            "display-message",
-            "-p",
-            "-t",
-            pane,
-            "#{pane_left} #{pane_top} #{pane_height}",
-        ],
-    );
+        &["display-message", "-p", "-t", pane],
+        "#{pane_left} #{pane_top} #{pane_height}",
+    )
+    .join("\n");
     let at: Vec<u32> = at.split(' ').map(|n| n.parse().unwrap()).collect();
     let [left, top, height] = at[..] else {
         panic!("{pane}'s place: {at:?}");
@@ -644,27 +636,13 @@ pub struct PaneRow {
     pub active: bool,
 }
 
-/// What [`listed`] ends each line's format with. tmux gives up expanding a format that
-/// takes over 100 ms (its `FORMAT_TIME_LIMIT`, wall time, which a loaded machine can
-/// spend) and prints the line as far as it got, without a word: a line that doesn't end
-/// with this was cut short.
-const WHOLE: &str = "\t.";
-
-/// The lines of `tmux args… -F format`, each whole: a listing in which tmux cut a line
-/// short ([`WHOLE`]) is read again.
+/// The lines of `tmux args… -F format` on the brain's server, each whole
+/// ([`moa_testkit::listed_by`]). Every tmux format the rig parses is read this way
+/// (`display-message -p` takes `-F` too).
 #[track_caller]
 pub fn listed(tb: &TempBrain, args: &[&str], format: &str) -> Vec<String> {
-    let format = format!("{format}{WHOLE}");
-    let mut all = args.to_vec();
-    all.extend(["-F", &format]);
-    let mut last = String::new();
-    let whole = wait_for(SHOWS, || {
-        last = tmux(tb, &all);
-        last.lines()
-            .map(|l| l.strip_suffix(WHOLE).map(str::to_string))
-            .collect::<Option<Vec<String>>>()
-    });
-    whole.unwrap_or_else(|| panic!("tmux kept cutting {args:?}'s lines short: {last:?}"))
+    moa_testkit::listed_by(|all| tb.tmux(B, all), args, format)
+        .unwrap_or_else(|e| panic!("tmux {args:?}: {e}"))
 }
 
 /// Every pane of the session `target` names (`=moa`, `=_moa`), in tmux's order: by tab,
@@ -1007,11 +985,8 @@ pub fn open_session_with(
 #[track_caller]
 pub fn session_pane(tb: &TempBrain, term: &Terminal, id: &str) -> String {
     let found = wait_for(SHOWS, || {
-        let list = tmux(
-            tb,
-            &["list-panes", "-a", "-F", "#{pane_id} #{@moa_session}"],
-        );
-        list.lines().find_map(|l| {
+        let list = listed(tb, &["list-panes", "-a"], "#{pane_id} #{@moa_session}");
+        list.iter().find_map(|l| {
             let (pane, session) = l.split_once(' ')?;
             (session == id).then(|| pane.to_string())
         })
@@ -1237,9 +1212,9 @@ pub fn a_sheet_opens_and_closes(
     };
     term.press(close);
     let closed = wait_for(SHOWS, || {
-        let tabs = tmux(tb, &["list-windows", "-t", "=moa:", "-F", "#{window_id}"]);
+        let tabs = listed(tb, &["list-windows", "-t", "=moa:"], "#{window_id}");
         let back = client_field(tb, term, "#{window_id}") == before;
-        (back && !tabs.lines().any(|w| w == sheet)).then_some(())
+        (back && !tabs.contains(&sheet)).then_some(())
     });
     assert!(
         closed.is_some(),

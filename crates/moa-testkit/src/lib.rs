@@ -195,6 +195,45 @@ pub fn rebuild_from(src: &Path, exe: &Path) {
     std::fs::rename(&next, exe).unwrap();
 }
 
+/// What [`listed_by`] ends each line's format with. tmux gives up expanding a format that
+/// takes over 100 ms (its `FORMAT_TIME_LIMIT`, wall time, which a loaded machine can spend)
+/// and prints the line as far as it got, without a word: a line that doesn't end with this
+/// was cut short.
+const WHOLE: &str = "\t.";
+
+/// How long [`listed_by`] reads again while tmux cuts lines short.
+const WHOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The lines of `tmux args… -F format`, run through `tmux` (any server's), each whole: a
+/// listing in which tmux cut a line short ([`WHOLE`]) is read again, every 10 ms for up to
+/// 10 s. `tmux`'s error is given back as soon as it fails.
+#[track_caller]
+pub fn listed_by(
+    mut tmux: impl FnMut(&[&str]) -> std::io::Result<String>,
+    args: &[&str],
+    format: &str,
+) -> std::io::Result<Vec<String>> {
+    let format = format!("{format}{WHOLE}");
+    let mut all = args.to_vec();
+    all.extend(["-F", &format]);
+    let deadline = std::time::Instant::now() + WHOLE_WAIT;
+    loop {
+        let list = tmux(&all)?;
+        let whole = list
+            .lines()
+            .map(|l| l.strip_suffix(WHOLE).map(str::to_string))
+            .collect::<Option<Vec<String>>>();
+        if let Some(lines) = whole {
+            return Ok(lines);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tmux kept cutting {args:?}'s lines short: {list:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {

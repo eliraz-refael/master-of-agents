@@ -384,11 +384,14 @@ exit 1
         let term = Terminal::spawn(&launcher, &args, &self.env(), cols, rows).unwrap();
         let b = brain.unwrap_or("default");
         let up = wait_for(LOADED, || {
-            let panels = self
-                .spike_tmux(b, &["list-panes", "-s", "-t", "moa", "-F", "#{@moa_panel}"])
-                .ok()?;
+            let panels = moa_testkit::listed_by(
+                |all| self.spike_tmux(b, all),
+                &["list-panes", "-s", "-t", "moa"],
+                "#{@moa_panel}",
+            )
+            .ok()?;
             let clients = self.spike_tmux(b, &["list-clients"]).ok()?;
-            (panels.lines().any(|p| p == "console") && !clients.is_empty()).then_some(())
+            (panels.iter().any(|p| p == "console") && !clients.is_empty()).then_some(())
         });
         assert!(
             up.is_some(),
@@ -407,21 +410,14 @@ exit 1
     pub fn console_settled(&self, brain: &str) {
         let mut screen = String::new();
         let settled = wait_for(LOADED, || {
-            let panes = self
-                .spike_tmux(
-                    brain,
-                    &[
-                        "list-panes",
-                        "-s",
-                        "-t",
-                        "moa",
-                        "-F",
-                        "#{pane_id} #{@moa_panel}",
-                    ],
-                )
-                .ok()?;
+            let panes = moa_testkit::listed_by(
+                |all| self.spike_tmux(brain, all),
+                &["list-panes", "-s", "-t", "moa"],
+                "#{pane_id} #{@moa_panel}",
+            )
+            .ok()?;
             let pane = panes
-                .lines()
+                .iter()
                 .find_map(|l| l.strip_suffix(" console"))?
                 .to_string();
             screen = self
@@ -514,12 +510,14 @@ exit 1
         let brains: BTreeSet<&str> = opened.iter().map(|(b, _)| b.as_str()).collect();
         let mut panes = BTreeMap::new();
         for b in brains {
-            let Ok(list) =
-                self.spike_tmux(b, &["list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"])
-            else {
+            let Ok(list) = moa_testkit::listed_by(
+                |all| self.spike_tmux(b, all),
+                &["list-panes", "-a"],
+                "#{pane_id} #{pane_pid}",
+            ) else {
                 continue;
             };
-            for line in list.lines() {
+            for line in &list {
                 let Some((pane, pid)) = line.split_once(' ') else {
                     continue;
                 };
