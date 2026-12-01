@@ -359,7 +359,9 @@ fn help_shows_the_keys_in_both_forms() {
     drop(r);
 
     let r = rig_with(TALL, "\n[ui]\npicker = \"tab\"\n");
-    let mut all = vec![HELP_SHOWS];
+    // `s`'s line in the tab form: help draws it once the brain's row comes, so the sheet
+    // is linked and takes its close ([`a_sheet_opens_and_closes`]).
+    let mut all = vec![HELP_SHOWS, "find a session in a popup"];
     all.extend(shows);
     a_sheet_opens_and_closes(&r.tb, &r.term, || r.key("?"), &all, ESC);
 }

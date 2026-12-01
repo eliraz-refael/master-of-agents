@@ -130,12 +130,7 @@ pub fn installed_in(tb: TempBrain, size: (u16, u16)) -> Installed {
 impl Installed {
     /// Each pane's process.
     pub fn pids(&self) -> Vec<String> {
-        let pid_of = |pane: &str| {
-            tmux(
-                &self.tb,
-                &["display-message", "-p", "-t", pane, "#{pane_pid}"],
-            )
-        };
+        let pid_of = |pane: &str| displayed(&self.tb, &["-t", pane], "#{pane_pid}");
         self.panes.iter().map(|p| pid_of(p)).collect()
     }
 
@@ -198,6 +193,12 @@ pub fn run_exe(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]
 
 /// `exe args…` started, with the root's environment plus `extra`, no input, and its output
 /// kept for [`Reaped::ended`]. Killed if the test lets go of it before it ends.
+///
+/// A program that outlives the commands a test runs meanwhile is started this way, from the
+/// test's own thread, never by [`run`] on a thread of its own. macOS has no `pipe2`, so Rust
+/// makes a pipe and only then marks it close-on-exec: a program another thread starts in
+/// between keeps that pipe's write end, and the `output()` that made it waits until that
+/// program ends (`ctl.rs`'s racing clients met the same).
 pub fn spawn_exe(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]) -> Reaped {
     let child = command(tb, exe, args, extra)
         .stdin(Stdio::null())
@@ -269,24 +270,29 @@ pub fn tmux(tb: &TempBrain, args: &[&str]) -> String {
         .unwrap_or_else(|e| panic!("tmux {args:?}: {e}"))
 }
 
+/// `tmux display-message -p args… format` on the brain's server, whole ([`listed`]).
+#[track_caller]
+pub fn displayed(tb: &TempBrain, args: &[&str], format: &str) -> String {
+    let mut all = vec!["display-message", "-p"];
+    all.extend_from_slice(args);
+    listed(tb, &all, format).join("\n")
+}
+
 /// The session each user's terminal (not a control client) is on.
 pub fn user_clients(tb: &TempBrain) -> Vec<String> {
-    let list = tmux(
+    let list = listed(
         tb,
-        &[
-            "list-clients",
-            "-F",
-            "#{client_control_mode} #{session_name}",
-        ],
+        &["list-clients"],
+        "#{client_control_mode} #{session_name}",
     );
-    list.lines()
+    list.iter()
         .filter_map(|l| l.strip_prefix("0 "))
         .map(str::to_string)
         .collect()
 }
 
 pub fn server_pid(tb: &TempBrain) -> String {
-    tmux(tb, &["display-message", "-p", "#{pid}"])
+    displayed(tb, &[], "#{pid}")
 }
 
 pub fn status_json(tb: &TempBrain) -> Value {
@@ -474,12 +480,9 @@ pub fn tab_shows(tb: &TempBrain, pane: &str) -> String {
 
 /// `format` for the client on `term`'s pty, or `None` while it isn't attached.
 pub fn client_field(tb: &TempBrain, term: &Terminal, format: &str) -> Option<String> {
-    let list = tmux(
-        tb,
-        &["list-clients", "-F", &format!("#{{client_name}} {format}")],
-    );
+    let list = listed(tb, &["list-clients"], &format!("#{{client_name}} {format}"));
     let prefix = format!("{} ", term.tty());
-    list.lines()
+    list.iter()
         .find_map(|l| l.strip_prefix(&prefix))
         .map(str::to_string)
 }
@@ -544,16 +547,7 @@ pub fn screen_of(tb: &TempBrain, pane: &str) -> String {
 /// message or prompt that names `line_text` is never the row clicked.
 #[track_caller]
 pub fn cell_of(tb: &TempBrain, pane: &str, line_text: &str) -> (u32, u32) {
-    let at = tmux(
-        tb,
-        &[
-            "display-message",
-            "-p",
-            "-t",
-            pane,
-            "#{pane_left} #{pane_top} #{pane_height}",
-        ],
-    );
+    let at = displayed(tb, &["-t", pane], "#{pane_left} #{pane_top} #{pane_height}");
     let at: Vec<u32> = at.split(' ').map(|n| n.parse().unwrap()).collect();
     let [left, top, height] = at[..] else {
         panic!("{pane}'s place: {at:?}");
@@ -638,22 +632,25 @@ pub struct PaneRow {
     pub active: bool,
 }
 
+/// The lines of `tmux args… -F format` on the brain's server, each whole
+/// ([`moa_testkit::listed_by`]). Every tmux format the rig parses is read this way
+/// (`display-message -p` takes `-F` too).
+#[track_caller]
+pub fn listed(tb: &TempBrain, args: &[&str], format: &str) -> Vec<String> {
+    moa_testkit::listed_by(|all| tb.tmux(B, all), args, format)
+        .unwrap_or_else(|e| panic!("tmux {args:?}: {e}"))
+}
+
 /// Every pane of the session `target` names (`=moa`, `=_moa`), in tmux's order: by tab,
 /// then top to bottom and left to right within it.
 pub fn panes_of(tb: &TempBrain, target: &str) -> Vec<PaneRow> {
-    let list = tmux(
+    let list = listed(
         tb,
-        &[
-            "list-panes",
-            "-s",
-            "-t",
-            target,
-            "-F",
-            "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
-             #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
-        ],
+        &["list-panes", "-s", "-t", target],
+        "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
+         #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
     );
-    list.lines()
+    list.iter()
         .map(|l| {
             let f: Vec<&str> = l.splitn(10, '\t').collect();
             let n = |i: usize| f[i].parse::<u32>().unwrap_or_else(|_| panic!("{l}"));
@@ -984,11 +981,8 @@ pub fn open_session_with(
 #[track_caller]
 pub fn session_pane(tb: &TempBrain, term: &Terminal, id: &str) -> String {
     let found = wait_for(SHOWS, || {
-        let list = tmux(
-            tb,
-            &["list-panes", "-a", "-F", "#{pane_id} #{@moa_session}"],
-        );
-        list.lines().find_map(|l| {
+        let list = listed(tb, &["list-panes", "-a"], "#{pane_id} #{@moa_session}");
+        list.iter().find_map(|l| {
             let (pane, session) = l.split_once(' ')?;
             (session == id).then(|| pane.to_string())
         })
@@ -1027,15 +1021,29 @@ pub const CONNECTING: &str = "connecting…";
 /// The console's empty input line.
 pub const CONSOLE_INPUT: &str = "ask moa, or / for commands";
 
+/// The console's frame title once its panel is linked: the brain's name comes with moa's
+/// first snapshot.
+pub const CONSOLE_LINKED_TITLE: &str = "◆ moa · ";
+
 /// Waits until the console in `pane` takes a line: its input line is drawn and its panel is
 /// linked to moa (its head line no longer says [`CONNECTING`]). A panel draws its input line
 /// before its connect ends, and a line entered meanwhile isn't sent: the footer's "not
 /// connected" goes when the link comes up, and the line stays in the input.
+///
+/// The screen must start with the frame's linked title ([`CONSOLE_LINKED_TITLE`]): the
+/// cockpit's build resizes the console's pane, and until the panel draws again tmux shows
+/// what it drew before, reflowed. A narrower pane wraps each old line in two, pushing the
+/// top lines (the frame and the head line's `connecting…`) out of sight while the input
+/// line stays: a screen from then lacks `connecting…` while the panel is still connecting.
 #[track_caller]
 pub fn console_linked(tb: &TempBrain, pane: &str) {
     let seen = wait_for(SHOWS, || {
         let screen = screen_of(tb, pane);
-        (screen.contains(CONSOLE_INPUT) && !screen.contains(CONNECTING)).then_some(())
+        let top = screen.lines().next().unwrap_or_default();
+        (top.contains(CONSOLE_LINKED_TITLE)
+            && screen.contains(CONSOLE_INPUT)
+            && !screen.contains(CONNECTING))
+        .then_some(())
     });
     assert!(
         seen.is_some(),
@@ -1168,6 +1176,10 @@ pub fn popup_shows(term: &Terminal, title: &str, texts: &[&str]) {
 /// `press` opens a sheet (S9): the terminal's tab becomes one whose panel shows each of
 /// `says`, linked into session `moa` from `_moa`. `close`, typed, closes it: the terminal is
 /// back on the tab it was on, and session `moa` no longer has the sheet's tab.
+///
+/// One of `says` must be something the panel draws only once it is linked to moa (a row of
+/// moa's data): a sheet asks moa to close it, and one still connecting drops the close, so
+/// a close typed while the panel draws only its own hints would never come.
 #[track_caller]
 pub fn a_sheet_opens_and_closes(
     tb: &TempBrain,
@@ -1196,9 +1208,9 @@ pub fn a_sheet_opens_and_closes(
     };
     term.press(close);
     let closed = wait_for(SHOWS, || {
-        let tabs = tmux(tb, &["list-windows", "-t", "=moa:", "-F", "#{window_id}"]);
+        let tabs = listed(tb, &["list-windows", "-t", "=moa:"], "#{window_id}");
         let back = client_field(tb, term, "#{window_id}") == before;
-        (back && !tabs.lines().any(|w| w == sheet)).then_some(())
+        (back && !tabs.contains(&sheet)).then_some(())
     });
     assert!(
         closed.is_some(),

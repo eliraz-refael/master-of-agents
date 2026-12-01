@@ -20,8 +20,8 @@ use moa_platform::{Inherited, Paths, ensure_private_dir};
 use moa_store::Store;
 use moa_testkit::brain::{TYPICAL_NOW, TYPICAL_TZ};
 use moa_testkit::{
-    FakeStep, StubStep, TempBrain, fake_claude, stub_acp, stub_log, stub_moa_toml, test_bin,
-    wait_for, write_script, write_stub_script,
+    FakeStep, StubStep, TempBrain, fake_claude, first_run, stub_acp, stub_log, stub_moa_toml,
+    test_bin, wait_for, write_script, write_stub_script,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -106,6 +106,8 @@ impl Rig {
         let exe = dir.join("moa");
         std::fs::copy(stub_acp(), &exe).expect("a copy of stub-acp");
         set_mtime(&exe, 0);
+        // Run once, so the daemon's own run never meets Linux's "Text file busy" ([`Rig::rebuild`]).
+        first_run(&exe, &["build-id"]);
         self.exe = Some(exe);
         self
     }
@@ -116,11 +118,18 @@ impl Rig {
     }
 
     /// Puts a new build in the program's place as an install does: a whole copy written
-    /// beside it, its time `n` seconds on, then renamed over it.
+    /// beside it, its time `n` seconds on, then renamed over it. The copy is run once first
+    /// ([`first_run`]), which waits out Linux's "Text file busy": a child this test process
+    /// forked while the copy was open (the daemon starts programs from its own threads)
+    /// holds it open for writing until its exec, and the daemon's own run of the new build
+    /// would fail meanwhile. The copy's name has no extension, so its `.slow` file
+    /// ([`Rig::slow_next_build_id`]) isn't the program's, and the slow start stays for the
+    /// daemon.
     pub fn rebuild(&self, n: u64) {
-        let new = self.exe().with_extension("new");
+        let new = self.exe().with_file_name("moa-next");
         std::fs::copy(stub_acp(), &new).expect("a copy of stub-acp");
         set_mtime(&new, n);
+        first_run(&new, &["build-id"]);
         std::fs::rename(&new, self.exe()).expect("the new build is put in place");
     }
 
