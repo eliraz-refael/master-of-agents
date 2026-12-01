@@ -638,22 +638,39 @@ pub struct PaneRow {
     pub active: bool,
 }
 
+/// What [`listed`] ends each line's format with. tmux gives up expanding a format that
+/// takes over 100 ms (its `FORMAT_TIME_LIMIT`, wall time, which a loaded machine can
+/// spend) and prints the line as far as it got, without a word: a line that doesn't end
+/// with this was cut short.
+const WHOLE: &str = "\t.";
+
+/// The lines of `tmux args… -F format`, each whole: a listing in which tmux cut a line
+/// short ([`WHOLE`]) is read again.
+#[track_caller]
+pub fn listed(tb: &TempBrain, args: &[&str], format: &str) -> Vec<String> {
+    let format = format!("{format}{WHOLE}");
+    let mut all = args.to_vec();
+    all.extend(["-F", &format]);
+    let mut last = String::new();
+    let whole = wait_for(SHOWS, || {
+        last = tmux(tb, &all);
+        last.lines()
+            .map(|l| l.strip_suffix(WHOLE).map(str::to_string))
+            .collect::<Option<Vec<String>>>()
+    });
+    whole.unwrap_or_else(|| panic!("tmux kept cutting {args:?}'s lines short: {last:?}"))
+}
+
 /// Every pane of the session `target` names (`=moa`, `=_moa`), in tmux's order: by tab,
 /// then top to bottom and left to right within it.
 pub fn panes_of(tb: &TempBrain, target: &str) -> Vec<PaneRow> {
-    let list = tmux(
+    let list = listed(
         tb,
-        &[
-            "list-panes",
-            "-s",
-            "-t",
-            target,
-            "-F",
-            "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
-             #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
-        ],
+        &["list-panes", "-s", "-t", target],
+        "#{pane_id}\t#{pane_pid}\t#{@moa_view}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t\
+         #{pane_height}\t#{pane_dead}\t#{pane_active}\t#{window_name}",
     );
-    list.lines()
+    list.iter()
         .map(|l| {
             let f: Vec<&str> = l.splitn(10, '\t').collect();
             let n = |i: usize| f[i].parse::<u32>().unwrap_or_else(|_| panic!("{l}"));
