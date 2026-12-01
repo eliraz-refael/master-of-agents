@@ -343,7 +343,7 @@ const TASK_ADD_USAGE: &str = "moactl task add PROJECT TITLE… [--who you|agent|
 const TASK_LS_USAGE: &str = "moactl task ls [PROJECT] [--all]";
 const TASK_SKIP_USAGE: &str = "moactl task skip ID";
 const TASK_SHOW_USAGE: &str = "moactl task show ID";
-const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]";
+const TASK_SET_USAGE: &str = "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
 
@@ -515,7 +515,16 @@ impl Verb {
                     return usage(TASK_ADD_USAGE);
                 }
                 TaskOp::Skip | TaskOp::Show => {
-                    let only_id = under.is_none() && look.is_none() && blocks.is_none();
+                    // They take an id and nothing else: any flag is a mistake, not a no-op.
+                    let only_id = !*today
+                        && !*not_today
+                        && !*all
+                        && [
+                            status, blocked_on, title, who, due, session, note, priority, under,
+                            look, blocks,
+                        ]
+                        .iter()
+                        .all(|f| f.is_none());
                     let id = match args.as_slice() {
                         [id] if only_id => id.parse::<i64>().ok(),
                         _ => None,

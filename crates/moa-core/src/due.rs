@@ -11,10 +11,11 @@ pub enum Due {
     On(Date),
 }
 
-/// The text wasn't a due date. Displays the flag and the offending text, as the spike's
-/// `--due` did; the flag is `--due` unless [`DueError::for_flag`] names another.
+/// The text wasn't a due date. Displays the flag and the offending text; the flag is `--due`
+/// unless [`DueError::for_flag`] names another. `--due` keeps the spike's wording word for
+/// word; any other flag's also names `in N days`.
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
-#[error("{flag}: '{text}' isn't YYYY-MM-DD, today, tomorrow, +N or a weekday (fri, friday)")]
+#[error("{flag}: '{text}' isn't {}", self.choices())]
 pub struct DueError {
     text: String,
     flag: &'static str,
@@ -25,6 +26,13 @@ impl DueError {
     pub fn for_flag(mut self, flag: &'static str) -> DueError {
         self.flag = flag;
         self
+    }
+
+    fn choices(&self) -> &'static str {
+        match self.flag {
+            "--due" => "YYYY-MM-DD, today, tomorrow, +N or a weekday (fri, friday)",
+            _ => "YYYY-MM-DD, today, tomorrow, +N, in N days or a weekday (fri, friday)",
+        }
     }
 }
 
@@ -185,7 +193,7 @@ mod tests {
         );
         assert_eq!(
             e.for_flag("--look").to_string(),
-            "--look: 'soon' isn't YYYY-MM-DD, today, tomorrow, +N or a weekday (fri, friday)"
+            "--look: 'soon' isn't YYYY-MM-DD, today, tomorrow, +N, in N days or a weekday (fri, friday)"
         );
     }
     #[test]

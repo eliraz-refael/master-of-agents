@@ -17,6 +17,7 @@ use crate::model::{
     TaskStatus, Who,
 };
 use crate::op::{Done, OpError, TaskAdd, TaskSet};
+use crate::stalled::stalled_days;
 use crate::state::{State, Table};
 
 /// `Some("")` and `None` are both "nothing".
@@ -514,17 +515,6 @@ pub(crate) fn skip(state: &mut State, tx: &mut Tx, now: &Now, id: TaskId) -> Res
 
 /// How many history rows `task show` lists.
 const SHOWN_HISTORY: usize = 10;
-/// How many days without movement make an open task stalled.
-const STALLED_DAYS: i64 = 7;
-
-/// Whole days since `t` last moved, when that makes it stalled: open, not on someone else
-/// (`waiting`, `blocked`), and at least [`STALLED_DAYS`]. This reads `moved_at` alone.
-fn stalled_days(t: &Task, now: &Now) -> Option<i64> {
-    let open = t.status.is_open() && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked);
-    let days = now.wall.0.saturating_sub(t.moved_at.0) / crate::time::DAY;
-    (open && days >= STALLED_DAYS).then_some(days)
-}
-
 /// `task show ID`: the task, what it blocks, its look day, its steps and its last history
 /// rows, as text and as data.
 pub(crate) fn show(state: &State, now: &Now, id: TaskId) -> Result<Done, OpError> {

@@ -481,7 +481,7 @@ fn task_add_under_a_parent() {
 fn under_is_refused_off_task_add() {
     assert_eq!(
         err(&["task", "set", "3", "--status", "done", "--under", "1"]),
-        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]"
+        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]"
     );
     assert_eq!(
         err(&["task", "ls", "Lantern", "--under", "1"]),
@@ -550,6 +550,28 @@ fn look_blocks_skip_and_show_parse() {
         err(&["task", "show", "1", "--under", "2"]),
         "moactl task show ID"
     );
+    // Every flag they don't use is refused.
+    assert_eq!(
+        err(&["task", "skip", "3", "--status", "dropped"]),
+        "moactl task skip ID"
+    );
+    for flag in [
+        &["--today"][..],
+        &["--not-today"],
+        &["--all"],
+        &["--title", "x"],
+        &["--who", "you"],
+        &["--due", "fri"],
+        &["--session", "x"],
+        &["--note", "x"],
+        &["--priority", "p1"],
+        &["--blocked-on", "x"],
+        &["--blocks", "4"],
+    ] {
+        let mut argv = vec!["task", "show", "3"];
+        argv.extend_from_slice(flag);
+        assert_eq!(err(&argv), "moactl task show ID", "{flag:?}");
+    }
     // A suggestion can skip a task.
     assert_eq!(act("task", &["skip", "3"]), Ok(Op::TaskSkip { id: 3 }));
 }
@@ -558,7 +580,7 @@ fn look_blocks_skip_and_show_parse() {
 fn usage_errors_are_the_spikes() {
     assert_eq!(
         err(&["task", "set", "x"]),
-        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]"
+        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]"
     );
     assert_eq!(
         err(&["task", "add", "Lantern"]),

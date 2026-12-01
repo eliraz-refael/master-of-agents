@@ -29,6 +29,7 @@ pub mod publish;
 mod reconcile;
 pub mod route;
 pub mod sleep;
+pub mod stalled;
 pub mod state;
 pub mod terminals;
 pub mod text;

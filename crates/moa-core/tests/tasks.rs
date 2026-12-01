@@ -1189,7 +1189,7 @@ fn look_and_blocks_set_and_clear() {
             }),
             &now
         ),
-        "--look: 'soon' isn't YYYY-MM-DD, today, tomorrow, +N or a weekday (fri, friday)"
+        "--look: 'soon' isn't YYYY-MM-DD, today, tomorrow, +N, in N days or a weekday (fri, friday)"
     );
     // `--due` takes "in N days" too.
     ok(
