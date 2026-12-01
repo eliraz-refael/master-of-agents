@@ -1140,5 +1140,33 @@ fn an_unknown_history_kind_is_skipped_with_a_note() {
         .row()
         .unwrap();
     assert_eq!(got, vec![want]);
+    assert!(
+        s.unknown[0].reason.contains("kind"),
+        "{}",
+        s.unknown[0].reason
+    );
     assert_eq!(s.next_ids.task_history, 3);
+}
+
+/// A row the v1 build wrote after a rollback has `moved_at = 0`: it loads as its last edit,
+/// not as stalled since 1970.
+#[test]
+fn a_moved_at_of_zero_loads_as_updated_at() {
+    let mut rig = empty();
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Task(task(1)),
+            Change::Task(Task {
+                moved_at: UtcMs(0),
+                ..task(2)
+            }),
+        ])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.tasks[0].moved_at, UtcMs(30));
+    assert_eq!(s.tasks[1].moved_at, s.tasks[1].updated_at);
+    assert_eq!(s.tasks[1].updated_at, UtcMs(31));
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
 }

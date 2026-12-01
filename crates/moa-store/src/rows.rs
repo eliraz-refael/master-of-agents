@@ -38,6 +38,7 @@ const R_ASK_STATUS: &str = "status isn't a known one; loaded as failed";
 const R_THREAD_KIND: &str = "kind isn't a known one; loaded as manual";
 const R_OPENED_BY: &str = "opened_by isn't a known one; loaded as found";
 const R_BAD_KEY: &str = "key isn't usable; row not loaded";
+const R_HISTORY_KIND: &str = "kind isn't a known one; row not loaded";
 
 /// Parses `text` only when printing the result gives `text` back. `Uuid::parse_str` also takes
 /// upper case, braces and urns, and `parse_date` a trailing time; a value like that would load
@@ -225,6 +226,13 @@ pub(crate) const TASKS: &[&str] = &[
 
 pub(crate) fn task(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Task {
     let mut f = Flags::new(r);
+    let updated_at = ms(r, "updated_at");
+    // 0 is the column's default: a row the v1 build wrote after a rollback has no last
+    // movement, and its last edit stands in, as the migration's backfill has it.
+    let moved_at = match ms(r, "moved_at") {
+        UtcMs(0) => updated_at,
+        m => m,
+    };
     let t = Task {
         id: TaskId(r.int("id").unwrap_or(0)),
         project_id: project_ref(r, "project_id"),
@@ -242,10 +250,10 @@ pub(crate) fn task(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Task {
         due: f.date(r.text_cow("due").as_deref()),
         priority: f.closed_opt(r.text_cow("priority").as_deref(), R_TASK_PRIORITY),
         created_at: ms(r, "created_at"),
-        updated_at: ms(r, "updated_at"),
+        updated_at,
         done_at: ms_opt(r, "done_at"),
         parent_id: r.int("parent_id").map(TaskId),
-        moved_at: ms(r, "moved_at"),
+        moved_at,
         look_at: f.date(r.text_cow("look_at").as_deref()),
     };
     f.finish(notes, || Change::Task(t.clone()));
@@ -255,23 +263,24 @@ pub(crate) fn task(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Task {
 pub(crate) const TASK_HISTORY: &[&str] = &["id", "task_id", "at", "kind", "detail"];
 
 /// `None` when `kind` isn't one this build knows (a newer build's): the row is left on disk,
-/// unread, as a report's is.
+/// unread, as a report's is. A row has no other closed-set column, so nothing else is noted.
 pub(crate) fn task_event(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Option<TaskEvent> {
     let id = r.int("id").unwrap_or(0);
     let Some(kind) = r.text_cow("kind").and_then(|k| k.parse().ok()) else {
-        unusable(notes, "task_history", Some(format!("#{id}")));
+        notes.push(LoadNote {
+            table: "task_history",
+            key: format!("#{id}"),
+            reason: R_HISTORY_KIND,
+        });
         return None;
     };
-    let f = Flags::new(r);
-    let e = TaskEvent {
+    Some(TaskEvent {
         id,
         task_id: TaskId(r.int("task_id").unwrap_or(0)),
         at: ms(r, "at"),
         kind,
         detail: txt(r, "detail"),
-    };
-    f.finish(notes, || Change::TaskEvent(e.clone()));
-    Some(e)
+    })
 }
 
 pub(crate) const TASK_BLOCKS: &[&str] = &["task_id", "blocks_id"];

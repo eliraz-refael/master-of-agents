@@ -358,9 +358,17 @@ pub struct Task {
     pub parent_id: Option<TaskId>,
     /// The task's own last movement: set when it is added, and when its status, title or
     /// `who` changes or a step is added under it. Not `updated_at`, which bookkeeping moves.
+    /// A row without it (an older daemon's, during a live update) decodes as 0, which the
+    /// store reads as `updated_at`.
+    #[serde(default = "unmoved")]
     pub moved_at: UtcMs,
     /// The local day moa looks at the task again on. moa sets it; the user never has to.
     pub look_at: Option<Date>,
+}
+
+/// The `moved_at` of a task row that has none: 0, the column's default.
+fn unmoved() -> UtcMs {
+    UtcMs(0)
 }
 
 /// One thing that happened to a task's coaching (a `task_history` row). The core writes them;
@@ -765,5 +773,39 @@ mod tests {
             look_at: None,
         };
         assert_eq!(t.status, TaskStatus::Todo);
+    }
+
+    /// A new panel decodes an older daemon's task row, which has no `moved_at`.
+    #[test]
+    fn a_task_row_without_moved_at_decodes() {
+        let t = Task {
+            id: TaskId(1),
+            project_id: None,
+            title: "t".into(),
+            status: TaskStatus::Todo,
+            blocked_on: None,
+            today: None,
+            session_id: None,
+            note: None,
+            who: None,
+            due: None,
+            priority: None,
+            created_at: UtcMs(5),
+            updated_at: UtcMs(7),
+            done_at: None,
+            parent_id: None,
+            moved_at: UtcMs(6),
+            look_at: None,
+        };
+        let mut row = serde_json::to_value(&t).unwrap();
+        row.as_object_mut().unwrap().remove("moved_at");
+        let back: Task = serde_json::from_value(row).unwrap();
+        assert_eq!(
+            back,
+            Task {
+                moved_at: UtcMs(0),
+                ..t
+            }
+        );
     }
 }
