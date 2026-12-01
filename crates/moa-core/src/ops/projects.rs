@@ -192,7 +192,51 @@ fn folder_taken(state: &State, f: &Folder, except: Option<ProjectId>) -> bool {
 fn named(state: &State, name: &str) -> Result<Project, OpError> {
     project_named(state, name)
         .cloned()
-        .ok_or_else(|| OpError(format!("no project named '{name}'")))
+        .ok_or_else(|| OpError(format!("no project named '{}'", name.trim())))
+}
+
+/// Links the sessions with no project already working in folder `f` (whole components) to
+/// project `id`, named `name`: a session change and an activity row each, pushed onto
+/// `changes`. The ids linked, in order.
+fn link_sessions(
+    state: &State,
+    tx: &mut Tx,
+    now: &Now,
+    id: ProjectId,
+    name: &str,
+    f: &Folder,
+    changes: &mut Vec<Change>,
+) -> Vec<SessionId> {
+    let mut linked: Vec<SessionId> = state
+        .sessions()
+        .filter(|s| s.project_id.is_none())
+        .filter(|s| {
+            s.cwd.as_deref().is_some_and(|c| {
+                is_under(Path::new(c), &f.canon) || is_under(Path::new(c), &f.typed)
+            })
+        })
+        .map(|s| s.id)
+        .collect();
+    linked.sort();
+    for sid in &linked {
+        let Some(mut s) = state.session(*sid).cloned() else {
+            continue;
+        };
+        s.project_id = Some(id);
+        changes.push(Change::Session(s));
+        let text = activity::linked(&state.handle_of(*sid), name);
+        changes.push(brain_row(state, tx, now, text));
+    }
+    linked
+}
+
+/// What a reply adds for `n` sessions linked.
+fn linked_tail(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 session linked".to_string(),
+        n => format!("; {n} sessions linked"),
+    }
 }
 
 pub(crate) fn add(
@@ -208,7 +252,7 @@ pub(crate) fn add(
         return Err(OpError("a project needs a name".into()));
     }
     let f = folder(state, path)?;
-    let (typed, path, shown) = (&f.typed, f.canon.as_path(), &f.shown);
+    let shown = &f.shown;
     // The store keeps names unique ignoring case; refuse here so memory never gets ahead of
     // the disk.
     if project_named(state, name).is_some() || folder_taken(state, &f, None) {
@@ -238,34 +282,9 @@ pub(crate) fn add(
             activity::new_project(name, ProjectStatus::Active.as_str()),
         ),
     ];
-    // Sessions already working in the folder (whole components) join the project.
-    let mut linked: Vec<SessionId> = state
-        .sessions()
-        .filter(|s| s.project_id.is_none())
-        .filter(|s| {
-            s.cwd
-                .as_deref()
-                .is_some_and(|c| is_under(Path::new(c), path) || is_under(Path::new(c), typed))
-        })
-        .map(|s| s.id)
-        .collect();
-    linked.sort();
-    for sid in &linked {
-        let Some(mut s) = state.session(*sid).cloned() else {
-            continue;
-        };
-        s.project_id = Some(id);
-        changes.push(Change::Session(s));
-        let text = activity::linked(&state.handle_of(*sid), name);
-        changes.push(brain_row(state, tx, now, text));
-    }
+    let linked = link_sessions(state, tx, now, id, name, &f, &mut changes);
     tx.ui(state, changes, format!("new project {name} ({shown})"))?;
-    let n = linked.len();
-    let tail = match n {
-        0 => String::new(),
-        1 => "; 1 session linked".to_string(),
-        n => format!("; {n} sessions linked"),
-    };
+    let tail = linked_tail(linked.len());
     Ok(Done {
         text: format!("project {name} added for {shown}{tail}"),
         data: json!({ "project": project, "linked": linked }),
@@ -314,6 +333,11 @@ pub(crate) fn set(
     let status = status.map(parse_status).transpose()?;
     let look = look.map(|d| parse_due_text(d, now, "--look")).transpose()?;
     let hint = hint.map(str::trim);
+    if hint.is_some_and(|h| h.contains(['\n', '\r'])) {
+        return Err(OpError(
+            "--hint is one line; it can't hold a line break".into(),
+        ));
+    }
     if let Some(h) = hint
         && h.chars().count() > HINT_MAX
     {
@@ -351,7 +375,8 @@ pub(crate) fn set(
 
 /// `project rename OLD NEW [--path PATH]`: only the name changes (sessions, tasks and notes
 /// point at the project's id), and with `path` the folder link moves, checked as `add`
-/// checks a folder. One activity row.
+/// checks a folder, and the sessions with no project already working there join it, as
+/// `add` links them. One activity row for the rename or the move, and one per session.
 pub(crate) fn rename(
     state: &mut State,
     tx: &mut Tx,
@@ -369,7 +394,7 @@ pub(crate) fn rename(
     if project_named(state, new).is_some_and(|p| p.id != old.id) {
         return Err(OpError(format!("there's already a project named '{new}'")));
     }
-    let shown = match path {
+    let target = match path {
         Some(path) => {
             let f = folder(state, path)?;
             if folder_taken(state, &f, Some(old.id)) {
@@ -378,27 +403,47 @@ pub(crate) fn rename(
                     f.shown
                 )));
             }
-            Some(f.shown)
+            Some(f)
         }
         None => None,
     };
 
     let mut p = old.clone();
     p.name = new.to_string();
-    if let Some(s) = &shown {
-        p.path = Some(s.clone());
+    // A folder it already has isn't a move.
+    let moved = target
+        .as_ref()
+        .filter(|f| old.path.as_deref() != Some(f.shown.as_str()));
+    if let Some(f) = moved {
+        p.path = Some(f.shown.clone());
     }
-    let text = activity::renamed_project(&old.name, new);
-    let mut changes = Vec::new();
-    if p != old {
-        p.updated_at = now.wall;
-        changes.push(Change::Project(p.clone()));
-        changes.push(brain_row(state, tx, now, text.clone()));
+    if p == old {
+        return Ok(Done {
+            text: format!("project {} is already called that", old.name),
+            data: json!({ "project": p }),
+        });
     }
+    p.updated_at = now.wall;
+    // A new name says so; the same name with a new folder says where it moved.
+    let text = match moved {
+        Some(f) if p.name == old.name => activity::moved_project(&p.name, &f.shown),
+        _ => activity::renamed_project(&old.name, new),
+    };
+    let mut changes = vec![
+        Change::Project(p.clone()),
+        brain_row(state, tx, now, text.clone()),
+    ];
+    let linked = match moved {
+        Some(f) => link_sessions(state, tx, now, p.id, new, f, &mut changes),
+        None => Vec::new(),
+    };
     tx.commit(state, changes)?;
-    let tail = shown.map(|s| format!(" ({s})")).unwrap_or_default();
+    let place = match moved {
+        Some(f) if p.name != old.name => format!(" ({})", f.shown),
+        _ => String::new(),
+    };
     Ok(Done {
-        text: format!("{text}{tail}"),
-        data: json!({ "project": p }),
+        text: format!("{text}{place}{}", linked_tail(linked.len())),
+        data: json!({ "project": p, "linked": linked }),
     })
 }
