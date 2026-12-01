@@ -556,11 +556,9 @@ impl Client {
         let left = deadline.saturating_duration_since(Instant::now());
         // Nothing listening (for a moment, in case another starter raced in) is a daemon
         // that stopped.
-        let stream = match connect_soon(&sock, left.min(BIND_WAIT)).await {
-            Ok(stream) => stream,
-            Err(e) if is_absent(&e) => return Err(ClientError::UpgradeStopped),
-            Err(e) => return Err(e.into()),
-        };
+        let stream = connect_soon(&sock, left.min(BIND_WAIT))
+            .await
+            .map_err(upgrade_error)?;
         let client = match timeout_at(deadline, Client::greet(stream, &opts)).await {
             Ok(Ok(client)) => client,
             // The process went with the connection waiting for it.
@@ -763,6 +761,16 @@ fn build_mismatch(message: String) -> ClientError {
 fn start_error(paths: &Paths, brain: &BrainName, line: &str) -> ClientError {
     let log = paths.stderr_log(brain.as_str());
     ClientError::Start(format!("{line} (log: {})", log.display()))
+}
+
+/// What a failed connect to the next image means: nothing listening is a daemon that
+/// stopped while upgrading. So is a connect reset (`ECONNRESET`): the old image closed its
+/// listener with this connect still in its backlog, and no next image took the socket.
+fn upgrade_error(e: io::Error) -> ClientError {
+    if is_absent(&e) || is_gone(&e) {
+        return ClientError::UpgradeStopped;
+    }
+    e.into()
 }
 
 fn is_absent(e: &io::Error) -> bool {
@@ -1555,5 +1563,29 @@ mod tests {
     async fn waiting_for_an_exit_sees_a_gone_pid_and_a_live_one() {
         assert!(wait_for_exit(dead_pid(), Duration::from_millis(200)).await);
         assert!(!wait_for_exit(std::process::id(), Duration::from_millis(200)).await);
+    }
+
+    /// The old image closing its listener with this connect still in its backlog resets it
+    /// (`ECONNRESET`): a daemon that stopped while upgrading, as nothing listening is, never
+    /// a raw "Connection reset by peer".
+    #[test]
+    fn a_connect_the_old_image_dropped_is_a_stopped_upgrade() {
+        use io::ErrorKind::{
+            BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, NotFound,
+            UnexpectedEof,
+        };
+        for kind in [
+            NotFound,
+            ConnectionRefused,
+            ConnectionReset,
+            ConnectionAborted,
+            BrokenPipe,
+            UnexpectedEof,
+        ] {
+            let e = upgrade_error(io::Error::from(kind));
+            assert!(matches!(e, ClientError::UpgradeStopped), "{kind:?}: {e}");
+        }
+        let e = upgrade_error(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(matches!(e, ClientError::Io(_)), "{e}");
     }
 }
