@@ -425,6 +425,8 @@ fn project_add_matches_an_imported_path_typed_the_same_way() {
         last_activity_on: None,
         created_at: at,
         updated_at: at,
+        look_at: None,
+        hint: None,
     });
     let d = Deps {
         canonical: |p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),

@@ -248,6 +248,9 @@ fn task() -> impl Strategy<Value = Task> {
             created_at,
             updated_at: created_at,
             done_at,
+            parent_id: None,
+            moved_at: created_at,
+            look_at: None,
         }
     })
 }
@@ -276,6 +279,8 @@ fn project() -> impl Strategy<Value = Project> {
                 last_activity_on,
                 created_at,
                 updated_at: created_at,
+                look_at: None,
+                hint: None,
             },
         )
 }

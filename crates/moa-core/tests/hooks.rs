@@ -105,6 +105,8 @@ fn seeded_full(deps: Deps, pane_bindings: Vec<PaneBinding>, spike_panes: Vec<Spi
         last_activity_on: Some(date(2000, 1, 1)),
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
+        look_at: None,
+        hint: None,
     };
     let mut st = State::new(BrainName::default_brain(), Config::default()).with_deps(deps);
     handle_checked(

@@ -11,7 +11,7 @@ use jiff::tz::TimeZone;
 use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::model::{OpenedBy, TermId, Terminal};
+use moa_core::model::{HistoryKind, OpenedBy, TaskEvent, TermId, Terminal};
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
 use moa_store::compare::{
@@ -296,6 +296,78 @@ fn terminals_are_not_exported() {
     let excluded =
         common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
     assert_eq!(excluded, 0);
+}
+
+/// The coach's data (steps, last movement, look dates, hints, history, blocks) stays in v1:
+/// the export writes the spike's own schema, and the rest of the brain comes back whole.
+#[test]
+fn export_spike_ignores_coach_data() {
+    let mut rig = typical();
+    let snap = rig.store.load_snapshot().unwrap();
+    let (first, second) = (snap.tasks[0].clone(), snap.tasks[1].clone());
+    let project = snap.projects[0].clone();
+    rig.store
+        .apply(&[
+            Change::Project(moa_core::model::Project {
+                look_at: Some(jiff::civil::date(2026, 12, 3)),
+                hint: Some("rename?".into()),
+                ..project
+            }),
+            Change::Task(moa_core::model::Task {
+                look_at: Some(jiff::civil::date(2026, 12, 2)),
+                moved_at: NOW,
+                ..first.clone()
+            }),
+            Change::Task(moa_core::model::Task {
+                parent_id: Some(first.id),
+                ..second.clone()
+            }),
+            Change::TaskEvent(TaskEvent {
+                id: 1,
+                task_id: first.id,
+                at: NOW,
+                kind: HistoryKind::Chose,
+                detail: Some("ask Dana".into()),
+            }),
+            Change::Blocks {
+                task_id: first.id,
+                blocks: vec![second.id, snap.tasks[2].id],
+            },
+        ])
+        .unwrap();
+    assert_round_trip(&rig);
+
+    let out = open_ro(&rig.out);
+    let columns = |table: &str| -> Vec<String> {
+        let mut stmt = out
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let tasks = columns("tasks");
+    assert!(!tasks.is_empty());
+    for c in ["parent_id", "moved_at", "look_at"] {
+        assert!(!tasks.iter().any(|t| t == c), "tasks has {c}: {tasks:?}");
+    }
+    let projects = columns("projects");
+    assert!(!projects.is_empty());
+    for c in ["look_at", "hint"] {
+        assert!(
+            !projects.iter().any(|p| p == c),
+            "projects has {c}: {projects:?}"
+        );
+    }
+    let coach_tables: i64 = out
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('task_history', 'task_blocks')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(coach_tables, 0);
 }
 
 #[test]

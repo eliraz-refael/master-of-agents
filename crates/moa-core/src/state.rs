@@ -46,6 +46,7 @@ pub struct NextIds {
     /// A restart reuses the ids of reports deleted since the highest one: harmless, since
     /// a report is only ever named while it waits.
     pub report: i64,
+    pub task_history: i64,
 }
 
 impl Default for NextIds {
@@ -61,6 +62,7 @@ impl Default for NextIds {
             feed: 1,
             terminal: 1,
             report: 1,
+            task_history: 1,
         }
     }
 }
@@ -78,6 +80,7 @@ pub enum Table {
     Feed,
     Terminal,
     Report,
+    TaskHistory,
 }
 
 /// A row loaded with a default for text this build doesn't know. `key` is what
@@ -105,6 +108,10 @@ pub struct Snapshot {
     pub threads: Vec<MoaThread>,
     pub nags: Vec<Nag>,
     pub reports: Vec<Report>,
+    /// Every `task_history` row, by id.
+    pub task_history: Vec<TaskEvent>,
+    /// Every `task_blocks` row, by task, then the task it blocks.
+    pub task_blocks: Vec<TaskBlock>,
     /// The open terminals only: a closed one's row stays on disk, as history.
     pub terminals: Vec<Terminal>,
     pub activity_tail: Vec<ActivityRow>,
@@ -361,6 +368,11 @@ pub struct State {
     /// spelling), so the export round-trips.
     project_dirs: BTreeMap<ProjectId, PathBuf>,
     pub(crate) tasks: BTreeMap<TaskId, Task>,
+    /// Every task's coaching history, by id.
+    task_history: BTreeMap<i64, TaskEvent>,
+    /// The tasks each task blocks, sorted and without repeats, as the disk's primary key keeps
+    /// them. A task that blocks none has no entry.
+    task_blocks: BTreeMap<TaskId, Vec<TaskId>>,
     notes: BTreeMap<NoteId, Note>,
     pub(crate) suggestions: BTreeMap<SuggestionId, Suggestion>,
     pub(crate) sessions: BTreeMap<SessionId, Session>,
@@ -483,6 +495,8 @@ impl State {
             projects: BTreeMap::new(),
             project_dirs: BTreeMap::new(),
             tasks: BTreeMap::new(),
+            task_history: BTreeMap::new(),
+            task_blocks: BTreeMap::new(),
             notes: BTreeMap::new(),
             suggestions: BTreeMap::new(),
             sessions: BTreeMap::new(),
@@ -706,6 +720,31 @@ impl State {
         self.tasks.values()
     }
 
+    /// Task `id`'s steps, by id.
+    pub fn steps_of(&self, id: TaskId) -> Vec<&Task> {
+        self.tasks
+            .values()
+            .filter(|t| t.parent_id == Some(id))
+            .collect()
+    }
+
+    /// The tasks task `id` blocks, sorted.
+    pub fn blocks_of(&self, id: TaskId) -> &[TaskId] {
+        self.task_blocks.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Task `id`'s newest `limit` history rows, newest first (by time, then id).
+    pub fn history_of(&self, id: TaskId, limit: usize) -> Vec<&TaskEvent> {
+        let mut rows: Vec<&TaskEvent> = self
+            .task_history
+            .values()
+            .filter(|e| e.task_id == id)
+            .collect();
+        rows.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
+        rows.truncate(limit);
+        rows
+    }
+
     pub fn projects(&self) -> impl Iterator<Item = &Project> {
         self.projects.values()
     }
@@ -845,6 +884,7 @@ impl State {
             Table::Feed => n.feed,
             Table::Terminal => n.terminal,
             Table::Report => n.report,
+            Table::TaskHistory => n.task_history,
         }
     }
 
@@ -940,6 +980,18 @@ impl State {
             .filter_map(|p| Some((p.id, canonical(Path::new(p.path.as_deref()?)))))
             .collect();
         self.tasks = by(snap.tasks, |r| r.id);
+        self.task_history = by(snap.task_history, |r| r.id);
+        self.task_blocks.clear();
+        for b in snap.task_blocks {
+            self.task_blocks
+                .entry(b.task_id)
+                .or_default()
+                .push(b.blocks_id);
+        }
+        for blocks in self.task_blocks.values_mut() {
+            blocks.sort();
+            blocks.dedup();
+        }
         self.notes = by(snap.notes, |r| r.id);
         self.suggestions = by(snap.suggestions, |r| r.id);
         self.sessions = by(snap.sessions, |r| r.id);
@@ -1064,6 +1116,20 @@ impl State {
             }
             Change::DeleteReport(id) => {
                 self.reports.remove(id);
+            }
+            Change::TaskEvent(r) => {
+                Self::bump(&mut self.next_ids.task_history, r.id);
+                self.task_history.insert(r.id, r.clone());
+            }
+            Change::Blocks { task_id, blocks } => {
+                let mut blocks = blocks.clone();
+                blocks.sort();
+                blocks.dedup();
+                if blocks.is_empty() {
+                    self.task_blocks.remove(task_id);
+                } else {
+                    self.task_blocks.insert(*task_id, blocks);
+                }
             }
             Change::Terminal(r) => {
                 Self::bump(&mut self.next_ids.terminal, r.id.0);

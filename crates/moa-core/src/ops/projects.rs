@@ -198,6 +198,8 @@ pub(crate) fn add(
         last_activity_on: Some(now.local_day),
         created_at: now.wall,
         updated_at: now.wall,
+        look_at: None,
+        hint: None,
     };
     let mut changes = vec![
         Change::Project(project.clone()),

@@ -501,6 +501,8 @@ fn kite_project() -> Project {
         last_activity_on: None,
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
+        look_at: None,
+        hint: None,
     }
 }
 
@@ -2274,6 +2276,9 @@ fn due_task(id: i64) -> Task {
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(1),
+        look_at: None,
     }
 }
 

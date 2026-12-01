@@ -22,6 +22,8 @@ fn project(id: i64, name: &str) -> Project {
         last_activity_on: Some(date(2026, 11, 1)),
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
+        look_at: None,
+        hint: None,
     }
 }
 
@@ -41,6 +43,9 @@ fn task(id: i64, status: TaskStatus) -> Task {
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(1),
+        look_at: None,
     }
 }
 
@@ -756,4 +761,101 @@ fn applying_a_row_adds_its_key() {
     // A row rewritten in place stays one row.
     s.apply(&Change::Feed(feed_entry(1, "th-1", Some("m-1"))));
     assert_eq!(s.feed_tail().count(), 2);
+}
+
+fn step(id: i64, parent: i64) -> Task {
+    Task {
+        parent_id: Some(TaskId(parent)),
+        ..task(id, TaskStatus::Todo)
+    }
+}
+
+fn history(id: i64, task: i64, at: i64) -> TaskEvent {
+    TaskEvent {
+        id,
+        task_id: TaskId(task),
+        at: UtcMs(at),
+        kind: HistoryKind::Shown,
+        detail: None,
+    }
+}
+
+fn ids<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<i64> {
+    tasks.into_iter().map(|t| t.id.0).collect()
+}
+
+fn event_ids(events: Vec<&TaskEvent>) -> Vec<i64> {
+    events.into_iter().map(|e| e.id).collect()
+}
+
+/// A task's steps (by id), what it blocks (sorted, once each) and its history (newest first,
+/// by time, then id), as applied and as loaded.
+#[test]
+fn steps_blocks_and_history_are_looked_up_by_task() {
+    let mut s = new_state();
+    for t in [
+        task(1, TaskStatus::Todo),
+        step(3, 1),
+        step(2, 1),
+        step(4, 9),
+    ] {
+        s.apply(&Change::Task(t));
+    }
+    assert_eq!(ids(s.steps_of(TaskId(1))), [2, 3]);
+    assert!(s.steps_of(TaskId(2)).is_empty());
+
+    s.apply(&Change::Blocks {
+        task_id: TaskId(1),
+        blocks: vec![TaskId(3), TaskId(2), TaskId(3)],
+    });
+    assert_eq!(s.blocks_of(TaskId(1)), [TaskId(2), TaskId(3)]);
+    assert!(s.blocks_of(TaskId(7)).is_empty());
+
+    assert_eq!(s.next_id(Table::TaskHistory), 1);
+    for e in [
+        history(1, 1, 10),
+        history(2, 1, 30),
+        history(3, 2, 20),
+        history(4, 1, 30),
+    ] {
+        s.apply(&Change::TaskEvent(e));
+    }
+    assert_eq!(s.next_id(Table::TaskHistory), 5);
+    assert_eq!(event_ids(s.history_of(TaskId(1), 5)), [4, 2, 1]);
+    assert_eq!(event_ids(s.history_of(TaskId(1), 2)), [4, 2]);
+    assert_eq!(event_ids(s.history_of(TaskId(2), 5)), [3]);
+    assert!(s.history_of(TaskId(9), 5).is_empty());
+
+    // An empty set clears it.
+    s.apply(&Change::Blocks {
+        task_id: TaskId(1),
+        blocks: Vec::new(),
+    });
+    assert!(s.blocks_of(TaskId(1)).is_empty());
+
+    // A load holds the same, from rows.
+    s.load(Snapshot {
+        tasks: vec![task(1, TaskStatus::Todo), step(2, 1)],
+        task_history: vec![history(1, 1, 10), history(2, 1, 30)],
+        task_blocks: vec![
+            TaskBlock {
+                task_id: TaskId(2),
+                blocks_id: TaskId(1),
+            },
+            TaskBlock {
+                task_id: TaskId(1),
+                blocks_id: TaskId(2),
+            },
+        ],
+        next_ids: NextIds {
+            task_history: 3,
+            ..NextIds::default()
+        },
+        ..Snapshot::default()
+    });
+    assert_eq!(ids(s.steps_of(TaskId(1))), [2]);
+    assert_eq!(s.blocks_of(TaskId(1)), [TaskId(2)]);
+    assert_eq!(s.blocks_of(TaskId(2)), [TaskId(1)]);
+    assert_eq!(event_ids(s.history_of(TaskId(1), 5)), [2, 1]);
+    assert_eq!(s.next_id(Table::TaskHistory), 3);
 }

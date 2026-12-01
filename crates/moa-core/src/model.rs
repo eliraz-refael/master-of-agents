@@ -166,6 +166,14 @@ str_enum!(
     /// first saw it already open).
     OpenedBy, opened_by_round_trips, "opened by",
     { You => "you", Moa => "moa", Found => "found" });
+str_enum!(
+    /// What happened to a task's coaching, one `task_history` row each: moa was shown it, made a
+    /// card for it, or the user answered (not now, ignored, chose a choice, skipped); it was
+    /// broken down into steps, handed to a session, or pruned.
+    HistoryKind, history_kind_round_trips, "history kind", {
+    Shown => "shown", Carded => "carded", NotNow => "not_now", Ignored => "ignored",
+    Chose => "chose", Skipped => "skipped", BrokeDown => "broke_down", Handed => "handed",
+    Pruned => "pruned" });
 
 // ---------- group paths ----------
 
@@ -324,6 +332,10 @@ pub struct Project {
     pub last_activity_on: Option<Date>,
     pub created_at: UtcMs,
     pub updated_at: UtcMs,
+    /// The local day moa looks at the project again on. moa sets it; the user never has to.
+    pub look_at: Option<Date>,
+    /// moa's one-line note for the project's row in the big picture, such as "rename?".
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -342,6 +354,31 @@ pub struct Task {
     pub created_at: UtcMs,
     pub updated_at: UtcMs,
     pub done_at: Option<UtcMs>,
+    /// The task this is a step of. Steps are one level deep.
+    pub parent_id: Option<TaskId>,
+    /// The task's own last movement: set when it is added, and when its status, title or
+    /// `who` changes or a step is added under it. Not `updated_at`, which bookkeeping moves.
+    pub moved_at: UtcMs,
+    /// The local day moa looks at the task again on. moa sets it; the user never has to.
+    pub look_at: Option<Date>,
+}
+
+/// One thing that happened to a task's coaching (a `task_history` row). The core writes them;
+/// `detail` is the choice's label for `chose` and the session for `handed`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TaskEvent {
+    pub id: i64,
+    pub task_id: TaskId,
+    pub at: UtcMs,
+    pub kind: HistoryKind,
+    pub detail: Option<String>,
+}
+
+/// "Task `task_id` blocks task `blocks_id`" (a `task_blocks` row). Only moa sets them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TaskBlock {
+    pub task_id: TaskId,
+    pub blocks_id: TaskId,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -723,6 +760,9 @@ mod tests {
             created_at: UtcMs(0),
             updated_at: UtcMs(0),
             done_at: None,
+            parent_id: None,
+            moved_at: UtcMs(0),
+            look_at: None,
         };
         assert_eq!(t.status, TaskStatus::Todo);
     }

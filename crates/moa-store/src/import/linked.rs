@@ -96,10 +96,12 @@ fn tasks(run: &mut Run, tx: &Transaction) -> Result<(), ImportError> {
         );
         // The spike has no completion time; its last edit is the closest thing.
         let done_at = (status == TaskStatus::Done).then_some(updated.0);
+        // The spike has no last movement either: its last edit stands in, as the coach's
+        // migration backfills it.
         tx.execute(
             "INSERT INTO tasks (id, project_id, title, status, blocked_on, today, session_id, \
-             note, who, due, priority, created_at, updated_at, done_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             note, who, due, priority, created_at, updated_at, done_at, moved_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?13)",
             params![
                 id,
                 project,

@@ -191,6 +191,9 @@ pub(crate) fn add(state: &mut State, tx: &mut Tx, now: &Now, a: &TaskAdd) -> Res
         created_at: now.wall,
         updated_at: now.wall,
         done_at: (status == TaskStatus::Done).then_some(now.wall),
+        parent_id: None,
+        moved_at: now.wall,
+        look_at: None,
     };
     let row = brain_row(
         state,

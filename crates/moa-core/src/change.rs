@@ -4,7 +4,7 @@
 use crate::layout::CURRENT_KEY;
 use crate::model::{
     ActivityRow, Ask, Conversation, Event, FeedEntry, Group, MoaThread, Nag, Note, PaneBinding,
-    Project, Report, Session, SessionId, SpikePane, Suggestion, Task, Terminal,
+    Project, Report, Session, SessionId, SpikePane, Suggestion, Task, TaskEvent, TaskId, Terminal,
 };
 use crate::publish::{BAR_KEY_PREFIX, MOA_KEY_PREFIX, Topic};
 
@@ -27,6 +27,13 @@ pub enum Change {
     Nag(Nag),
     Report(Report),
     Terminal(Terminal),
+    /// A `task_history` row: append-only, like events.
+    TaskEvent(TaskEvent),
+    /// Replaces the whole set of tasks `task_id` blocks; an empty list clears it.
+    Blocks {
+        task_id: TaskId,
+        blocks: Vec<TaskId>,
+    },
     /// `None` deletes the key.
     Meta {
         key: String,
@@ -74,10 +81,13 @@ impl Change {
             Change::Thread(_) | Change::Feed(_) => &[Topic::Feed],
             // The `state` row counts the reports waiting.
             Change::Report(_) | Change::DeleteReport(_) => &[Topic::Feed],
+            // No view shows a task's coaching history or what it blocks.
             Change::Event(_)
             | Change::Note(_)
             | Change::SpikePane(_)
             | Change::Nag(_)
+            | Change::TaskEvent(_)
+            | Change::Blocks { .. }
             | Change::DeleteSpikePane(_) => &[],
             // The views read two meta values: the current layout, and the folds.
             Change::Meta { key, .. } if key == CURRENT_KEY => &[Topic::Layouts],
@@ -95,7 +105,8 @@ impl Change {
     /// `(table, key)` of the row this edits. `.0` is always the SQL table name. Keys: `#<id>` for
     /// integer ids; the moa id for sessions and their panes; the path for groups; the thread id
     /// for `moa_threads`; `<agent_kind>/<conversation_id>` for conversations (the table's primary
-    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags. `None` for `Meta`.
+    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags; `#<task_id>` for a task's
+    /// whole `task_blocks` set. `None` for `Meta`.
     pub fn row(&self) -> Option<(&'static str, String)> {
         Some(match self {
             Change::Project(r) => ("projects", format!("#{}", r.id)),
@@ -118,6 +129,8 @@ impl Change {
             Change::Nag(r) => ("nags", nag_key(r.task_id, r.due, r.day)),
             Change::Report(r) => ("reports", format!("#{}", r.id)),
             Change::Terminal(r) => ("terminals", format!("#{}", r.id)),
+            Change::TaskEvent(r) => ("task_history", format!("#{}", r.id)),
+            Change::Blocks { task_id, .. } => ("task_blocks", format!("#{task_id}")),
             Change::Meta { .. } => return None,
             Change::DeletePaneBinding(id) => ("pane_bindings", id.to_string()),
             Change::DeleteSpikePane(id) => ("spike_panes", id.to_string()),
