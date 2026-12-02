@@ -80,7 +80,11 @@ impl Panel {
         let op = match &item {
             Item::Session(id) => Op::SessionFocus { q: id.to_string() },
             Item::Term { pane } => Op::TermShow { pane: pane.clone() },
-            Item::Group(_) | Item::Task(_) | Item::Project(_) | Item::Suggestion(_) => {
+            Item::Group(_)
+            | Item::Task(_)
+            | Item::Project(_)
+            | Item::NoProject
+            | Item::Suggestion(_) => {
                 return Vec::new();
             }
         };

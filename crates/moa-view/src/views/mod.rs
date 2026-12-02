@@ -26,11 +26,13 @@ pub mod today;
 pub mod tree;
 
 /// What a view keeps in the panel rather than in the brain: the projects opened in the
-/// projects view, the tab the picture shows (an index into [`picture::TABS`]), and the
+/// projects view, the groups opened in the big picture (kept while the panel runs, not
+/// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
 /// picker's query, as typed.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
+    pub plan_open: BTreeSet<plan::Group>,
     pub tab: usize,
     pub query: String,
 }

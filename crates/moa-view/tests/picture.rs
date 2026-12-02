@@ -2,7 +2,7 @@
 //! strip's flash, and the views this build doesn't draw.
 
 use moa_core::UtcMs;
-use moa_core::model::{ActivityId, TaskId, TaskStatus};
+use moa_core::model::{ActivityId, ProjectId, TaskId, TaskStatus};
 use moa_core::op::{Op, TaskSet};
 use moa_core::panel::View;
 use moa_view::ctx::Ctx;
@@ -12,6 +12,7 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::line::{Item, Line, Span, Tone, debug_lines};
 use moa_view::panel::{Out, Panel, Screen, debug_screen};
+use moa_view::views::plan::Group;
 use moa_view::views::{self, ViewUi};
 
 const SIZE: Size = Size { w: 80, h: 24 };
@@ -141,8 +142,16 @@ fn tabs_switch_with_tab_numbers_and_arrows() {
 fn the_tabs_rows_keep_their_views_keys() {
     let mut t = T::new(View::Picture);
 
-    // The plan: `x` drops a task and never closes a session (V21).
+    // The plan: `x` drops a task and never closes a session (V21), and does nothing on a
+    // project's row.
     t.screen();
+    assert_eq!(t.panel.selected(), Some(&Item::Project(ProjectId(1))));
+    assert_eq!(t.key(Key::Char('x')), []);
+    t.panel
+        .ui_mut()
+        .plan_open
+        .insert(Group::Project(ProjectId(1)));
+    t.key(Key::Char('j'));
     assert_eq!(
         t.panel.selected(),
         Some(&Item::Session(moa_view::fixture::session(1)))

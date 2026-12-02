@@ -299,6 +299,12 @@ impl Panel {
         }
     }
 
+    /// The view's own state, for a test to set (the big picture's opened groups, say).
+    #[cfg(feature = "fixture")]
+    pub fn ui_mut(&mut self) -> &mut ViewUi {
+        &mut self.ui
+    }
+
     pub fn view(&self) -> View {
         self.view
     }
@@ -919,7 +925,7 @@ impl Panel {
             Item::Term { pane } => {
                 Some(data.terms.get(pane)?.folder.clone()).filter(|f| !f.is_empty())
             }
-            Item::Group(_) | Item::Suggestion(_) => None,
+            Item::Group(_) | Item::NoProject | Item::Suggestion(_) => None,
         }
     }
 
@@ -937,6 +943,7 @@ impl Panel {
             Item::Session(id) => data.sessions.get(id)?.session.project_id,
             Item::Task(id) => data.tasks.get(id)?.project_id,
             Item::Project(id) => Some(*id),
+            Item::NoProject => None,
             Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
@@ -1006,7 +1013,7 @@ impl Panel {
                         }
                         Some(Vec::new())
                     }
-                    Item::Suggestion(_) | Item::Term { .. } => None,
+                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } => None,
                 };
             }
             Action::Close | Action::Rename | Action::Note | Action::Timeout

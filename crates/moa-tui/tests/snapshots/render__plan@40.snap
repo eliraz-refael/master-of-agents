@@ -5,16 +5,16 @@ expression: screen_text(&buf)
 ╭─ ◷ big picture ──────────────────────╮
 │ Fri 13 Nov · ✓ 1 done today          │
 │                                      │
-│ Lantern ── 2 on you · 1 with agents ·│
-│   ! Fix login: the session needs you │
-│   ★ P0 Fix the login      1d overdue │
-│     loop                             │
-│   ⠸ Write the README  (agent   today │
-│     working)                         │
-│   ◷ Wait for review          tomorrow│
-│     (design team)                    │
+│ ! L… ⠸ 2 on you · 1 agent · 1 waiting│
+│ ▸ Kite           2 on you · 1 waiting│
+│ ▸ -           1 waiting · 11d stalled│
 │                                      │
-│ Kite ───────── 2 on you · 1 waiting  │
+│ no open tasks: Harbor                │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
 │                                      │
 │ ⏎/click jump · d done · x drop · a ar│
 ╰──────────────────────────────────────╯

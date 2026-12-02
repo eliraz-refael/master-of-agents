@@ -838,3 +838,53 @@ pub fn permission_rows(data: &mut Data) {
     });
     data.upsert(Topic::Feed, rows.into_iter().chain([state]).collect());
 }
+
+/// What the coach's big picture reads, added to the Lantern fixture: moa's hint `rename?` on
+/// Lantern, whose `Fix the login loop` last moved 17 local days ago and the task with no
+/// project 14; Kite's `Print the book` (#9) with two steps (#10, #11); Harbor's
+/// `Light the harbor` (#12, P0, on you), moved just now; and Dune (#5), paused, with an open
+/// task (#13). Every other open task last moved 11 days ago, as in [`lantern`].
+pub fn coach_rows(data: &mut Data) {
+    let today = date(2026, 11, 13);
+    let mut lantern = project(
+        1,
+        "Lantern",
+        Some("/h/private/lantern"),
+        "active",
+        Some(today),
+    );
+    lantern["summary"] = json!("A small lamp for the terminal: the Rust rewrite");
+    lantern["hint"] = json!("rename?");
+    let dune = project(5, "Dune", Some("/h/private/dune"), "paused", Some(today));
+    data.upsert(Topic::Projects, vec![lantern, dune]);
+
+    let mut rows: Vec<Value> = tasks()
+        .into_iter()
+        .filter(|row| matches!(row["id"].as_i64(), Some(1 | 8)))
+        .collect();
+    rows[0]["moved_at"] = json!(local(date(2026, 10, 27), 9, 0));
+    rows[1]["moved_at"] = json!(local(date(2026, 10, 30), 9, 0));
+    let kite = Some(2);
+    let step = |id: i64, title: &'static str| {
+        task_row(
+            id,
+            &t(kite, title, Some("you"), None),
+            &[("parent_id", json!(9))],
+        )
+    };
+    rows.extend([
+        task_row(9, &t(kite, "Print the book", Some("you"), None), &[]),
+        step(10, "Choose a printer"),
+        step(11, "Send the files"),
+        task_row(
+            12,
+            &T {
+                priority: Some("p0"),
+                ..t(Some(3), "Light the harbor", Some("you"), None)
+            },
+            &[("moved_at", json!(now()))],
+        ),
+        task_row(13, &t(Some(5), "Rake the dune", Some("you"), None), &[]),
+    ]);
+    data.upsert(Topic::Tasks, rows);
+}
