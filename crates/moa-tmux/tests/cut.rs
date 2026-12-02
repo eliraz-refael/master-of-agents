@@ -10,14 +10,17 @@ use moa_tmux::client::{CmdError, ConnectError, ConnectOptions, ControlClient};
 use moa_tmux::whole::{AGAIN, END, START, marked};
 
 /// A control client that answers its n-th command with the file `n` in `$PLAN` (nothing
-/// when there is none), and notes each command it reads in `$PLAN/asked`.
+/// when there is none), and notes each command it reads in `$PLAN/asked`. Shell built-ins
+/// only: a nix build sandbox has `/bin/sh` and nothing else, so its `PATH` here holds no tools.
 const FAKE: &str = r#"#!/bin/sh
 n=0
 while IFS= read -r line; do
   n=$((n+1))
   printf '%s\n' "$line" >> "$PLAN/asked"
   printf '%%begin 1 %d 1\n' "$n"
-  if [ -f "$PLAN/$n" ]; then cat "$PLAN/$n"; fi
+  if [ -f "$PLAN/$n" ]; then
+    while IFS= read -r a; do printf '%s\n' "$a"; done < "$PLAN/$n"
+  fi
   printf '%%end 1 %d 1\n' "$n"
 done
 "#;
@@ -49,7 +52,7 @@ impl Fake {
             socket: vec!["-L".into(), "fake".into()],
             env: vec![
                 ("PLAN".into(), self.dir.path().into()),
-                ("PATH".into(), "/bin:/usr/bin".into()),
+                ("PATH".into(), self.dir.path().into()),
             ],
             wait: Duration::from_secs(5),
         }
