@@ -1145,6 +1145,6 @@ fn the_hint_shows_the_new_keys() {
     let footer = panel.screen(&data, &ctx, SIZE).footer.text;
     assert_eq!(
         footer,
-        "1-6/tab · j/k · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
+        "1-6/tab · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
     );
 }

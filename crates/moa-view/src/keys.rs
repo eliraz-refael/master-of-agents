@@ -187,7 +187,7 @@ pub fn picture_hint(tab: View, adopted_selected: bool) -> &'static str {
     match tab {
         View::Tree | View::Status => hint(tab, adopted_selected),
         View::Plan => {
-            "1-6/tab · j/k · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
+            "1-6/tab · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
         }
         View::Today => {
             "1-6/tab · j/k · ⏎ jump · y/n suggestion · a archive · x close · n/N new · q quit"
