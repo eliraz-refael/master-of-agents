@@ -201,11 +201,18 @@ fn offered(
     })
 }
 
-/// A choice's label, trimmed: not empty, at most [`LABEL_MAX`] characters, and never a key
+/// A choice's label, trimmed: not empty, on one line with no control character, at most
+/// [`LABEL_MAX`] characters, and never a key
 /// of its own (`1`-`9`, `n`) or moa's "not now".
 fn label_ok(label: &str) -> Result<(), OpError> {
     if label.is_empty() {
         return Err(OpError("a choice needs a label".into()));
+    }
+    if label.chars().any(char::is_control) {
+        return Err(OpError(format!(
+            "choice '{}' has a line break or control character",
+            label.escape_debug()
+        )));
     }
     if label.chars().count() > LABEL_MAX {
         return Err(OpError(format!(
@@ -507,16 +514,16 @@ pub(crate) fn answer(
         let key = suggestion_key(s.id);
         return Err(OpError(unknown_message(state, "suggestions", &key)));
     }
-    if !s.choices.is_empty() {
-        return Err(OpError(format!(
-            "suggestion #{} has choices: moactl suggestion answer {} CHOICE",
-            s.id, s.id
-        )));
-    }
     if !waiting(&s) {
         return Err(OpError(format!(
             "suggestion #{} is already {}",
             s.id, s.status
+        )));
+    }
+    if !s.choices.is_empty() {
+        return Err(OpError(format!(
+            "suggestion #{} has choices: moactl suggestion answer {} CHOICE",
+            s.id, s.id
         )));
     }
     if answer == Answer::Yes && s.actions_invalid.is_some() {
@@ -525,14 +532,7 @@ pub(crate) fn answer(
             s.id
         )));
     }
-    let mut failed = Vec::new();
-    if answer == Answer::Yes {
-        for a in &s.actions {
-            if let Err(why) = run_action(state, tx, caller, now, a, logs) {
-                failed.push(format!("{}: {why}", a.line()));
-            }
-        }
-    }
+    let ran = (answer == Answer::Yes).then(|| ran(state, tx, caller, now, &s.actions, logs));
     // A yes with nothing to run is a signal for moa: it waits for the channel (D5).
     let plain = answer == Answer::Yes && s.actions.is_empty();
     let (status, word) = match answer {
@@ -541,26 +541,62 @@ pub(crate) fn answer(
         Answer::No => (SuggestionStatus::Rejected, "rejected"),
         Answer::Later => (SuggestionStatus::Later, "later"),
     };
-    let failures = failed.join("; ");
     let mut row = s.clone();
     row.status = status;
     row.resolved_at = Some(now.wall);
-    if answer == Answer::Yes {
-        row.result = Some(match (plain, failed.is_empty()) {
-            (true, _) => YES_WAITING.to_string(),
-            (false, true) => YES_DONE.to_string(),
-            (false, false) => failures.clone(),
-        });
-    }
     let mut ui = format!("{status} suggestion #{}: {}", s.id, s.text);
     let mut text = word.to_string();
-    if !failed.is_empty() {
-        ui.push_str(&format!(" (failed: {failures})"));
-        text.push_str(&format!("; but {failures}"));
+    if let Some(ran) = ran {
+        ran.tell(&mut ui, &mut text);
+        row.result = Some(ran.result);
     }
     let data = serde_json::to_value(&row).unwrap_or_default();
     tx.ui(state, vec![Change::Suggestion(row)], ui)?;
     Ok(Done { text, data })
+}
+
+/// What a yes, or a card's choice, did with its actions: the row's `result` and the failures.
+struct Ran {
+    /// [`YES_WAITING`] with no actions, [`YES_DONE`] when all ran, else the failures.
+    result: String,
+    failures: Option<String>,
+}
+
+impl Ran {
+    /// Adds the failures, if any, to the answer's ui line and its reply.
+    fn tell(&self, ui: &mut String, text: &mut String) {
+        if let Some(failures) = &self.failures {
+            ui.push_str(&format!(" (failed: {failures})"));
+            text.push_str(&format!("; but {failures}"));
+        }
+    }
+}
+
+/// Runs `actions`, one after another in this transaction, as a yes does: one that fails is
+/// recorded, and the rest still run.
+fn ran(
+    state: &mut State,
+    tx: &mut Tx,
+    caller: &Caller,
+    now: &Now,
+    actions: &[SuggestionAction],
+    logs: &mut Vec<Effect>,
+) -> Ran {
+    let failed: Vec<String> = actions
+        .iter()
+        .filter_map(|a| {
+            run_action(state, tx, caller, now, a, logs)
+                .err()
+                .map(|why| format!("{}: {why}", a.line()))
+        })
+        .collect();
+    let failures = (!failed.is_empty()).then(|| failed.join("; "));
+    let result = match (&failures, actions.is_empty()) {
+        (_, true) => YES_WAITING.to_string(),
+        (None, false) => YES_DONE.to_string(),
+        (Some(f), false) => f.clone(),
+    };
+    Ran { result, failures }
 }
 
 /// One action of a `yes`. An `Err` is the reason it didn't run, and applied nothing. A
@@ -633,24 +669,13 @@ pub(crate) fn choose(
             s.id
         )));
     }
-    let mut failed = Vec::new();
-    for a in &c.actions {
-        if let Err(why) = run_action(state, tx, caller, now, a, logs) {
-            failed.push(format!("{}: {why}", a.line()));
-        }
-    }
+    let ran = ran(state, tx, caller, now, &c.actions, logs);
     // A choice with nothing to run is a yes for moa: it waits for the channel (D5).
     let plain = c.actions.is_empty();
-    let failures = failed.join("; ");
     let mut row = s.clone();
     row.status = SuggestionStatus::Accepted;
     row.chosen = Some(c.label.clone());
     row.resolved_at = Some(now.wall);
-    row.result = Some(match (plain, failed.is_empty()) {
-        (true, _) => YES_WAITING.to_string(),
-        (false, true) => YES_DONE.to_string(),
-        (false, false) => failures.clone(),
-    });
     let mut ui = format!(
         "{} suggestion #{}: {} (chose {})",
         row.status, s.id, s.text, c.label
@@ -660,10 +685,8 @@ pub(crate) fn choose(
     } else {
         format!("chose {}: {YES_DONE}", c.label)
     };
-    if !failed.is_empty() {
-        ui.push_str(&format!(" (failed: {failures})"));
-        text.push_str(&format!("; but {failures}"));
-    }
+    ran.tell(&mut ui, &mut text);
+    row.result = Some(ran.result);
     let data = serde_json::to_value(&row).unwrap_or_default();
     let mut changes = vec![Change::Suggestion(row)];
     if let Some(task) = s.task_id.filter(|t| state.tasks.contains_key(t)) {

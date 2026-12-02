@@ -881,6 +881,14 @@ fn choices_are_validated() {
         (card("T", None, &ten), "a card has at most 9 choices".into()),
         (card("T", None, &[("a", &[]), ("   ", &[])]), "a choice needs a label".into()),
         (
+            card("T", None, &[("do\nthat", &[])]),
+            "choice 'do\\nthat' has a line break or control character".into(),
+        ),
+        (
+            card("T", None, &[("do\tthat", &[])]),
+            "choice 'do\\tthat' has a line break or control character".into(),
+        ),
+        (
             card("T", None, &[(&long, &[])]),
             format!("choice '{long}' is over 40 characters"),
         ),
@@ -1175,6 +1183,11 @@ fn a_card_answered_twice_is_refused() {
         );
         assert!(persists(&fx).is_empty());
     }
+    // yes, later or no on it says it's answered, not that it has choices.
+    assert_eq!(
+        err(&mut st, answer(5, Answer::Yes), &now),
+        "suggestion #5 is already accepted"
+    );
     assert_eq!(
         task_history(&st, 1),
         [
