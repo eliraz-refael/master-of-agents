@@ -839,3 +839,46 @@ fn coach_verbs_end_to_end() {
         out(&o)
     );
 }
+
+/// The number in `… #N…` after `prefix`.
+fn id_after(text: &str, prefix: &str) -> String {
+    let after = text
+        .split(prefix)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no {prefix:?} in {text}"));
+    after.chars().take_while(char::is_ascii_digit).collect()
+}
+
+/// A card with choices made by `moactl suggest`, answered by its number with `moactl
+/// suggestion answer`: the task's history says it was carded and what was chosen, and the
+/// choice's action ran.
+#[test]
+fn a_choice_card_from_moactl_to_history() {
+    let r = typical();
+    let o = r.moactl(&["task", "add", "Lantern", "Solder", "the", "board"]);
+    ok(&o);
+    let task = id_after(&out(&o), "task #");
+    let o = r.moactl(&[
+        "suggest",
+        "Solder the board today?",
+        "--task",
+        &task,
+        "--choice",
+        "do that",
+        "--do",
+        &format!("task set {task} --priority p1"),
+        "--choice",
+        "help me buy it",
+    ]);
+    ok(&o);
+    let card = id_after(&out(&o), "suggestion #");
+    ok(&r.moactl(&["suggestion", "answer", &card, "1"]));
+    let o = r.moactl(&["task", "show", &task]);
+    ok(&o);
+    let shown = out(&o);
+    assert!(shown.contains(&format!("carded #{card}")), "{shown}");
+    assert!(shown.contains("chose do that"), "{shown}");
+    let o = r.moactl(&["--json", "task", "show", &task]);
+    ok(&o);
+    assert!(out(&o).contains(r#""priority":"p1""#), "{}", out(&o));
+}
