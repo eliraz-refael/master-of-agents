@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{Project, TaskStatus};
+use moa_core::model::{Project, ProjectStatus, TaskStatus};
 use moa_core::op::{Answer, Done, Op, TaskSet};
 use moa_core::panel::View;
 
@@ -18,6 +18,7 @@ use crate::line::{Item, Line, Span, Tone, debug_lines};
 use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
 use crate::views::console::{ConsoleUi, ConsoleView, Palette, Window};
+use crate::views::plan::{self, Group};
 use crate::views::{self, ViewUi, picker, picture, tree};
 
 mod ask;
@@ -297,6 +298,12 @@ impl Panel {
             palette: None,
             link_down: false,
         }
+    }
+
+    /// The view's own state, for a test to set (the big picture's opened groups, say).
+    #[cfg(feature = "fixture")]
+    pub fn ui_mut(&mut self) -> &mut ViewUi {
+        &mut self.ui
     }
 
     pub fn view(&self) -> View {
@@ -919,7 +926,7 @@ impl Panel {
             Item::Term { pane } => {
                 Some(data.terms.get(pane)?.folder.clone()).filter(|f| !f.is_empty())
             }
-            Item::Group(_) | Item::Suggestion(_) => None,
+            Item::Group(_) | Item::NoProject | Item::Suggestion(_) => None,
         }
     }
 
@@ -937,6 +944,7 @@ impl Panel {
             Item::Session(id) => data.sessions.get(id)?.session.project_id,
             Item::Task(id) => data.tasks.get(id)?.project_id,
             Item::Project(id) => Some(*id),
+            Item::NoProject => None,
             Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
@@ -953,6 +961,30 @@ impl Panel {
             ask,
         });
         Vec::new()
+    }
+
+    /// `s` in the big picture: asks to pause the group's project.
+    fn shelve(&mut self, group: Group, data: &Data) -> Vec<Out> {
+        let project = match group {
+            Group::Project(id) => data.projects.get(&id),
+            Group::None => None,
+        };
+        let Some(project) = project else {
+            return self.say("no project to shelve");
+        };
+        // A paused project is listed only for a session of it waiting on you.
+        if project.status == ProjectStatus::Paused {
+            return self.say(&format!("{} is already shelved", clean(&project.name)));
+        }
+        let name = project.name.clone();
+        let question = format!("shelve {name}? y/N");
+        let op = Op::ProjectSet {
+            name,
+            status: Some("paused".into()),
+            look: None,
+            hint: None,
+        };
+        self.confirm(question, op)
     }
 
     fn confirm(&mut self, question: String, op: Op) -> Vec<Out> {
@@ -980,6 +1012,16 @@ impl Panel {
             Action::Activate if self.view.is_popup() && self.view != View::Help => {
                 return Some(self.pick(data));
             }
+            // A big picture's group row opens or closes the group; the selection stays on it.
+            Action::Activate
+                if self.shown() == View::Plan
+                    && matches!(selected, Some(Item::Project(_) | Item::NoProject)) =>
+            {
+                let group = plan::group_of(selected.as_ref()?, data)?;
+                if !self.ui.plan_open.remove(&group) {
+                    self.ui.plan_open.insert(group);
+                }
+            }
             Action::Activate => {
                 return match selected? {
                     Item::Session(id) => {
@@ -1006,7 +1048,7 @@ impl Panel {
                         }
                         Some(Vec::new())
                     }
-                    Item::Suggestion(_) | Item::Term { .. } => None,
+                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } => None,
                 };
             }
             Action::Close | Action::Rename | Action::Note | Action::Timeout
@@ -1057,6 +1099,26 @@ impl Panel {
                     status: Some(status.as_str().to_string()),
                     ..TaskSet::default()
                 }))]);
+            }
+            // The big picture's keys act on the selected row's group: a project's, or the
+            // tasks' with none.
+            Action::Expand | Action::Collapse | Action::Shelve => {
+                if self.shown() != View::Plan {
+                    return None;
+                }
+                let group = plan::group_of(selected.as_ref()?, data)?;
+                match action {
+                    Action::Expand => {
+                        self.ui.plan_open.insert(group);
+                    }
+                    // The group's own row stays listed: the selection moves to it.
+                    Action::Collapse => {
+                        self.ui.plan_open.remove(&group);
+                        // Holds: the next refresh's `reselect` follows the item, not the index.
+                        self.select(&group.item());
+                    }
+                    _ => return Some(self.shelve(group, data)),
+                }
             }
             // `y` and `n` answer a suggestion; on any other row `n` is a new session.
             Action::Yes | Action::No => {

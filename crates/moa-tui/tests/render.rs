@@ -2,6 +2,7 @@
 //! five widths (V19), cell checks of the colours at 80 (V11, V12), wide glyphs (V9), and
 //! sizes too small for anything (nothing drawn outside the pane).
 
+use moa_core::model::ProjectId;
 use moa_core::panel::View;
 use moa_core::publish::TermRow;
 use moa_tui::draw::draw;
@@ -13,6 +14,7 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::{Mark, Mouse, Panel, Screen};
 use moa_view::text;
+use moa_view::views::plan::Group;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::{Buffer, Cell};
@@ -97,6 +99,13 @@ impl T {
         let mut t = T::new(View::Terms);
         terminals(&mut t.data, &t.ctx);
         t
+    }
+
+    /// The big picture with project `id` opened.
+    fn open(mut self, id: i64) -> T {
+        let group = Group::Project(ProjectId(id));
+        self.panel.ui_mut().plan_open.insert(group);
+        self
     }
 
     fn screen(&mut self, w: u16, h: u16) -> Screen {
@@ -285,7 +294,7 @@ fn a_waiting_card_is_yellow() {
 
 #[test]
 fn the_frame_uses_the_default_colour() {
-    let buf = T::new(View::Plan).drawn(80, HEIGHT);
+    let buf = T::new(View::Plan).open(2).drawn(80, HEIGHT);
     let (right, bottom) = (79, HEIGHT - 1);
     for (x, y, glyph) in [
         (0, 0, "╭"),
@@ -380,7 +389,7 @@ fn a_waiting_row_is_yellow_and_bold() {
 
 #[test]
 fn an_overdue_chip_is_dark_on_red() {
-    let buf = T::new(View::Plan).drawn(80, HEIGHT);
+    let buf = T::new(View::Plan).open(1).drawn(80, HEIGHT);
     let chip = " 1d overdue ";
     let (x, y) = find(&buf, chip);
     let end = x + text::width(chip) as u16;

@@ -371,6 +371,14 @@ fn unmoved() -> UtcMs {
     UtcMs(0)
 }
 
+impl Task {
+    /// Whether the task is on someone else: waiting, blocked, or `who` other.
+    pub fn on_someone_else(&self) -> bool {
+        matches!(self.status, TaskStatus::Waiting | TaskStatus::Blocked)
+            || self.who == Some(Who::Other)
+    }
+}
+
 /// One thing that happened to a task's coaching (a `task_history` row). The core writes them;
 /// `detail` is the choice's label for `chose` and the session for `handed`.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

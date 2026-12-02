@@ -127,7 +127,11 @@ pub fn title(data: &Data, item: &Item) -> Option<String> {
     match item {
         Item::Session(id) => data.sessions.get(id).map(label),
         Item::Term { pane } => data.terms.get(pane).map(|t| term_title(pane, t)),
-        Item::Group(_) | Item::Task(_) | Item::Project(_) | Item::Suggestion(_) => None,
+        Item::Group(_)
+        | Item::Task(_)
+        | Item::Project(_)
+        | Item::NoProject
+        | Item::Suggestion(_) => None,
     }
 }
 

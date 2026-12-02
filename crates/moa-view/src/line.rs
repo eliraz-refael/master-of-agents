@@ -123,6 +123,8 @@ pub enum Item {
     Group(String),
     Task(TaskId),
     Project(ProjectId),
+    /// The big picture's row for the tasks with no project.
+    NoProject,
     Suggestion(SuggestionId),
     /// A terminal moa opened, by its tab id (`%N`).
     Term {
@@ -138,6 +140,7 @@ impl Item {
             Item::Group(_) => "group",
             Item::Task(_) => "task",
             Item::Project(_) => "project",
+            Item::NoProject => "no project",
             Item::Suggestion(_) => "suggestion",
             Item::Term { .. } => "term",
         }

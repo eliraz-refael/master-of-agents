@@ -2,18 +2,18 @@
 //! look block.
 
 use crate::Now;
-use crate::model::{Task, TaskStatus};
+use crate::model::Task;
 use crate::time::local_day;
 
 /// How many local calendar days without movement make a task stalled.
 pub const STALLED_DAYS: i64 = 7;
 
 /// The local calendar days, in `now`'s zone, since `task` last moved (`moved_at`), when that
-/// makes it stalled: open, not on someone else (`waiting`, `blocked`), and at least
-/// [`STALLED_DAYS`]. `None` otherwise.
+/// makes it stalled: open, not on someone else (`waiting`, `blocked`, or `who` other), and at
+/// least [`STALLED_DAYS`]. `None` otherwise, and when its last move is unknown (`moved_at`
+/// 0, an older daemon's row).
 pub fn stalled_days(task: &Task, now: &Now) -> Option<i64> {
-    let on_someone_else = matches!(task.status, TaskStatus::Waiting | TaskStatus::Blocked);
-    if !task.status.is_open() || on_someone_else {
+    if !task.status.is_open() || task.on_someone_else() || task.moved_at.0 == 0 {
         return None;
     }
     let moved = local_day(task.moved_at, &now.tz);
@@ -24,7 +24,7 @@ pub fn stalled_days(task: &Task, now: &Now) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{TaskId, Who};
+    use crate::model::{TaskId, TaskStatus, Who};
     use crate::time::{UtcMs, spike_local_to_utc};
     use jiff::tz::TimeZone;
     use std::time::Duration;
@@ -89,5 +89,21 @@ mod tests {
         ] {
             assert_eq!(stalled_days(&task(s, long_ago), &later), None, "{s}");
         }
+        // On someone else by `who`, whatever its status.
+        let mut t = task(TaskStatus::Todo, long_ago);
+        t.who = Some(Who::Other);
+        assert_eq!(stalled_days(&t, &later), None);
+        for who in [None, Some(Who::You), Some(Who::Agent)] {
+            t.who = who;
+            assert_eq!(stalled_days(&t, &later), Some(45), "{who:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_last_move_never_stalls() {
+        // An older daemon's row has no `moved_at`: 0, not 1 Jan 1970.
+        let mut t = task(TaskStatus::Todo, "2026-10-01 12:00:00");
+        t.moved_at = UtcMs(0);
+        assert_eq!(stalled_days(&t, &now("2026-11-15 12:00:00")), None);
     }
 }

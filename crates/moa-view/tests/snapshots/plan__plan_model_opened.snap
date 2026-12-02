@@ -1,0 +1,22 @@
+---
+source: crates/moa-view/tests/plan.rs
+expression: "debug_lines(&open_plan(&data, &ctx, 80))"
+---
+[head*]Fri 13 Nov · ✓ 1 done today
+
+[warn*]! Lantern[ok] ⠸[warn*]        2 on you · 1 agent · 1 waiting · 17d stalled[dim]          rename?  ‹project›
+[warn*]  ! Fix login: the session needs you  ‹session›
+[p0*]  ★ P0 Fix the login loop ⟨[late*] 1d overdue ⟩  ‹task›
+[ok]  ⠸ Write the README  (agent working) ⟨[today*] today ⟩  ‹task›
+[dim]  ◷ Wait for review  (design team) ⟨[soon]tomorrow⟩  ‹task›
+[group*]▾ Kite             5 on you · 1 waiting · 11d stalled  ‹project›
+[text]  • P1 Pick a cover ⟨[soon]Tue⟩  ‹task›
+[text]  • Write the back-cover text for both the paperback and the e-book editions  ‹task›
+[text]  • Print the book  ‹task›
+[text]    • Choose a printer  ‹task›
+[text]    • Send the files  ‹task›
+[dim]  ◷ Order copies  (someone else) ⟨[dim]3 Dec⟩  ‹task›
+[group*]▾ Harbor           1 on you  ‹project›
+[p0*]  • P0 Light the harbor  ‹task›
+[head*]▾ -                1 waiting  ‹no project›
+[dim]  ◷ Renew the domain  (someone else)  ‹task›

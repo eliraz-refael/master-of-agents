@@ -2,7 +2,7 @@
 //! strip's flash, and the views this build doesn't draw.
 
 use moa_core::UtcMs;
-use moa_core::model::{ActivityId, TaskId, TaskStatus};
+use moa_core::model::{ActivityId, ProjectId, TaskId, TaskStatus};
 use moa_core::op::{Op, TaskSet};
 use moa_core::panel::View;
 use moa_view::ctx::Ctx;
@@ -141,8 +141,13 @@ fn tabs_switch_with_tab_numbers_and_arrows() {
 fn the_tabs_rows_keep_their_views_keys() {
     let mut t = T::new(View::Picture);
 
-    // The plan: `x` drops a task and never closes a session (V21).
+    // The plan: `x` drops a task and never closes a session (V21), and does nothing on a
+    // project's row.
     t.screen();
+    assert_eq!(t.panel.selected(), Some(&Item::Project(ProjectId(1))));
+    assert_eq!(t.key(Key::Char('x')), []);
+    assert_eq!(t.key(Key::Enter), [], "Enter opens the project");
+    t.key(Key::Char('j'));
     assert_eq!(
         t.panel.selected(),
         Some(&Item::Session(moa_view::fixture::session(1)))
@@ -213,6 +218,50 @@ fn the_tabs_rows_keep_their_views_keys() {
     );
     t.key(Key::Char('2'));
     assert!(hint(&mut t).starts_with("1-6/tab"), "the picture's");
+}
+
+#[test]
+fn in_the_picture_arrows_still_switch_tabs() {
+    let mut t = T::new(View::Picture);
+    t.screen();
+    let lantern = Item::Project(ProjectId(1));
+    assert_eq!(t.panel.selected(), Some(&lantern));
+    for (k, tab) in [
+        (Key::Right, 1),
+        (Key::Left, 0),
+        (Key::Char('l'), 1),
+        (Key::Char('h'), 0),
+    ] {
+        assert_eq!(t.key(k), [], "{k:?}");
+        assert_eq!(t.tab(), tab, "{k:?}");
+    }
+    // Nothing opened on the way: the plan's rows are still collapsed.
+    let session = Item::Session(moa_view::fixture::session(1));
+    let listed = |t: &mut T, item: &Item| {
+        let screen = t.screen();
+        screen
+            .body
+            .iter()
+            .any(|(l, _)| l.item.as_ref() == Some(item))
+    };
+    assert!(!listed(&mut t, &session));
+    // Enter opens and closes the selected project; `s` shelves it.
+    assert_eq!(t.key(Key::Enter), []);
+    assert!(listed(&mut t, &session));
+    assert_eq!(t.panel.selected(), Some(&lantern));
+    assert_eq!(t.key(Key::Enter), []);
+    assert!(!listed(&mut t, &session));
+    assert_eq!(t.key(Key::Char('s')), []);
+    assert_eq!(t.screen().footer.text, "shelve Lantern? y/N");
+    assert_eq!(
+        t.key(Key::Char('y')),
+        [Out::Send(Op::ProjectSet {
+            name: "Lantern".to_string(),
+            status: Some("paused".to_string()),
+            look: None,
+            hint: None,
+        })]
+    );
 }
 
 #[test]

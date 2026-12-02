@@ -56,7 +56,8 @@ fn has_all(view: View, tab: Option<View>, keys: &str) {
 #[test]
 fn every_spec_key_has_an_action() {
     has_all(View::Tree, None, "n N + m r D a x R");
-    has_all(View::Plan, None, "d x n N a");
+    has_all(View::Plan, None, "d x n N a s l h Right Left");
+    has_all(View::Picture, Some(View::Plan), "d x n N a s");
     for (view, tab) in [
         (View::Status, None),
         (View::Today, None),
@@ -150,6 +151,32 @@ fn x_in_the_plan_only_drops() {
 }
 
 #[test]
+fn the_plan_opens_closes_and_shelves_but_the_pictures_arrows_switch_tabs() {
+    for k in [Key::Right, Key::Char('l')] {
+        assert_eq!(actions(View::Plan, None, k), [Action::Expand]);
+        assert_eq!(
+            actions(View::Picture, Some(View::Plan), k),
+            [Action::NextTab]
+        );
+    }
+    for k in [Key::Left, Key::Char('h')] {
+        assert_eq!(actions(View::Plan, None, k), [Action::Collapse]);
+        assert_eq!(
+            actions(View::Picture, Some(View::Plan), k),
+            [Action::PrevTab]
+        );
+    }
+    let s = Key::Char('s');
+    assert_eq!(actions(View::Plan, None, s), [Action::Shelve]);
+    assert_eq!(
+        actions(View::Picture, Some(View::Plan), s),
+        [Action::Shelve]
+    );
+    assert_eq!(actions(View::Status, None, s), []);
+    assert_eq!(actions(View::Projects, None, Key::Right), []);
+}
+
+#[test]
 fn the_picture_rows_follow_its_tab() {
     let r = Key::Char('R');
     assert_eq!(actions(View::Tree, None, r), [Action::Restart]);
@@ -176,7 +203,7 @@ fn hints_are_the_spikes() {
     );
     assert_eq!(
         hint(View::Plan, false),
-        "⏎/click jump · d done · x drop · a archive · n/N new"
+        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new"
     );
     // Session rows take `a`, `x`, `n` and `N` in the status, today and projects views (V21).
     assert_eq!(
