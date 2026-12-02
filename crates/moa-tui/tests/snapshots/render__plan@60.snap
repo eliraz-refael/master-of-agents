@@ -7,7 +7,7 @@ expression: screen_text(&buf)
 │                                                          │
 │ ! Lantern ⠸  2 on you · 1 agent · 1 waiting · 11d stalled│
 │ ▸ Kite             2 on you · 1 waiting · 11d stalled    │
-│ ▸ -                1 waiting · 11d stalled               │
+│ ▸ -                1 waiting                             │
 │                                                          │
 │ no open tasks: Harbor                                    │
 │                                                          │

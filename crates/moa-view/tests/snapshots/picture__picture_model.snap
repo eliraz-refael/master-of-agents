@@ -8,7 +8,7 @@ brand: [brain*]moa ⠸
   
 > [warn*]! Lantern[ok] ⠸[warn*]        2 on you · 1 agent · 1 waiting · 11d stalled  ‹project›
   [group*]▸ Kite             2 on you · 1 waiting · 11d stalled  ‹project›
-  [head*]▸ -                1 waiting · 11d stalled  ‹no project›
+  [head*]▸ -                1 waiting  ‹no project›
   
   [dim]no open tasks: Harbor
 rule: [frame]─[dim] activity [frame]─────────────────────────────────────────────────────────────────────

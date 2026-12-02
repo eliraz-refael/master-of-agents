@@ -2,7 +2,7 @@
 //! per project, with its counts, its most stalled task's days and moa's hint; the projects
 //! that need you first, then the most stuck. An opened project lists its open tasks and whose
 //! move each one is, steps under their parent. Then the recently active projects with
-//! nothing open. A paused project isn't shown.
+//! nothing open. A paused project's tasks aren't shown; a session of it waiting on you is.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,7 +69,7 @@ pub fn group_of(item: &Item, data: &Data) -> Option<Group> {
     }
 }
 
-/// Whether the group is a paused project's: it isn't shown.
+/// Whether the group is a paused project's: its tasks aren't shown.
 fn paused(group: Group, data: &Data) -> bool {
     match group {
         Group::Project(id) => data
@@ -139,7 +139,8 @@ impl Share<'_> {
             .min()
     }
 
-    /// Whether an agent is working on one of its tasks.
+    /// Whether a session linked to one of its tasks is working, wherever that session is
+    /// filed.
     fn working(&self, data: &Data) -> bool {
         self.tasks.iter().any(|t| {
             t.session_id
@@ -176,7 +177,8 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     let midnight = start_of_next_day(ctx.today, &ctx.tz);
     let mut lines = vec![header(data, ctx, width, midnight)];
 
-    // By project id, `Group::None` for no project; a paused project's rows aren't shown.
+    // By project id, `Group::None` for no project. A paused project's tasks aren't shown;
+    // a session of it waiting on you is, since right now beats stale.
     let mut by: BTreeMap<Group, Share> = BTreeMap::new();
     for t in data.tasks.values().filter(|t| is_open(t)) {
         let group = group_by_id(t.project_id, data);
@@ -190,11 +192,18 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
         .filter(|r| r.display_state == DisplayState::Waiting);
     for row in waiting {
         // By its project's id, as tasks are, so the two meet in one row.
-        let group = session_group(row, data);
-        if !paused(group, data) {
-            by.entry(group).or_default().waiting.push(row);
-        }
+        by.entry(session_group(row, data))
+            .or_default()
+            .waiting
+            .push(row);
     }
+    // The groups with a session working: by project, as the waiting ones are.
+    let working: BTreeSet<Group> = data
+        .sessions
+        .values()
+        .filter(|r| r.display_state == DisplayState::Working)
+        .map(|r| session_group(r, data))
+        .collect();
 
     if by.is_empty() {
         lines.push(Line::plain(
@@ -233,7 +242,8 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     for (group, g, stuck) in order {
         let open = ui.plan_open.contains(&group);
         let stalled = stuck.map(|(Reverse(days), _, _)| days);
-        lines.push(cx.project_row(group, g, open, stalled));
+        let spin = working.contains(&group) || g.working(data);
+        lines.push(cx.project_row(group, g, open, stalled, spin));
         if open {
             cx.rows(g, &mut lines);
         }
@@ -288,19 +298,22 @@ fn counts(g: &Share) -> (String, usize) {
     (counts.join(" · "), on_you)
 }
 
-/// How a project row fits its width: its name (cut, if it had to be), the spaces that pad
-/// the name's column, whether the stall shows, and the spaces before the hint, if it shows.
+/// How a project row fits its width: its name and counts (cut, if they had to be), the
+/// spaces that pad the name's column, whether the stall shows, and the spaces before the
+/// hint, if it shows.
 #[derive(PartialEq, Eq, Debug)]
 struct Fit {
     name: String,
+    counts: String,
     pad: usize,
     stall: bool,
     hint_gap: Option<usize>,
 }
 
 /// `<mark> <name>[ <spin>] <counts>[ · <stall>]  <hint>` in `width` cells: the hint goes
-/// first, then the stall, and last the name is cut with `…`. The name's column is padded
-/// to [`NAME_COL`] when there's room, and the hint ends at the right edge.
+/// first, then the stall, then the name is cut with `…`, never below 4 cells, and last the
+/// counts' tail. The name's column is padded to [`NAME_COL`] when there's room, and the
+/// hint ends at the right edge.
 fn fit_row(
     width: usize,
     name: &str,
@@ -323,19 +336,36 @@ fn fit_row(
             let pad = NAME_COL.saturating_sub(name_w).min(slack);
             return Fit {
                 name: name.to_string(),
+                counts: counts.to_string(),
                 pad,
                 stall: with_stall,
                 hint_gap: with_hint.then_some(2 + slack - pad),
             };
         }
     }
+    let keep = text::width(name).min(4);
     let room = width.saturating_sub(2 + spin_w + 1 + text::width(counts));
+    let name = text::ellipsize(name, room.max(keep));
+    let counts_room = width.saturating_sub(2 + text::width(&name) + spin_w + 1);
     Fit {
-        name: text::ellipsize(name, room),
+        counts: shorten(counts, counts_room),
+        name,
         pad: 0,
         stall: false,
         hint_gap: None,
     }
+}
+
+/// `counts` in `w` cells: cut, the spaces and `·` the cut left at its end dropped, then `…`.
+fn shorten(counts: &str, w: usize) -> String {
+    if text::width(counts) <= w {
+        return counts.to_string();
+    }
+    if w == 0 {
+        return String::new();
+    }
+    let cut = text::cut(counts, w - 1);
+    format!("{}…", cut.trim_end_matches([' ', '·']))
 }
 
 /// The projects active in the last 7 days with nothing open, and not listed above; the most
@@ -398,7 +428,14 @@ impl Cx<'_> {
     /// A group's one row (see [`fit_row`]): `▸`, `▾` when opened, or the blinking waiting
     /// mark when a session waits on you, which makes the row bold in the warn tone; else a
     /// group's colour when something is on you, else a heading's.
-    fn project_row(&self, group: Group, g: &Share, open: bool, stalled: Option<i64>) -> Line {
+    fn project_row(
+        &self,
+        group: Group,
+        g: &Share,
+        open: bool,
+        stalled: Option<i64>,
+        working: bool,
+    ) -> Line {
         let name = self.name(group);
         let hint = match group {
             Group::Project(id) => self.data.projects.get(&id).and_then(|p| p.hint.as_deref()),
@@ -411,7 +448,7 @@ impl Cx<'_> {
             (false, true) => "▾",
             (false, false) => "▸",
         };
-        let spin = g.working(self.data).then(|| spinner(self.ctx.tick));
+        let spin = working.then(|| spinner(self.ctx.tick));
         let spin_w = spin.map_or(0, |s| 1 + text::width(s));
         let (counts, on_you) = counts(g);
         let stall = stalled.map(|d| format!("{d}d stalled"));
@@ -428,7 +465,7 @@ impl Cx<'_> {
             (false, true) => Tone::Group,
             (false, false) => Tone::Head,
         };
-        let mut rest = format!("{} {counts}", " ".repeat(fit.pad));
+        let mut rest = format!("{} {}", " ".repeat(fit.pad), fit.counts);
         if let (true, Some(stall)) = (fit.stall, &stall) {
             rest.push_str(&format!(" · {stall}"));
         }
@@ -531,10 +568,11 @@ impl Cx<'_> {
                 }
             }
             Kind::You => {
+                // `▸` and `▾` are the project rows'.
                 let mark = if t.today == Some(self.ctx.today) {
                     "★"
                 } else {
-                    "▸"
+                    "•"
                 };
                 (mark.to_string(), String::new(), Tone::Text, false)
             }

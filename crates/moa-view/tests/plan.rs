@@ -146,7 +146,7 @@ fn collapsed_by_default_one_row_per_project() {
             "",
             "! Lantern ⠸        2 on you · 1 agent · 1 waiting · 11d stalled",
             "▸ Kite             2 on you · 1 waiting · 11d stalled",
-            "▸ -                1 waiting · 11d stalled",
+            "▸ -                1 waiting",
             "",
             "no open tasks: Harbor",
         ],
@@ -215,9 +215,9 @@ fn a_project_row_shows_counts_stall_spinner_and_hint() {
         line_with(&lines, "Kite").text(),
         "▸ Kite             5 on you · 1 waiting · 11d stalled"
     );
-    // Only what's on someone else: a heading's tone.
+    // Only what's on someone else: a heading's tone, and never stalled.
     let row = line_with(&lines, "▸ -");
-    assert_eq!(row.text(), "▸ -                1 waiting · 14d stalled");
+    assert_eq!(row.text(), "▸ -                1 waiting");
     assert_eq!(row.spans[0].tone, Tone::Head);
     assert_eq!(row.item, Some(Item::NoProject));
 
@@ -245,17 +245,26 @@ fn needs_you_first_then_most_stuck_then_the_rest() {
             .map(|r| r.split_whitespace().nth(1).unwrap_or_default().to_string())
             .collect()
     };
-    // Lantern has a session waiting on you; `-` stalled 14 days beats Kite's 11, though Kite
-    // ranks first by today's order (a P1 on you); Harbor's P0 has nothing stalled, so it's
-    // last.
+    // Lantern has a session waiting on you; Kite's 11 stalled days beat Harbor's P0, which
+    // today's order puts first; then the rest in today's order: Harbor, then `-`, whose
+    // task is on someone else and never stalls.
+    assert_eq!(
+        names(&plan(&data, &ctx, 80)),
+        ["Lantern", "Kite", "Harbor", "-"]
+    );
+
+    // On you, `-`'s task stalled 14 days beats Kite's 11.
+    let (mut data, ctx) = coached();
+    reshape_task(&mut data, 8, |row| row["who"] = serde_json::json!("you"));
     assert_eq!(
         names(&plan(&data, &ctx, 80)),
         ["Lantern", "-", "Kite", "Harbor"]
     );
 
-    // As stalled as `-`, Kite's task on you comes before a task on someone else.
+    // As stalled as Kite, an agent's task comes after Kite's task on you.
     let (mut data, ctx) = coached();
     reshape_task(&mut data, 8, |row| {
+        row["who"] = serde_json::json!("agent");
         row["moved_at"] = serde_json::json!(local(&ctx, date(2026, 11, 2), 9, 0));
     });
     assert_eq!(
@@ -270,7 +279,18 @@ fn needs_you_first_then_most_stuck_then_the_rest() {
     });
     assert_eq!(
         names(&plan(&data, &ctx, 80)),
-        ["Lantern", "Kite", "-", "Harbor"]
+        ["Lantern", "Kite", "Harbor", "-"]
+    );
+
+    // A row from an older daemon, its last move unknown (0), isn't stalled.
+    let (mut data, ctx) = coached();
+    for id in [4, 5, 6, 9, 10, 11] {
+        reshape_task(&mut data, id, |row| row["moved_at"] = serde_json::json!(0));
+    }
+    let lines = plan(&data, &ctx, 80);
+    assert_eq!(
+        line_with(&lines, "Kite").text(),
+        "▸ Kite             5 on you · 1 waiting"
     );
 }
 
@@ -379,6 +399,75 @@ fn paused_projects_are_hidden() {
 }
 
 #[test]
+fn a_paused_project_with_a_session_waiting_still_shows() {
+    // Right now beats stale: its row holds only its waiting session; its tasks stay hidden.
+    let (mut data, ctx) = coached();
+    reshape_project(&mut data, 1, |row| {
+        row["status"] = serde_json::json!("paused")
+    });
+    let lines = plan(&data, &ctx, 80);
+    let row = line_with(&lines, "Lantern");
+    assert!(
+        row.text().starts_with("! Lantern ⠸        1 on you  "),
+        "{}",
+        debug_lines(&lines)
+    );
+    assert!(row.text().ends_with("rename?"));
+    assert_eq!(project_rows(&lines)[0], row.text(), "it needs you: first");
+    let lines = plan_with(&data, &ctx, &[Group::Project(ProjectId(1))], 80);
+    let lantern = at(&lines, "Lantern");
+    assert_eq!(
+        lines[lantern + 1].text(),
+        "  ! Fix login: the session needs you"
+    );
+    assert!(lines[lantern + 2].text().starts_with("▸ Kite"));
+    for title in ["Fix the login loop", "Write the README", "Wait for review"] {
+        assert!(!texts(&lines).iter().any(|l| l.contains(title)), "{title}");
+    }
+}
+
+/// Changes session `n`'s row as the daemon would publish it.
+fn reshape_session(data: &mut Data, n: u8, f: impl FnOnce(&mut serde_json::Value)) {
+    let mut row = serde_json::to_value(&data.sessions[&session(n)]).expect("a row");
+    row["key"] = serde_json::json!(session(n).to_string());
+    f(&mut row);
+    data.upsert(Topic::Sessions, vec![row]);
+}
+
+#[test]
+fn the_spinner_shows_for_any_working_session_in_the_project() {
+    // Lantern's working session, linked to no task: by its project's id,
+    let (mut data, ctx) = coached();
+    reshape_task(&mut data, 2, |row| {
+        row["session_id"] = serde_json::Value::Null
+    });
+    let lines = plan(&data, &ctx, 80);
+    assert!(
+        line_with(&lines, "Lantern")
+            .text()
+            .starts_with("! Lantern ⠸ ")
+    );
+    // or by its project's name, as the grouping goes.
+    reshape_session(&mut data, 2, |row| {
+        row["project_id"] = serde_json::Value::Null
+    });
+    let lines = plan(&data, &ctx, 80);
+    assert!(
+        line_with(&lines, "Lantern")
+            .text()
+            .starts_with("! Lantern ⠸ ")
+    );
+    // Not working: no spinner.
+    reshape_session(&mut data, 2, |row| {
+        row["display_state"] = serde_json::json!("idle");
+    });
+    let lines = plan(&data, &ctx, 80);
+    let row = line_with(&lines, "Lantern");
+    assert!(!row.text().contains('⠸'), "{row:?}");
+    assert!(row.text().starts_with("! Lantern          "), "{row:?}");
+}
+
+#[test]
 fn expanded_shows_tasks_with_steps_under_their_parent() {
     let (data, ctx) = coached();
     let lines = plan_with(&data, &ctx, &[Group::Project(ProjectId(2))], 80);
@@ -387,11 +476,11 @@ fn expanded_shows_tasks_with_steps_under_their_parent() {
     assert_eq!(
         rows,
         [
-            "  ▸ P1 Pick a cover",
-            "  ▸ Write the back-cover text for both the paperback and the e-book editions",
-            "  ▸ Print the book",
-            "    ▸ Choose a printer",
-            "    ▸ Send the files",
+            "  • P1 Pick a cover",
+            "  • Write the back-cover text for both the paperback and the e-book editions",
+            "  • Print the book",
+            "    • Choose a printer",
+            "    • Send the files",
             "  ◷ Order copies  (someone else)",
         ],
         "{}",
@@ -427,8 +516,8 @@ fn expanded_shows_tasks_with_steps_under_their_parent() {
         row["title"] = serde_json::json!("Choose a printer that can bind both editions in one run");
     });
     let lines = plan_with(&data, &ctx, &[Group::Project(ProjectId(2))], 40);
-    let step = at(&lines, "▸ Choose a printer");
-    assert!(lines[step].text().starts_with("    ▸ "));
+    let step = at(&lines, "• Choose a printer");
+    assert!(lines[step].text().starts_with("    • "));
     assert!(lines[step + 1].more);
     assert!(
         lines[step + 1].text().starts_with("      "),
@@ -453,11 +542,11 @@ fn a_step_without_its_parent_still_shows() {
         assert!(!texts(&lines).iter().any(|l| l.contains("Print the book")));
         assert_eq!(
             line_with(&lines, "Choose a printer").text(),
-            "  ▸ Choose a printer"
+            "  • Choose a printer"
         );
         assert_eq!(
             line_with(&lines, "Send the files").text(),
-            "  ▸ Send the files"
+            "  • Send the files"
         );
     }
     // In another project than its parent: a normal row there.
@@ -469,10 +558,10 @@ fn a_step_without_its_parent_still_shows() {
     let harbor = at(&lines, "Harbor");
     let step = at(&lines, "Choose a printer");
     assert!(step > harbor, "{}", debug_lines(&lines));
-    assert_eq!(lines[step].text(), "  ▸ Choose a printer");
+    assert_eq!(lines[step].text(), "  • Choose a printer");
     assert_eq!(
         line_with(&lines, "Send the files").text(),
-        "    ▸ Send the files"
+        "    • Send the files"
     );
     // A step under a step, or a loop of them, is never lost.
     let (mut data, ctx) = coached();
@@ -515,8 +604,10 @@ fn a_narrow_row_drops_hint_then_stall_then_cuts_the_name() {
     );
     // then the stall,
     assert_eq!(row(50), "! Lantern ⠸        2 on you · 1 agent · 1 waiting");
-    // and last the name is cut.
+    // and last the name is cut,
     assert_eq!(row(40), "! Lant… ⠸ 2 on you · 1 agent · 1 waiting");
+    // never below 4 cells: the counts' tail is cut instead.
+    assert_eq!(row(30), "! Lan… ⠸ 2 on you · 1 agent…");
 
     // A long name at 40 columns: one line, no wider, the name cut.
     let (mut data, ctx) = coached();
@@ -579,7 +670,7 @@ fn task_rows_sort_and_mark() {
     let back = at(&lines, "Write the back-cover text");
     let copies = at(&lines, "Order copies");
     assert!(cover < back && back < copies);
-    assert_eq!(lines[cover].text(), "  ▸ P1 Pick a cover");
+    assert_eq!(lines[cover].text(), "  • P1 Pick a cover");
     assert_eq!(lines[cover].spans[0].tone, Tone::Text);
     assert_eq!(lines[copies].text(), "  ◷ Order copies  (someone else)");
 
@@ -642,7 +733,7 @@ fn a_narrow_plan_puts_the_date_in_the_text() {
 fn long_titles_wrap_under_their_mark() {
     let (data, ctx) = lantern();
     let lines = open_plan(&data, &ctx, 40);
-    let first = at(&lines, "▸ Write the back-cover");
+    let first = at(&lines, "• Write the back-cover");
     assert!(lines[first].selectable());
     let more: Vec<&Line> = lines[first + 1..].iter().take_while(|l| l.more).collect();
     assert!(more.len() >= 2, "{}", debug_lines(&lines));
