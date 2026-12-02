@@ -339,7 +339,7 @@ fn suggestion_answer_takes_a_label_or_a_number() {
 /// The console card's buttons send `/suggestion answer ID KEY`; a suggestion can't make a
 /// suggestion, and is told so, not given an internal error.
 #[test]
-fn a_suggestion_action_and_a_console_command_pair_choices_too() {
+fn console_answers_a_card_and_actions_cannot_suggest() {
     for key in ["1", "9", "n"] {
         assert_eq!(
             cmd(None, "suggestion", &["answer", "4", key]),

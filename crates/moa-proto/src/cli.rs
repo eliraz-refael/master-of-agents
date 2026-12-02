@@ -252,12 +252,12 @@ pub enum Verb {
         #[arg(skip)]
         order: Vec<Part>,
     },
-    /// Answer a suggestion: yes, later or no, or `answer ID CHOICE` on a card with choices.
+    /// Answer a suggestion: yes, later or no, or answer ID CHOICE on a card with choices.
     #[command(override_usage = SUGGESTION_USAGE)]
     Suggestion {
         op: SuggestionOp,
         id: Option<i64>,
-        /// `answer`'s choice: its label or its number, or `n` for not now.
+        /// The choice to answer with: its label or its number, or n for not now.
         choice: Option<String>,
     },
     /// The morning brief.
@@ -729,20 +729,16 @@ impl Verb {
                 order,
             } => {
                 // With no --choice, every --do is an action of yes, as it always was.
-                if choices.is_empty() {
-                    Op::Suggest {
-                        text: text.clone(),
-                        actions: actions.clone(),
-                        task: *task,
-                        choices: Vec::new(),
-                    }
+                let (actions, choices) = if choices.is_empty() {
+                    (actions.clone(), Vec::new())
                 } else {
-                    Op::Suggest {
-                        text: text.clone(),
-                        actions: Vec::new(),
-                        task: *task,
-                        choices: paired(choices, actions, order)?,
-                    }
+                    (Vec::new(), paired(choices, actions, order)?)
+                };
+                Op::Suggest {
+                    text: text.clone(),
+                    actions,
+                    task: *task,
+                    choices,
                 }
             }
             Verb::Suggestion { op, id, choice } => match (op, choice) {
