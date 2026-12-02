@@ -36,6 +36,16 @@ pub enum Group {
     None,
 }
 
+impl Group {
+    /// The item of the group's own row.
+    pub fn item(self) -> Item {
+        match self {
+            Group::Project(id) => Item::Project(id),
+            Group::None => Item::NoProject,
+        }
+    }
+}
+
 /// The group a project's id puts a row in: the project's, while moa lists it.
 fn group_by_id(id: Option<ProjectId>, data: &Data) -> Group {
     match id {
@@ -481,11 +491,7 @@ impl Cx<'_> {
         if let (Some(gap), Some(hint)) = (fit.hint_gap, hint) {
             spans.push(Span::new(format!("{}{hint}", " ".repeat(gap)), Tone::Dim));
         }
-        let item = match group {
-            Group::Project(id) => Item::Project(id),
-            Group::None => Item::NoProject,
-        };
-        let mut line = Line::new(text::cut_spans(spans, self.width)).with_item(item);
+        let mut line = Line::new(text::cut_spans(spans, self.width)).with_item(group.item());
         line.animated = needs_you || spin.is_some();
         // A stall's day count changes at local midnight.
         line.changes_at = Some(self.midnight);

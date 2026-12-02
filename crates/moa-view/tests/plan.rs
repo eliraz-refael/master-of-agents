@@ -840,14 +840,52 @@ struct T {
 }
 
 impl T {
-    /// A plan panel with `item` selected.
-    fn on(item: Item) -> T {
+    /// A plan panel as it opens, every group collapsed, with `item` selected.
+    fn closed(item: Item) -> T {
         let (data, ctx) = lantern();
-        let mut panel = Panel::new(View::Plan);
-        *panel.ui_mut() = all_open(&data);
-        panel.screen(&data, &ctx, SIZE);
-        assert!(panel.select(&item), "{item:?} isn't listed");
-        T { panel, data, ctx }
+        let mut t = T {
+            panel: Panel::new(View::Plan),
+            data,
+            ctx,
+        };
+        t.pick(&item);
+        t
+    }
+
+    /// A plan panel with every group opened by its row's `→`, and `item` selected.
+    fn on(item: Item) -> T {
+        let mut t = T::closed(Item::Project(ProjectId(1)));
+        let ids: Vec<ProjectId> = t.data.projects.keys().copied().collect();
+        let rows = ids.into_iter().map(Item::Project).chain([Item::NoProject]);
+        for row in rows {
+            t.panel.screen(&t.data, &t.ctx, SIZE);
+            if t.panel.select(&row) {
+                assert!(t.key(Key::Right).is_empty());
+            }
+        }
+        t.pick(&item);
+        t
+    }
+
+    /// Selects `item` on the screen as it is now.
+    fn pick(&mut self, item: &Item) {
+        self.panel.screen(&self.data, &self.ctx, SIZE);
+        assert!(self.panel.select(item), "{item:?} isn't listed");
+    }
+
+    /// Whether the screen lists `item`.
+    fn listed(&mut self, item: &Item) -> bool {
+        let screen = self.panel.screen(&self.data, &self.ctx, SIZE);
+        screen
+            .body
+            .iter()
+            .any(|(l, _)| l.item.as_ref() == Some(item))
+    }
+
+    /// The selected item, once the screen is drawn again.
+    fn selected(&mut self) -> Option<Item> {
+        self.panel.screen(&self.data, &self.ctx, SIZE);
+        self.panel.selected().cloned()
     }
 
     fn key(&mut self, k: Key) -> Vec<Out> {
@@ -971,4 +1009,142 @@ fn session_row_keys_in_the_plan() {
     t.ctx.is_dir = |_| false;
     assert!(t.char('n').is_empty());
     assert_eq!(t.footer(), "no folder ~/private/kite");
+}
+
+fn shelve(name: &str) -> Vec<Out> {
+    send(Op::ProjectSet {
+        name: name.to_string(),
+        status: Some("paused".to_string()),
+        look: None,
+        hint: None,
+    })
+}
+
+#[test]
+fn right_and_l_expand_left_and_h_collapse() {
+    let kite = Item::Project(ProjectId(2));
+    let mut t = T::closed(kite.clone());
+    assert!(!t.listed(&task(4)));
+    assert!(t.key(Key::Right).is_empty());
+    assert!(t.listed(&task(4)));
+    assert!(t.key(Key::Left).is_empty());
+    assert!(!t.listed(&task(4)));
+    assert_eq!(t.selected(), Some(kite.clone()));
+    assert!(t.char('l').is_empty());
+    assert!(t.listed(&task(4)));
+    // `→` on an opened group's row leaves it open.
+    t.pick(&task(4));
+    assert!(t.key(Key::Right).is_empty());
+    assert!(t.listed(&task(4)));
+    assert_eq!(t.selected(), Some(task(4)));
+    // `h` on a task's row closes its group, and the selection moves to the group's row.
+    assert!(t.char('h').is_empty());
+    assert!(!t.listed(&task(4)));
+    assert_eq!(t.selected(), Some(kite));
+    // A session's row closes its project's group.
+    let mut t = T::on(Item::Session(session(1)));
+    t.key(Key::Left);
+    assert!(!t.listed(&task(1)));
+    assert_eq!(t.selected(), Some(Item::Project(ProjectId(1))));
+    // The tasks with no project open and close as one group too.
+    let mut t = T::closed(Item::NoProject);
+    t.char('l');
+    assert!(t.listed(&task(8)));
+    t.pick(&task(8));
+    t.char('h');
+    assert!(!t.listed(&task(8)));
+    assert_eq!(t.selected(), Some(Item::NoProject));
+}
+
+#[test]
+fn enter_toggles_a_project_row() {
+    let lantern = Item::Project(ProjectId(1));
+    let mut t = T::closed(lantern.clone());
+    assert!(t.key(Key::Enter).is_empty());
+    assert!(t.listed(&task(1)));
+    assert_eq!(t.selected(), Some(lantern.clone()));
+    assert!(t.key(Key::Enter).is_empty());
+    assert!(!t.listed(&task(1)));
+    assert_eq!(t.selected(), Some(lantern));
+    // The no-project row too.
+    let mut t = T::closed(Item::NoProject);
+    assert!(t.key(Key::Enter).is_empty());
+    assert!(t.listed(&task(8)));
+    assert!(t.key(Key::Enter).is_empty());
+    assert!(!t.listed(&task(8)));
+    // The projects view's own opened rows are another set.
+    assert!(t.panel.ui_mut().expanded.is_empty());
+}
+
+#[test]
+fn s_asks_then_shelves_the_rows_project() {
+    // From a task's row, its project's name.
+    let mut t = T::on(task(4));
+    assert!(t.char('s').is_empty());
+    assert_eq!(t.footer(), "shelve Kite? y/N");
+    assert_eq!(t.char('y'), shelve("Kite"));
+    // Any key but `y` answers no.
+    let mut t = T::on(task(4));
+    t.char('s');
+    assert!(t.char('n').is_empty());
+    assert_eq!(t.footer(), moa_view::keys::hint(View::Plan, false));
+    assert!(t.char('y').is_empty(), "the question is gone");
+    // From the project's own row, and from a session's.
+    let mut t = T::closed(Item::Project(ProjectId(1)));
+    t.char('s');
+    assert_eq!(t.footer(), "shelve Lantern? y/N");
+    assert_eq!(t.char('y'), shelve("Lantern"));
+    let mut t = T::on(Item::Session(session(1)));
+    t.char('s');
+    assert_eq!(t.char('y'), shelve("Lantern"));
+}
+
+#[test]
+fn s_on_the_no_project_group_says_so() {
+    for item in [Item::NoProject, task(8)] {
+        let mut t = T::on(item);
+        assert!(t.char('s').is_empty());
+        assert_eq!(t.footer(), "no project to shelve");
+        assert!(t.char('y').is_empty());
+    }
+}
+
+#[test]
+fn a_shelved_project_leaves_and_selection_moves_on() {
+    let mut t = T::closed(Item::Project(ProjectId(2)));
+    assert_eq!(t.char('s'), []);
+    assert_eq!(t.char('y'), shelve("Kite"));
+    // moa pauses it: its row leaves, and the row after it is selected.
+    reshape_project(&mut t.data, 2, |row| {
+        row["status"] = serde_json::json!("paused")
+    });
+    assert!(!t.listed(&Item::Project(ProjectId(2))));
+    assert_eq!(t.selected(), Some(Item::NoProject));
+
+    // The last task of the no-project group done: the group leaves, and the row before it,
+    // Kite's last (its waiting task), is selected.
+    let mut t = T::on(task(8));
+    reshape_task(&mut t.data, 8, |row| {
+        row["status"] = serde_json::json!("done")
+    });
+    assert!(!t.listed(&task(8)));
+    assert!(!t.listed(&Item::NoProject));
+    assert_eq!(t.selected(), Some(task(5)));
+}
+
+#[test]
+fn the_hint_shows_the_new_keys() {
+    let mut t = T::closed(Item::Project(ProjectId(1)));
+    assert_eq!(
+        t.footer(),
+        "⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new"
+    );
+    // The picture's plan tab: its arrows switch tabs, so they aren't named.
+    let (data, ctx) = lantern();
+    let mut panel = Panel::new(View::Picture);
+    let footer = panel.screen(&data, &ctx, SIZE).footer.text;
+    assert_eq!(
+        footer,
+        "1-6/tab · j/k · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
+    );
 }

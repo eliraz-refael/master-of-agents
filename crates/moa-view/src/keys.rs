@@ -51,6 +51,11 @@ pub enum Action {
     Restart,
     Done,
     Drop,
+    /// The big picture's `→`, `←` and `s`: open the selected row's group, close it, and
+    /// shelve its project.
+    Expand,
+    Collapse,
+    Shelve,
     Yes,
     No,
 }
@@ -87,9 +92,10 @@ fn picture(key: Key) -> &'static [Action] {
     }
 }
 
-/// The keys on a view's rows: the tree's own (V7), the plan's tasks, and elsewhere `a` and
-/// `x` on a session row, `n` and `N` on a row with a project (V21). The plan's `x` only
-/// drops; where suggestions are listed, `n` is No first.
+/// The keys on a view's rows: the tree's own (V7), the plan's groups and tasks, and elsewhere
+/// `a` and `x` on a session row, `n` and `N` on a row with a project (V21). The plan's `x`
+/// only drops; where suggestions are listed, `n` is No first. In the picture its own keys
+/// come first, so there the plan's arrows, `h` and `l` switch tabs.
 fn rows(view: View, key: Key) -> &'static [Action] {
     match (view, key) {
         (View::Tree, Key::Char('n')) => &[Action::NewSession],
@@ -103,6 +109,9 @@ fn rows(view: View, key: Key) -> &'static [Action] {
         (View::Tree, Key::Char('R')) => &[Action::Restart],
         (View::Plan, Key::Char('d')) => &[Action::Done],
         (View::Plan, Key::Char('x')) => &[Action::Drop],
+        (View::Plan, Key::Right | Key::Char('l')) => &[Action::Expand],
+        (View::Plan, Key::Left | Key::Char('h')) => &[Action::Collapse],
+        (View::Plan, Key::Char('s')) => &[Action::Shelve],
         (View::Today, Key::Char('y')) => &[Action::Yes],
         (View::Today, Key::Char('n')) => &[Action::No, Action::NewSession],
         (View::Status | View::Projects | View::Today, Key::Char('x')) => &[Action::Close],
@@ -156,7 +165,9 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
     match view {
         View::Tree if adopted_selected => concat!(tree_hint!(), " · R restart under moa"),
         View::Tree => tree_hint!(),
-        View::Plan => "⏎/click jump · d done · x drop · a archive · n/N new",
+        View::Plan => {
+            "⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new"
+        }
         View::Status => "⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find",
         View::Today => "j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new",
         View::Projects => "⏎ expand · a archive · x close · n new session · N choose account",
@@ -177,7 +188,9 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
 pub fn picture_hint(tab: View, adopted_selected: bool) -> &'static str {
     match tab {
         View::Tree | View::Status => hint(tab, adopted_selected),
-        View::Plan => "1-6/tab · j/k · ⏎ jump · d done · x drop · a archive · n/N new · q quit",
+        View::Plan => {
+            "1-6/tab · j/k · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
+        }
         View::Today => {
             "1-6/tab · j/k · ⏎ jump · y/n suggestion · a archive · x close · n/N new · q quit"
         }

@@ -50,7 +50,8 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  ⌨ terminals: [text]↵ jump · x close · r name · n note · t timeout · esc close
 [head]  ▤ sessions: [text]⏎/click open · n new · + group · m move · r rename · D del group ·
 [text]              [text]a archive · x close
-[head]  ◷ big picture: [text]⏎/click jump · d done · x drop · a archive · n/N new
+[head]  ◷ big picture: [text]⏎ open · → expand · ← collapse · s shelve · d done · x drop · a
+[text]                 [text]archive · n/N new
 [head]  ◉ status: [text]⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find
 [head]  ☀ today: [text]j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new
 [head]  ▦ projects: [text]⏎ expand · a archive · x close · n new session · N choose account

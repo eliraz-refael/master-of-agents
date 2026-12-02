@@ -19,4 +19,4 @@ strip: [brain]09:40  suggests #1: Archive 3 ended sessions?
 strip: [dim]09:48  Release notes asks: Ship it today?
 strip: [you]09:56  project Beacon: active → idea
 strip: [dim*!]09:59 ✦Fix login needs you
-footer: [dim]1-6/tab · j/k · ⏎ jump · d done · x drop · a archive · n/N new · q quit
+footer: [dim]1-6/tab · j/k · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit

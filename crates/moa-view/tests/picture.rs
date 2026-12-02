@@ -12,7 +12,6 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::line::{Item, Line, Span, Tone, debug_lines};
 use moa_view::panel::{Out, Panel, Screen, debug_screen};
-use moa_view::views::plan::Group;
 use moa_view::views::{self, ViewUi};
 
 const SIZE: Size = Size { w: 80, h: 24 };
@@ -147,10 +146,7 @@ fn the_tabs_rows_keep_their_views_keys() {
     t.screen();
     assert_eq!(t.panel.selected(), Some(&Item::Project(ProjectId(1))));
     assert_eq!(t.key(Key::Char('x')), []);
-    t.panel
-        .ui_mut()
-        .plan_open
-        .insert(Group::Project(ProjectId(1)));
+    assert_eq!(t.key(Key::Enter), [], "Enter opens the project");
     t.key(Key::Char('j'));
     assert_eq!(
         t.panel.selected(),
@@ -222,6 +218,50 @@ fn the_tabs_rows_keep_their_views_keys() {
     );
     t.key(Key::Char('2'));
     assert!(hint(&mut t).starts_with("1-6/tab"), "the picture's");
+}
+
+#[test]
+fn in_the_picture_arrows_still_switch_tabs() {
+    let mut t = T::new(View::Picture);
+    t.screen();
+    let lantern = Item::Project(ProjectId(1));
+    assert_eq!(t.panel.selected(), Some(&lantern));
+    for (k, tab) in [
+        (Key::Right, 1),
+        (Key::Left, 0),
+        (Key::Char('l'), 1),
+        (Key::Char('h'), 0),
+    ] {
+        assert_eq!(t.key(k), [], "{k:?}");
+        assert_eq!(t.tab(), tab, "{k:?}");
+    }
+    // Nothing opened on the way: the plan's rows are still collapsed.
+    let session = Item::Session(moa_view::fixture::session(1));
+    let listed = |t: &mut T, item: &Item| {
+        let screen = t.screen();
+        screen
+            .body
+            .iter()
+            .any(|(l, _)| l.item.as_ref() == Some(item))
+    };
+    assert!(!listed(&mut t, &session));
+    // Enter opens and closes the selected project; `s` shelves it.
+    assert_eq!(t.key(Key::Enter), []);
+    assert!(listed(&mut t, &session));
+    assert_eq!(t.panel.selected(), Some(&lantern));
+    assert_eq!(t.key(Key::Enter), []);
+    assert!(!listed(&mut t, &session));
+    assert_eq!(t.key(Key::Char('s')), []);
+    assert_eq!(t.screen().footer.text, "shelve Lantern? y/N");
+    assert_eq!(
+        t.key(Key::Char('y')),
+        [Out::Send(Op::ProjectSet {
+            name: "Lantern".to_string(),
+            status: Some("paused".to_string()),
+            look: None,
+            hint: None,
+        })]
+    );
 }
 
 #[test]
