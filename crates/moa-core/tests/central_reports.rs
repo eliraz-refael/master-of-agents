@@ -27,8 +27,8 @@ use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, handle_checked};
 use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::live::cut_middle;
 use moa_core::model::{
-    Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, Project, ProjectId,
-    ProjectStatus, Report, ReportKind, Session, SessionId, Suggestion, SuggestionAction,
+    Activity, AgentKind, Choice, Conversation, ConversationReason, Lifecycle, Location, Project,
+    ProjectId, ProjectStatus, Report, ReportKind, Session, SessionId, Suggestion, SuggestionAction,
     SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus, YES_DONE, YES_TOLD, YES_WAITING,
 };
 use moa_core::op::{Answer, ConnId, Done, Op, OpError, PermAnswer, ReqId, TaskSet};
@@ -1326,6 +1326,81 @@ fn a_yes_without_actions_tells_moa() {
     assert!(prompts_sent(&fx).is_empty(), "{fx:?}");
 }
 
+/// A card's choice with no actions is a yes for moa (D5): `yeses()` has it, the block says
+/// which choice, and the prompt's commit marks it told.
+#[test]
+fn a_choice_with_no_actions_is_carried_with_its_label() {
+    let mut st = moa_suggesting(vec![], vec![]);
+    let mut card = st
+        .suggestions()
+        .find(|s| s.id == SuggestionId(12))
+        .unwrap()
+        .clone();
+    card.choices = vec![
+        Choice {
+            label: "do that".into(),
+            actions: vec![SuggestionAction {
+                verb: "note".into(),
+                args: vec!["x".into()],
+            }],
+        },
+        Choice {
+            label: "help me buy it".into(),
+            actions: vec![],
+        },
+    ];
+    let snapshot = Snapshot {
+        suggestions: vec![card],
+        ..moa_snapshot(&TITLES[..1], vec![])
+    };
+    let config = Config::parse(&common::central::toml("acct-a"), Path::new(HOME)).unwrap();
+    let deps = Deps {
+        home: PathBuf::from(HOME),
+        parse_action: Some(moa_proto::cli::parse_action),
+        ..Deps::default()
+    };
+    st = load(config, deps, snapshot, at(T0)).0;
+    let input = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(1),
+        caller: Default::default(),
+        op: Op::SuggestionChoose {
+            id: 12,
+            choice: "2".into(),
+        },
+    };
+    let fx = handle_checked(&mut st, input, at(T));
+    match &common::replies(&fx)[..] {
+        [(ReqId(1), Ok(done))] => {
+            assert_eq!(
+                done.text,
+                "chose help me buy it: moa acts on it when it's free"
+            )
+        }
+        other => panic!("one answer: {other:?}"),
+    }
+    let saved = suggestion_rows(&fx);
+    assert_eq!(saved[0].status, SuggestionStatus::Accepted);
+    assert_eq!(saved[0].chosen.as_deref(), Some("help me buy it"));
+    assert_eq!(saved[0].result.as_deref(), Some(YES_WAITING));
+    assert_eq!(st.yeses().count(), 1);
+    assert!(matches!(acps(&fx)[..], [AcpCmd::Start { .. }]), "{fx:?}");
+    let fx = play(&mut st, T, fx);
+    let block = format!(
+        "(moa · the user said yes to your suggestion(s), not typed by the user)\n\
+         - #12: {KITE_YES} (chose: help me buy it)\nDo what each one proposed."
+    );
+    assert_eq!(sent(&fx), block);
+    let commit = you_commit(&fx);
+    let told = commit.iter().find_map(|c| match c {
+        Change::Suggestion(s) if s.id == SuggestionId(12) => s.result.as_deref(),
+        _ => None,
+    });
+    assert_eq!(told, Some(YES_TOLD), "{commit:?}");
+    assert_eq!(result_of_12(&st).as_deref(), Some(YES_TOLD));
+    assert_eq!(st.yeses().count(), 0);
+}
+
 /// Review focus 2: a yes waits for moa: while moa answers it goes at the turn's end; while
 /// moa's agent restarts it goes once the thread reopens; after a failed start it rides on
 /// your next prompt. A second yes is refused.
@@ -2069,6 +2144,8 @@ impl Daemon {
         let op = Op::Suggest {
             text: token.clone(),
             actions: Vec::new(),
+            task: None,
+            choices: vec![],
         };
         if let Some(Ok(done)) = self.client(op) {
             let id = done.data["id"].as_i64().expect("its id");

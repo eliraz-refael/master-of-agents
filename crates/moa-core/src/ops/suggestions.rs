@@ -1,14 +1,21 @@
-//! `suggest`, and `suggestion yes|no|later|ls`. A suggestion is moa's proposal with buttons;
-//! `yes` runs its actions in-process, through the same `ops::run` and the same transaction as
-//! a typed command, so the whole answer is one `Persist`. A `yes` with no actions waits for
-//! moa instead ([`YES_WAITING`]): the channel carries it to moa's agent (D5). A `term close`
-//! is checked here instead, and its terminal starts closing once that `Persist` is made.
+//! `suggest`, and `suggestion yes|no|later|ls` and `suggestion.choose`. A suggestion is moa's
+//! proposal with buttons; `yes` runs its actions in-process, through the same `ops::run` and
+//! the same transaction as a typed command, so the whole answer is one `Persist`. A `yes`
+//! with no actions waits for moa instead ([`YES_WAITING`]): the channel carries it to moa's
+//! agent (D5). A `term close` is checked here instead, and its terminal starts closing once
+//! that `Persist` is made.
+//!
+//! A card has labelled choices instead of yes, later and no, each with its own actions, and
+//! moa's own "not now". Choosing one runs its actions as a yes runs a plain card's. A card
+//! may coach a task (`--task`): it writes the task's history (`carded`, then `chose`,
+//! `not_now` or `ignored`), and a new card for the task replaces its open one.
 
 use std::path::Path;
 
 use serde_json::json;
 
 use super::launch::title_of;
+use super::tasks::history_row;
 use super::{brain_row, run, term};
 use crate::Now;
 use crate::activity;
@@ -17,9 +24,10 @@ use crate::change::Change;
 use crate::core::{Tx, unknown_message};
 use crate::effect::{Effect, LogLevel};
 use crate::model::{
-    SessionId, Suggestion, SuggestionAction, SuggestionId, SuggestionStatus, YES_DONE, YES_WAITING,
+    CLOSED_IGNORED, CLOSED_NOT_NOW, Choice, HistoryKind, SessionId, Suggestion, SuggestionAction,
+    SuggestionId, SuggestionStatus, TaskId, YES_DONE, YES_WAITING,
 };
-use crate::op::{Answer, Done, Op, OpError};
+use crate::op::{Answer, ChoiceSpec, Done, Op, OpError};
 use crate::state::{Caller, State, Table, suggestion_key};
 use crate::terminals;
 use crate::tmux::link::log;
@@ -31,6 +39,14 @@ const ONLY_THE_USER: &str = "only the user says yes to a suggestion";
 const PLAIN_YES: &str = "yes; moa acts on it when it's free";
 /// Why an open suggestion can't be run, as `Startup` records it.
 pub(crate) const INVALID: &str = "an action doesn't parse as moactl";
+/// What moa's own choice on a card hears: a labelled choice is the user's word.
+const ONLY_THE_USER_CHOOSES: &str = "only the user chooses on a card";
+/// The most choices a card has: one per key, `1`-`9`.
+const MAX_CHOICES: usize = 9;
+/// The longest label a choice has, in characters.
+const LABEL_MAX: usize = 40;
+/// The choice moa adds to every card, answered with `n` too.
+const NOT_NOW: &str = "not now";
 
 /// Splits a typed action (or a console command after its `/`) into verb and arguments.
 pub(crate) fn split(act: &str) -> Result<SuggestionAction, String> {
@@ -59,15 +75,22 @@ pub(crate) fn startup_flags(state: &State) -> Vec<Suggestion> {
     state
         .suggestions()
         .filter(|s| waiting(s))
-        .filter(|s| s.actions_invalid.is_none() && !s.actions.is_empty())
+        .filter(|s| s.actions_invalid.is_none() && every_action(s).next().is_some())
         .filter(|s| !state.suggestion_unknown(s.id))
-        .filter(|s| s.actions.iter().any(|a| parse(a, &deps.home).is_err()))
+        .filter(|s| every_action(s).any(|a| parse(a, &deps.home).is_err()))
         .map(|s| {
             let mut s = s.clone();
             s.actions_invalid = Some(INVALID.to_string());
             s
         })
         .collect()
+}
+
+/// Every action a suggestion could run: a plain one's, else every choice's.
+fn every_action(s: &Suggestion) -> impl Iterator<Item = &SuggestionAction> {
+    s.actions
+        .iter()
+        .chain(s.choices.iter().flat_map(|c| c.actions.iter()))
 }
 
 /// Open or later: not answered for good yet.
@@ -81,9 +104,11 @@ pub(crate) fn suggest(
     now: &Now,
     text: &str,
     actions: &[String],
+    task: Option<i64>,
+    choices: &[ChoiceSpec],
 ) -> Result<Done, OpError> {
-    let parsed = checked(state, actions)?;
-    let (row, changes) = match made(state, tx, now, text, parsed) {
+    let offer = offered(state, actions, task, choices)?;
+    let (row, replaced, changes) = match made(state, tx, now, text, offer) {
         Ok(made) => made,
         Err(dup) => {
             return Ok(Done {
@@ -94,13 +119,139 @@ pub(crate) fn suggest(
     };
     let data = serde_json::to_value(&row).unwrap_or_default();
     tx.commit(state, changes)?;
-    Ok(Done {
-        text: format!(
+    let text = if row.choices.is_empty() {
+        format!(
             "suggestion #{}: the user sees it with yes / later / no buttons",
             row.id
-        ),
-        data,
+        )
+    } else {
+        let mut text = format!(
+            "suggestion #{}: the user sees it with buttons {}",
+            row.id,
+            buttons(&row.choices)
+        );
+        if !replaced.is_empty() {
+            let ids: Vec<String> = replaced.iter().map(|id| format!("#{id}")).collect();
+            text.push_str(&format!("; it replaces {}", ids.join(", ")));
+        }
+        text
+    };
+    Ok(Done { text, data })
+}
+
+/// What a new suggestion offers: a plain one's actions, or a card's choices and the task it
+/// coaches.
+#[derive(Default)]
+struct Offer {
+    actions: Vec<SuggestionAction>,
+    task: Option<TaskId>,
+    choices: Vec<Choice>,
+}
+
+/// `suggest`'s offer, checked: the card's shape, its labels, its task and every action. An
+/// `Err` is refused before anything is built.
+fn offered(
+    state: &State,
+    actions: &[String],
+    task: Option<i64>,
+    choices: &[ChoiceSpec],
+) -> Result<Offer, OpError> {
+    if choices.is_empty() {
+        if task.is_some() {
+            return Err(OpError("--task needs --choice".into()));
+        }
+        return Ok(Offer {
+            actions: checked(state, actions)?,
+            ..Offer::default()
+        });
+    }
+    if !actions.is_empty() {
+        return Err(OpError(
+            "a card with --choice has no --do of its own: each --do goes with its --choice".into(),
+        ));
+    }
+    if choices.len() > MAX_CHOICES {
+        return Err(OpError(format!("a card has at most {MAX_CHOICES} choices")));
+    }
+    let mut labels: Vec<String> = Vec::with_capacity(choices.len());
+    for c in choices {
+        let label = c.label.trim();
+        label_ok(label)?;
+        let lower = label.to_lowercase();
+        if labels.iter().any(|l| l.to_lowercase() == lower) {
+            return Err(OpError(format!("two choices are labelled '{label}'")));
+        }
+        labels.push(label.to_string());
+    }
+    let task = task.map(|id| open_task(state, TaskId(id))).transpose()?;
+    let choices = choices
+        .iter()
+        .zip(labels)
+        .map(|(c, label)| {
+            Ok(Choice {
+                label,
+                actions: checked(state, &c.actions)?,
+            })
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
+    Ok(Offer {
+        actions: Vec::new(),
+        task,
+        choices,
     })
+}
+
+/// A choice's label, trimmed: not empty, at most [`LABEL_MAX`] characters, and never a key
+/// of its own (`1`-`9`, `n`) or moa's "not now".
+fn label_ok(label: &str) -> Result<(), OpError> {
+    if label.is_empty() {
+        return Err(OpError("a choice needs a label".into()));
+    }
+    if label.chars().count() > LABEL_MAX {
+        return Err(OpError(format!(
+            "choice '{label}' is over {LABEL_MAX} characters"
+        )));
+    }
+    if label.chars().all(|c| c.is_ascii_digit()) {
+        return Err(OpError(format!(
+            "choice '{label}' can't be a number: 1-9 pick a choice by its place"
+        )));
+    }
+    if is_not_now(label) {
+        return Err(OpError(format!(
+            "choice '{label}' is moa's own: n and not now are always there"
+        )));
+    }
+    Ok(())
+}
+
+/// `n` or `not now`, ignoring case.
+fn is_not_now(word: &str) -> bool {
+    word.eq_ignore_ascii_case("n") || word.eq_ignore_ascii_case(NOT_NOW)
+}
+
+/// Task `id`, which a card coaches: there, and not done or dropped.
+fn open_task(state: &State, id: TaskId) -> Result<TaskId, OpError> {
+    let t = state
+        .tasks
+        .get(&id)
+        .ok_or_else(|| OpError(format!("no task #{id}")))?;
+    if !t.status.is_open() {
+        return Err(OpError(format!("task #{id} is closed")));
+    }
+    Ok(id)
+}
+
+/// A card's buttons, as `suggest` and a choice it doesn't know list them: `1 do that, 2 help
+/// me buy it, n not now`.
+fn buttons(choices: &[Choice]) -> String {
+    let mut all: Vec<String> = choices
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{} {}", i + 1, c.label))
+        .collect();
+    all.push(format!("n {NOT_NOW}"));
+    all.join(", ")
 }
 
 /// `actions` checked against the moactl grammar now, so a bad one fails for moa, not later
@@ -124,44 +275,84 @@ fn checked(state: &State, actions: &[String]) -> Result<Vec<SuggestionAction>, O
 }
 
 /// A new open suggestion `text` and what saves it: its row, moa's activity line and its card
-/// in the console (D7), for the caller to commit. `Err` is the open suggestion with the same
-/// text, which a new one would only repeat.
+/// in the console (D7), for the caller to commit. A card for a task closes the task's open
+/// card first, as `ignored` (the ids it closes come back), and writes `carded`. `Err` is the
+/// open suggestion with the same text, which a new one would only repeat; it closes nothing.
 fn made(
     state: &State,
     tx: &mut Tx,
     now: &Now,
     text: &str,
-    actions: Vec<SuggestionAction>,
-) -> Result<(Suggestion, Vec<Change>), SuggestionId> {
+    offer: Offer,
+) -> Result<(Suggestion, Vec<SuggestionId>, Vec<Change>), SuggestionId> {
     if let Some(dup) = state
         .suggestions()
         .find(|s| s.status == SuggestionStatus::Open && s.text == text)
     {
         return Err(dup.id);
     }
+    let mut changes = Vec::new();
+    let mut replaced = Vec::new();
+    if let Some(task) = offer.task {
+        // A row this build loaded with a default is never written back.
+        let open: Vec<Suggestion> = state
+            .suggestions()
+            .filter(|s| s.task_id == Some(task) && waiting(s))
+            .filter(|s| !state.suggestion_unknown(s.id))
+            .cloned()
+            .collect();
+        for mut old in open {
+            old.status = SuggestionStatus::Closed;
+            old.result = Some(CLOSED_IGNORED.to_string());
+            old.resolved_at = Some(now.wall);
+            let detail = Some(format!("#{}", old.id));
+            replaced.push(old.id);
+            changes.push(Change::Suggestion(old));
+            changes.push(history_row(
+                state,
+                tx,
+                now,
+                task,
+                HistoryKind::Ignored,
+                detail,
+            ));
+        }
+    }
     let id = SuggestionId(tx.next_id(state, Table::Suggestion));
     let row = Suggestion {
         id,
         text: text.to_string(),
         status: SuggestionStatus::Open,
-        actions,
+        actions: offer.actions,
         actions_raw: None,
         actions_invalid: None,
         result: None,
         created_at: now.wall,
         resolved_at: None,
-        task_id: None,
-        choices: Vec::new(),
+        task_id: offer.task,
+        choices: offer.choices,
         chosen: None,
     };
     let activity = brain_row(state, tx, now, activity::suggests(id.0, text));
-    let mut changes = vec![Change::Suggestion(row.clone()), activity];
+    changes.push(Change::Suggestion(row.clone()));
+    changes.push(activity);
     // With no thread, the today view shows it all the same.
     if let Some(thread) = central::card_thread(state) {
         let card = central::suggestion_card(state, tx, &thread, id, text);
         changes.push(Change::Feed(card));
     }
-    Ok((row, changes))
+    if let Some(task) = offer.task {
+        let detail = Some(format!("#{id}"));
+        changes.push(history_row(
+            state,
+            tx,
+            now,
+            task,
+            HistoryKind::Carded,
+            detail,
+        ));
+    }
+    Ok((row, replaced, changes))
 }
 
 /// moa's offer to close the open terminals of sessions `ids`, just `done` (`closed` or
@@ -226,8 +417,12 @@ pub(crate) fn close_offer(
             listed(&names)
         ),
     };
-    made(state, tx, now, &text, parsed)
-        .map(|(_, changes)| changes)
+    let offer = Offer {
+        actions: parsed,
+        ..Offer::default()
+    };
+    made(state, tx, now, &text, offer)
+        .map(|(_, _, changes)| changes)
         .unwrap_or_default()
 }
 
@@ -246,7 +441,9 @@ pub(crate) fn ls(state: &State) -> Result<Done, OpError> {
         .iter()
         .map(|s| {
             let mut line = format!("#{} [{}] {}", s.id, s.status, s.text);
-            if let Some(why) = &s.actions_invalid {
+            if !s.choices.is_empty() {
+                listed_choices(s, &mut line);
+            } else if let Some(why) = &s.actions_invalid {
                 line.push_str(&format!("  (yes can't run its actions: {why})"));
             } else if !s.actions.is_empty() {
                 let acts: Vec<String> = s.actions.iter().map(SuggestionAction::line).collect();
@@ -263,6 +460,27 @@ pub(crate) fn ls(state: &State) -> Result<Done, OpError> {
         },
         data: json!({ "suggestions": open }),
     })
+}
+
+/// A card's choices under its line in `ls`: the task it coaches, then one line per choice
+/// with the actions it runs, then not now.
+fn listed_choices(s: &Suggestion, line: &mut String) {
+    if let Some(task) = s.task_id {
+        line.push_str(&format!("  (task #{task})"));
+    }
+    if let Some(why) = &s.actions_invalid {
+        line.push_str(&format!(
+            "\n  (some choices can't run their actions: {why})"
+        ));
+    }
+    for (i, c) in s.choices.iter().enumerate() {
+        line.push_str(&format!("\n  {} {}", i + 1, c.label));
+        if !c.actions.is_empty() {
+            let acts: Vec<String> = c.actions.iter().map(SuggestionAction::line).collect();
+            line.push_str(&format!("  (runs: {})", acts.join("; ")));
+        }
+    }
+    line.push_str(&format!("\n  n {NOT_NOW}"));
 }
 
 pub(crate) fn answer(
@@ -288,6 +506,12 @@ pub(crate) fn answer(
     if state.suggestion_unknown(s.id) {
         let key = suggestion_key(s.id);
         return Err(OpError(unknown_message(state, "suggestions", &key)));
+    }
+    if !s.choices.is_empty() {
+        return Err(OpError(format!(
+            "suggestion #{} has choices: moactl suggestion answer {} CHOICE",
+            s.id, s.id
+        )));
     }
     if !waiting(&s) {
         return Err(OpError(format!(
@@ -361,4 +585,172 @@ fn run_action(
     run(state, tx, caller, op, now, logs)
         .map(|_| ())
         .map_err(|e| e.0)
+}
+
+/// Answers card `id` with `choice` (its place, its label, or not now). A labelled choice runs
+/// its actions as a yes runs a plain card's, in this one transaction; with none it waits for
+/// moa ([`YES_WAITING`]). Not now closes a task's card, and is a later on any other.
+pub(crate) fn choose(
+    state: &mut State,
+    tx: &mut Tx,
+    caller: &Caller,
+    now: &Now,
+    id: i64,
+    choice: &str,
+    logs: &mut Vec<Effect>,
+) -> Result<Done, OpError> {
+    let Some(s) = state.suggestions().find(|s| s.id.0 == id).cloned() else {
+        return Err(OpError(format!("no suggestion #{id}")));
+    };
+    if state.suggestion_unknown(s.id) {
+        let key = suggestion_key(s.id);
+        return Err(OpError(unknown_message(state, "suggestions", &key)));
+    }
+    if s.choices.is_empty() {
+        return Err(OpError(format!(
+            "suggestion #{} has no choices: answer yes, later or no",
+            s.id
+        )));
+    }
+    if !waiting(&s) {
+        return Err(OpError(format!(
+            "suggestion #{} is already {}",
+            s.id, s.status
+        )));
+    }
+    let Some(i) = picked(&s, choice)? else {
+        return not_now(state, tx, now, s);
+    };
+    // Before any action runs: the actions would commit and then this row's own write be
+    // refused.
+    if *caller == Caller::Moa {
+        return Err(OpError(ONLY_THE_USER_CHOOSES.into()));
+    }
+    let c = s.choices[i].clone();
+    if s.actions_invalid.is_some() && !c.actions.is_empty() {
+        return Err(OpError(format!(
+            "suggestion #{} can't run that choice's actions; choose another or not now",
+            s.id
+        )));
+    }
+    let mut failed = Vec::new();
+    for a in &c.actions {
+        if let Err(why) = run_action(state, tx, caller, now, a, logs) {
+            failed.push(format!("{}: {why}", a.line()));
+        }
+    }
+    // A choice with nothing to run is a yes for moa: it waits for the channel (D5).
+    let plain = c.actions.is_empty();
+    let failures = failed.join("; ");
+    let mut row = s.clone();
+    row.status = SuggestionStatus::Accepted;
+    row.chosen = Some(c.label.clone());
+    row.resolved_at = Some(now.wall);
+    row.result = Some(match (plain, failed.is_empty()) {
+        (true, _) => YES_WAITING.to_string(),
+        (false, true) => YES_DONE.to_string(),
+        (false, false) => failures.clone(),
+    });
+    let mut ui = format!(
+        "{} suggestion #{}: {} (chose {})",
+        row.status, s.id, s.text, c.label
+    );
+    let mut text = if plain {
+        format!("chose {}: moa acts on it when it's free", c.label)
+    } else {
+        format!("chose {}: {YES_DONE}", c.label)
+    };
+    if !failed.is_empty() {
+        ui.push_str(&format!(" (failed: {failures})"));
+        text.push_str(&format!("; but {failures}"));
+    }
+    let data = serde_json::to_value(&row).unwrap_or_default();
+    let mut changes = vec![Change::Suggestion(row)];
+    if let Some(task) = s.task_id.filter(|t| state.tasks.contains_key(t)) {
+        changes.push(history_row(
+            state,
+            tx,
+            now,
+            task,
+            HistoryKind::Chose,
+            Some(c.label.clone()),
+        ));
+    }
+    tx.ui(state, changes, ui)?;
+    Ok(Done { text, data })
+}
+
+/// The choice `choice` names on card `s`: its place (`1`-`9`), its label exactly, else its
+/// label ignoring case. `None` is not now. Anything else is refused with the card's choices.
+fn picked(s: &Suggestion, choice: &str) -> Result<Option<usize>, OpError> {
+    let word = choice.trim();
+    if is_not_now(word) {
+        return Ok(None);
+    }
+    let by_place = match word.as_bytes() {
+        [d @ b'1'..=b'9'] => Some(usize::from(d - b'1')).filter(|&i| i < s.choices.len()),
+        _ => None,
+    };
+    let lower = word.to_lowercase();
+    by_place
+        .or_else(|| s.choices.iter().position(|c| c.label == word))
+        .or_else(|| {
+            s.choices
+                .iter()
+                .position(|c| c.label.to_lowercase() == lower)
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            OpError(format!(
+                "suggestion #{}'s choices: {}",
+                s.id,
+                buttons(&s.choices)
+            ))
+        })
+}
+
+/// Not now on card `s`: a task's card closes ([`CLOSED_NOT_NOW`]) and writes `not_now`; any
+/// other waits, as today's later does. moa may say it too.
+fn not_now(state: &mut State, tx: &mut Tx, now: &Now, s: Suggestion) -> Result<Done, OpError> {
+    let mut row = s.clone();
+    row.resolved_at = Some(now.wall);
+    let mut changes = Vec::new();
+    let (ui, text) = match s.task_id {
+        Some(task) => {
+            row.status = SuggestionStatus::Closed;
+            row.result = Some(CLOSED_NOT_NOW.to_string());
+            if state.tasks.contains_key(&task) {
+                let detail = Some(format!("#{}", s.id));
+                changes.push(history_row(
+                    state,
+                    tx,
+                    now,
+                    task,
+                    HistoryKind::NotNow,
+                    detail,
+                ));
+            }
+            (
+                format!(
+                    "{} suggestion #{}: {} ({NOT_NOW})",
+                    row.status, s.id, s.text
+                ),
+                NOT_NOW,
+            )
+        }
+        None => {
+            row.status = SuggestionStatus::Later;
+            (
+                format!("{} suggestion #{}: {}", row.status, s.id, s.text),
+                "later",
+            )
+        }
+    };
+    let data = serde_json::to_value(&row).unwrap_or_default();
+    changes.insert(0, Change::Suggestion(row));
+    tx.ui(state, changes, ui)?;
+    Ok(Done {
+        text: text.into(),
+        data,
+    })
 }

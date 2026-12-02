@@ -1173,6 +1173,7 @@ expression: all
             ]
           },
           {
+            "description": "A suggestion: a plain one, answered yes, later or no, running `actions` on a yes; or a\ncard with `choices` (and no `actions` of its own), coaching task `task` when given.",
             "type": "object",
             "properties": {
               "method": {
@@ -1190,6 +1191,23 @@ expression: all
                     "type": "array",
                     "items": {
                       "type": "string"
+                    },
+                    "default": []
+                  },
+                  "task": {
+                    "description": "The task the card coaches; it needs `choices`.",
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "default": null
+                  },
+                  "choices": {
+                    "description": "The card's labelled choices, in order; \"not now\" is moa's own, never one of them.",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/ChoiceSpec"
                     },
                     "default": []
                   }
@@ -1228,6 +1246,36 @@ expression: all
                 },
                 "required": [
                   "answer"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "Answers card `id` with `choice`: its number (`1`-`9`), its label, or `n` / `not now`.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "suggestion.choose"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "choice": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "choice"
                 ]
               }
             },
@@ -2091,6 +2139,25 @@ expression: all
         },
         "required": [
           "id"
+        ]
+      },
+      "ChoiceSpec": {
+        "description": "One choice of a card, as `suggest` is given it: its label and its moactl actions, as\ntyped.",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          }
+        },
+        "required": [
+          "label"
         ]
       },
       "Answer": {

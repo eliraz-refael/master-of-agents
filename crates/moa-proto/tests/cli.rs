@@ -63,7 +63,9 @@ fn spike_style_invocations_parse() {
         ]),
         Op::Suggest {
             text: "Close it?".into(),
-            actions: vec!["task set 1 --status done".into(), "note x".into()]
+            actions: vec!["task set 1 --status done".into(), "note x".into()],
+            task: None,
+            choices: vec![],
         }
     );
     assert_eq!(
@@ -161,14 +163,18 @@ fn suggest_and_suggestion_map_to_their_ops() {
         ]),
         Op::Suggest {
             text: "Close it?".into(),
-            actions: vec!["task set 1 --status done".into(), "note x".into()]
+            actions: vec!["task set 1 --status done".into(), "note x".into()],
+            task: None,
+            choices: vec![],
         }
     );
     assert_eq!(
         op(&["suggest", "Just text"]),
         Op::Suggest {
             text: "Just text".into(),
-            actions: vec![]
+            actions: vec![],
+            task: None,
+            choices: vec![],
         }
     );
     for (word, answer) in [

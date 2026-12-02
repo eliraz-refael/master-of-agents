@@ -2540,6 +2540,8 @@ fn suggested(r: &mut Rig, req: u64, text: &str, actions: &[&str]) -> i64 {
     let op = Op::Suggest {
         text: text.into(),
         actions: actions.iter().map(|a| a.to_string()).collect(),
+        task: None,
+        choices: vec![],
     };
     let fx = send(&r.b, &mut r.st, req, op);
     the_reply(&fx).1["id"].as_i64().unwrap()

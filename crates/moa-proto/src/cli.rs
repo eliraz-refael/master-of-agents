@@ -658,6 +658,8 @@ impl Verb {
             Verb::Suggest { text, actions } => Op::Suggest {
                 text: text.clone(),
                 actions: actions.clone(),
+                task: None,
+                choices: Vec::new(),
             },
             Verb::Suggestion { op, id } => match op {
                 SuggestionOp::Yes => Op::SuggestionAnswer {
