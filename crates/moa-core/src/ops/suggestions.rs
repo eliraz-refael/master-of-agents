@@ -150,6 +150,9 @@ fn made(
         result: None,
         created_at: now.wall,
         resolved_at: None,
+        task_id: None,
+        choices: Vec::new(),
+        chosen: None,
     };
     let activity = brain_row(state, tx, now, activity::suggests(id.0, text));
     let mut changes = vec![Change::Suggestion(row.clone()), activity];

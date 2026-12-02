@@ -1429,6 +1429,11 @@ impl<'a> Draw<'a> {
             SuggestionStatus::Rejected => {
                 return Some(hanging(dim("✗ "), vec![dim(&format!("no: {text}"))], room));
             }
+            // Drawn as a status this build doesn't know until the console draws closed cards.
+            SuggestionStatus::Closed => {
+                let text = dim(&format!("suggestion #{id}: {text}"));
+                return Some(hanging(dim("✦ "), vec![text], room));
+            }
         };
         let brain = |t: &str| Span::new(t, Tone::Brain);
         let mut head = vec![brain("moa suggests")];

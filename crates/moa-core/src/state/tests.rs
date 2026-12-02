@@ -636,6 +636,9 @@ fn row_names_the_sql_table_for_every_variant() {
         result: None,
         created_at: UtcMs(1),
         resolved_at: None,
+        task_id: None,
+        choices: Vec::new(),
+        chosen: None,
     };
     let ask = Ask {
         id: AskId(8),

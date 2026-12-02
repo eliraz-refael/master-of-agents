@@ -1236,6 +1236,9 @@ fn open_suggestion(id: i64, text: &str, actions: Vec<SuggestionAction>) -> Sugge
         result: None,
         created_at: UtcMs(T0),
         resolved_at: None,
+        task_id: None,
+        choices: Vec::new(),
+        chosen: None,
     }
 }
 

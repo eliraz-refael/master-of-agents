@@ -307,6 +307,9 @@ fn suggestion() -> impl Strategy<Value = Suggestion> {
             result,
             created_at,
             resolved_at: None,
+            task_id: None,
+            choices: Vec::new(),
+            chosen: None,
         })
 }
 

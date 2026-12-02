@@ -1158,6 +1158,9 @@ fn suggestion(
         result: result.map(str::to_string),
         created_at: UtcMs(1_000),
         resolved_at: None,
+        task_id: None,
+        choices: Vec::new(),
+        chosen: None,
     }
 }
 

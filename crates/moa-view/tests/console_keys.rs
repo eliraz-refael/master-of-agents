@@ -1350,6 +1350,9 @@ fn the_card_buttons_answer() {
             result: None,
             created_at: UtcMs(1_000),
             resolved_at: None,
+            task_id: None,
+            choices: Vec::new(),
+            chosen: None,
         },
     );
     c.data.touch();

@@ -90,6 +90,9 @@ impl World {
             result: None,
             created_at: UtcMs(1),
             resolved_at: None,
+            task_id: None,
+            choices: Vec::new(),
+            chosen: None,
         });
         let deps = Deps {
             home: b.home.clone(),
