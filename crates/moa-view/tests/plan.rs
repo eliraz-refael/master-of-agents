@@ -1137,7 +1137,7 @@ fn the_hint_shows_the_new_keys() {
     let mut t = T::closed(Item::Project(ProjectId(1)));
     assert_eq!(
         t.footer(),
-        "⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new"
+        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new"
     );
     // The picture's plan tab: its arrows switch tabs, so they aren't named.
     let (data, ctx) = lantern();

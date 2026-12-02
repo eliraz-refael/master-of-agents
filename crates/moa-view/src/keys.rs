@@ -165,9 +165,7 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
     match view {
         View::Tree if adopted_selected => concat!(tree_hint!(), " · R restart under moa"),
         View::Tree => tree_hint!(),
-        View::Plan => {
-            "⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new"
-        }
+        View::Plan => "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new",
         View::Status => "⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find",
         View::Today => "j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new",
         View::Projects => "⏎ expand · a archive · x close · n new session · N choose account",

@@ -16,5 +16,5 @@ expression: screen_text(&buf)
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
-│ ⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new                                                                                                                    │
+│ ⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new                                                                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

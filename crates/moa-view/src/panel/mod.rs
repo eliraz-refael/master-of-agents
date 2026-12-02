@@ -1110,6 +1110,7 @@ impl Panel {
                     // The group's own row stays listed: the selection moves to it.
                     Action::Collapse => {
                         self.ui.plan_open.remove(&group);
+                        // Holds: the next refresh's `reselect` follows the item, not the index.
                         self.select(&group.item());
                     }
                     _ => return Some(self.shelve(group, data)),

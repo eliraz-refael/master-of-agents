@@ -203,7 +203,7 @@ fn hints_are_the_spikes() {
     );
     assert_eq!(
         hint(View::Plan, false),
-        "⏎ open · → expand · ← collapse · s shelve · d done · x drop · a archive · n/N new"
+        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new"
     );
     // Session rows take `a`, `x`, `n` and `N` in the status, today and projects views (V21).
     assert_eq!(
