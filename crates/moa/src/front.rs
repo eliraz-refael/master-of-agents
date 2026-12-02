@@ -19,6 +19,7 @@ use moa_platform::{
     refuse_outside_tmp_under_test, sandbox_root, which,
 };
 use moa_tmux::client::version_ok;
+use moa_tmux::whole;
 use tokio::time::timeout;
 
 use crate::ctl::runtime;
@@ -335,32 +336,39 @@ const CLIENTS_FORMAT: &str = "#{client_control_mode} #{client_name}";
 
 /// Whether `list-clients -F '#{client_control_mode} #{client_name}'` shows no user's
 /// terminal: no line starts `0 `. A control client (the daemon's link) doesn't count.
-fn unused(list_clients_out: &str) -> bool {
-    !list_clients_out.lines().any(|l| l.starts_with("0 "))
+fn unused(clients: &[String]) -> bool {
+    !clients.iter().any(|l| l.starts_with("0 "))
 }
 
 /// Stops the server this `moa` just created, unless a user's terminal is attached to it: a
 /// second `moa` may have joined meanwhile (roadmap slice 8 item 10). Best effort: the error
-/// being reported matters more, and a server whose clients can't be listed is left.
+/// being reported matters more, and a server whose clients can't be listed whole (tmux
+/// cut the listing short every time it was asked, [`whole`]) is left.
 ///
 /// A window remains between the check and the kill: a terminal that attaches in those few
 /// milliseconds is still lost. tmux offers nothing atomic for it.
 fn kill_server_if_unused(paths: &Paths, tmux: &Path, socket: &TmuxSocket) {
-    let mut list = Command::new(tmux);
-    list.args(socket.args())
-        .args(["list-clients", "-F", CLIENTS_FORMAT])
-        .env_clear()
-        .envs(front_env(std::env::vars_os(), paths))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let clients = Spawner
-        .spawn(&mut list)
-        .and_then(|c| c.wait_with_output())
-        .ok()
-        .filter(|o| o.status.success());
-    let Some(clients) = clients else { return };
-    if !unused(&String::from_utf8_lossy(&clients.stdout)) {
+    let list = |args: &[&str]| {
+        let mut list = Command::new(tmux);
+        list.args(socket.args())
+            .args(args)
+            .env_clear()
+            .envs(front_env(std::env::vars_os(), paths))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let out = Spawner
+            .spawn(&mut list)
+            .and_then(|c| c.wait_with_output())
+            .ok()
+            .filter(|o| o.status.success());
+        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .ok_or(())
+    };
+    let Ok(Ok(clients)) = whole::read(list, &["list-clients", "-F"], CLIENTS_FORMAT) else {
+        return;
+    };
+    if !unused(&clients) {
         return;
     }
     let mut cmd = Command::new(tmux);
@@ -679,10 +687,38 @@ mod tests {
 
     #[test]
     fn a_server_is_unused_while_only_control_clients_are_attached() {
-        assert!(unused(""));
-        assert!(unused("1 ctl\n"));
-        assert!(!unused("1 ctl\n0 /dev/ttys001\n"));
-        assert!(!unused("0 /dev/ttys001"));
+        let l = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert!(unused(&[]));
+        assert!(unused(&l(&["1 ctl"])));
+        assert!(!unused(&l(&["1 ctl", "0 /dev/ttys001"])));
+        assert!(!unused(&l(&["0 /dev/ttys001"])));
+    }
+
+    /// A client listing tmux cut short (`FORMAT_TIME_LIMIT`) may hide a user's terminal:
+    /// asked again, and when tmux keeps cutting it, the server stays.
+    #[test]
+    fn a_client_listing_cut_short_never_kills_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("moa-cut")
+            .tempdir_in("/tmp")
+            .unwrap();
+        // A tmux that notes each call and cuts every line of a listing short.
+        let fake = dir.path().join("tmux");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${0%/*}/asked\"\n\
+             case \"$*\" in *list-clients*) printf '[moa[0 \\n' ;; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = Paths::with_root(dir.path());
+        let socket = TmuxSocket::Path(dir.path().join("sock"));
+        kill_server_if_unused(&paths, &fake, &socket);
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        let lists = asked.lines().filter(|l| l.contains("list-clients")).count();
+        assert!(lists > 1, "the cut listing wasn't asked again: {asked}");
+        assert!(!asked.contains("kill-server"), "{asked}");
     }
 
     /// Roadmap slice 8 item 10: a `moa` whose ensure failed after another `moa` attached to

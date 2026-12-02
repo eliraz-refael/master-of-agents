@@ -21,6 +21,7 @@ use tokio::process::{ChildStderr, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::parse::{Frame, Parser};
+use crate::whole::{AGAIN, Cut, marked, records};
 
 /// What the first command asks the server: version, pid, start time, our own name.
 pub const INFO_FORMAT: &str = "V #{version} #{pid} #{start_time} #{client_name}";
@@ -69,6 +70,9 @@ pub enum ConnectError {
     /// The server didn't answer within `wait`, and tmux said nothing on stderr.
     #[error("tmux didn't answer in time")]
     TimedOut,
+    /// tmux cut the first answer short every time it was asked ([`crate::whole`]).
+    #[error("tmux cut its first answer short")]
+    Cut,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -81,6 +85,10 @@ pub enum CmdError {
     Refused(&'static str),
     #[error("the terminal server connection closed")]
     Gone,
+    /// tmux cut the answer short, and asking again didn't help or couldn't be done
+    /// ([`crate::whole`]). The log says which.
+    #[error("{}", crate::whole::Cut)]
+    Cut,
 }
 
 type Reply = Result<Vec<String>, CmdError>;
@@ -163,6 +171,17 @@ struct BatchState {
     results: Vec<Option<Reply>>,
     remaining: usize,
     done: Option<Done>,
+    /// What writing the batch again takes, should tmux cut an answer short.
+    again: Option<Again>,
+}
+
+/// A batch as it was asked, to write it again.
+struct Again {
+    cmds: Vec<Cmd>,
+    /// How many times it was written, this time included.
+    asked: usize,
+    /// The writer's inbox. Weak, so a batch never keeps the writer from ending.
+    writer: mpsc::WeakUnboundedSender<Msg>,
 }
 
 struct Batch(Mutex<BatchState>);
@@ -176,15 +195,58 @@ impl Batch {
             st.remaining -= 1;
             if st.remaining == 0 {
                 let results = st.results.iter_mut().filter_map(Option::take).collect();
-                st.done.take().map(|d| (results, d))
+                let again = st.again.take();
+                st.done.take().map(|d| (results, d, again))
             } else {
                 None
             }
         };
-        if let Some((results, done)) = finished {
-            deliver(results, done, events);
+        if let Some((results, done, again)) = finished {
+            finish(results, done, again, events);
         }
     }
+}
+
+/// Delivers a batch whose answers are all in, unless tmux cut one short: then a batch that
+/// only asks is written again after the next of the [`AGAIN`] waits, whole, so its lists
+/// still agree with each other. Once the waits have run out, or for a batch that changes
+/// something (a new window would open twice), the answer cut short is an error, which the
+/// log names.
+fn finish(
+    results: Vec<Reply>,
+    done: Done,
+    again: Option<Again>,
+    events: Option<&mpsc::UnboundedSender<Event>>,
+) {
+    let Some(again) = again.filter(|_| results.contains(&Err(CmdError::Cut))) else {
+        return deliver(results, done, events);
+    };
+    let names: Vec<&str> = again.cmds.iter().map(Cmd::name).collect();
+    let names = names.join(", ");
+    if !again.cmds.iter().all(Cmd::asks_only) {
+        tracing::warn!("tmux cut its answer to {names} short; it ran, so it isn't asked again");
+        return deliver(results, done, events);
+    }
+    let (Some(wait), Some(writer)) = (AGAIN.get(again.asked - 1), again.writer.upgrade()) else {
+        tracing::warn!(
+            "tmux cut its answer to {names} short {} times; moa gave up asking",
+            again.asked
+        );
+        return deliver(results, done, events);
+    };
+    let (wait, events) = (*wait, events.cloned());
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let msg = Msg::Batch {
+            cmds: again.cmds,
+            done,
+            asked: again.asked,
+        };
+        // The client closed meanwhile: what came back is all there is.
+        if let Err(mpsc::error::SendError(Msg::Batch { done, .. })) = writer.send(msg) {
+            deliver(results, done, events.as_ref());
+        }
+    });
 }
 
 fn deliver(mut results: Vec<Reply>, done: Done, events: Option<&mpsc::UnboundedSender<Event>>) {
@@ -212,6 +274,8 @@ fn deliver(mut results: Vec<Reply>, done: Done, events: Option<&mpsc::UnboundedS
 struct Slot {
     batch: Arc<Batch>,
     index: usize,
+    /// Its format was [`marked`]: the answer is read whole ([`records`]).
+    marked: bool,
     /// For a command that nests: its blocks are absorbed up to the block that holds this.
     sentinel: Option<Sentinel>,
 }
@@ -235,7 +299,13 @@ struct Shared {
 }
 
 enum Msg {
-    Batch { cmds: Vec<Cmd>, done: Done },
+    /// `asked`: how many times these commands were written before (a batch with an answer
+    /// cut short is written again).
+    Batch {
+        cmds: Vec<Cmd>,
+        done: Done,
+        asked: usize,
+    },
     Close,
 }
 
@@ -281,10 +351,15 @@ impl ControlClient {
         };
         let first_line = first_stderr_line(stderr);
 
-        let first = Cmd::new("display-message").args(["-p", INFO_FORMAT]).line() + "\n";
+        let first = Cmd::new("display-message")
+            .args(["-p".to_string(), marked(INFO_FORMAT)])
+            .line()
+            + "\n";
         if stdin.write_all(first.as_bytes()).await.is_err() {
             return Err(exited_error(first_line).await);
         }
+        // The first answer cut short is asked for again ([`crate::whole`]).
+        let mut waits = AGAIN.iter();
 
         let (ev_tx, events) = mpsc::unbounded_channel();
         let mut parser = Parser::new();
@@ -324,6 +399,27 @@ impl ControlClient {
                         error,
                         lines,
                     } => {
+                        let lines = match (error, records(&lines)) {
+                            (true, _) => lines,
+                            (false, Ok(whole)) => whole,
+                            (false, Err(Cut)) => {
+                                let Some(wait) = waits.next() else {
+                                    tracing::warn!(
+                                        "tmux cut its first answer short {} times; the link \
+                                         tries again later",
+                                        AGAIN.len() + 1
+                                    );
+                                    reaper.kill_unless_exited(kill_term);
+                                    return Err(ConnectError::Cut);
+                                };
+                                tokio::time::sleep(*wait).await;
+                                if stdin.write_all(first.as_bytes()).await.is_err() {
+                                    reaper.kill_unless_exited(kill_term);
+                                    return Err(exited_error(first_line).await);
+                                }
+                                continue;
+                            }
+                        };
                         leftover.extend(frames);
                         break 'read (error, lines);
                     }
@@ -352,7 +448,7 @@ impl ControlClient {
             events: Some(ev_tx.clone()),
         }));
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(write_loop(stdin, rx, Arc::clone(&shared)));
+        tokio::spawn(write_loop(stdin, rx, tx.downgrade(), Arc::clone(&shared)));
         tokio::spawn(read_loop(
             stdout,
             parser,
@@ -376,6 +472,7 @@ impl ControlClient {
         let msg = Msg::Batch {
             cmds: vec![cmd.clone()],
             done: Done::Wait(tx),
+            asked: 0,
         };
         if self.tx.send(msg).is_err() {
             return Err(CmdError::Gone);
@@ -391,7 +488,11 @@ impl ControlClient {
             Some(t) => Done::Tag(t),
             None => Done::Log(cmds.iter().map(|c| c.name().to_string()).collect()),
         };
-        let _ = self.tx.send(Msg::Batch { cmds, done });
+        let _ = self.tx.send(Msg::Batch {
+            cmds,
+            done,
+            asked: 0,
+        });
     }
 
     /// Closes the child's stdin, waits up to 1 s for it to exit, then signals it.
@@ -438,23 +539,32 @@ fn parse_info(lines: &[String]) -> Option<ServerInfo> {
 async fn write_loop(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<Msg>,
+    writer: mpsc::WeakUnboundedSender<Msg>,
     shared: Arc<Mutex<Shared>>,
 ) {
     let mut nonce = 0u64;
     while let Some(msg) = rx.recv().await {
-        let Msg::Batch { cmds, done } = msg else {
+        let Msg::Batch { cmds, done, asked } = msg else {
             break;
         };
         let mut results: Vec<Option<Reply>> = Vec::with_capacity(cmds.len());
         let mut lines = String::new();
         let mut written = Vec::new();
         let mut sentinels: Vec<Option<Sentinel>> = Vec::new();
+        let mut marks = Vec::new();
         for (i, cmd) in cmds.iter().enumerate() {
             match cmd.check() {
                 Ok(()) => {
                     results.push(None);
                     written.push(i);
-                    lines.push_str(&cmd.line());
+                    // A format it prints goes marked, so an answer cut short is seen.
+                    let format = cmd.printed_format();
+                    let line = match format {
+                        Some(at) => cmd.with_arg(at, marked(&cmd.argv()[at])).line(),
+                        None => cmd.line(),
+                    };
+                    marks.push(format.is_some());
+                    lines.push_str(&line);
                     lines.push('\n');
                     // A command that runs others (`source-file`, a chain) gets one block per
                     // command it ran; a sentinel right after marks where they end. A chain
@@ -477,10 +587,16 @@ async fn write_loop(
             }
         }
         let remaining = written.len();
+        let again = Again {
+            cmds,
+            asked: asked + 1,
+            writer: writer.clone(),
+        };
         let batch = Arc::new(Batch(Mutex::new(BatchState {
             results,
             remaining,
             done: Some(done),
+            again: Some(again),
         })));
         let events = {
             let mut sh = lock(&shared);
@@ -494,10 +610,11 @@ async fn write_loop(
                 }
                 continue;
             }
-            for (&index, sentinel) in written.iter().zip(sentinels) {
+            for ((&index, sentinel), marked) in written.iter().zip(sentinels).zip(marks) {
                 sh.pending.push_back(Slot {
                     batch: Arc::clone(&batch),
                     index,
+                    marked,
                     sentinel,
                 });
             }
@@ -510,6 +627,16 @@ async fn write_loop(
         if stdin.write_all(lines.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             // The reader sees the end of the output and answers `Gone` for every slot.
             break;
+        }
+    }
+    // A batch still queued (one written again after an answer cut short can land behind
+    // `Close`) is answered `Gone`, so a tagged one isn't left owed.
+    rx.close();
+    let events = lock(&shared).events.clone();
+    while let Ok(msg) = rx.try_recv() {
+        if let Msg::Batch { cmds, done, .. } = msg {
+            let gone = cmds.iter().map(|_| Err(CmdError::Gone)).collect();
+            deliver(gone, done, events.as_ref());
         }
     }
     // Dropping stdin closes the child's input, and it exits.
@@ -616,10 +743,10 @@ fn handle(frame: Frame, shared: &Mutex<Shared>, events: &mpsc::UnboundedSender<E
                 return;
             };
             drop(sh);
-            let r = if error {
-                Err(CmdError::Tmux(lines.join("\n")))
-            } else {
-                Ok(lines)
+            let r = match (error, slot.marked) {
+                (true, _) => Err(CmdError::Tmux(lines.join("\n"))),
+                (false, true) => records(&lines).map_err(|Cut| CmdError::Cut),
+                (false, false) => Ok(lines),
             };
             slot.batch.set(slot.index, r, Some(events));
         }
@@ -661,11 +788,13 @@ mod tests {
                 results: vec![None],
                 remaining: 1,
                 done: Some(Done::Tag(1)),
+                again: None,
             })));
             let text = "moa:sentinel 1".to_string();
             let slot = Slot {
                 batch,
                 index: 0,
+                marked: false,
                 sentinel: Some(Sentinel {
                     text: text.clone(),
                     error: None,

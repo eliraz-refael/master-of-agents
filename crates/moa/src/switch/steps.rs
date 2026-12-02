@@ -652,14 +652,12 @@ fn stop_console(ctx: &mut SwitchCtx) -> Result<Said, String> {
                 )
             };
             let start = server
-                .run(&[
-                    "display-message",
-                    "-p",
-                    "-t",
-                    &console.pane,
+                .listed(
+                    &["display-message", "-p", "-t", &console.pane],
                     "#{pane_start_command}",
-                ])
-                .map_err(|_| failed())?;
+                )
+                .map_err(|_| failed())?
+                .join("\n");
             // Without its command the undo couldn't start it again: a respawn with none runs
             // the last one given, the stop's own.
             if start.trim().is_empty() {
@@ -1182,16 +1180,15 @@ fn layout(ctx: &mut SwitchCtx) -> Result<Said, String> {
         })
         .map_err(|e| format!("moa's cockpit couldn't be built: {e}"))?;
         let server = Server::of(&ctx.paths, b, &ctx.tmux)?;
+        // Read whole: a line cut before its session would close a pane that has one.
         let now = server
-            .run(&[
-                "list-panes",
-                "-a",
-                "-F",
+            .listed(
+                &["list-panes", "-a", "-F"],
                 "#{pane_id}\t#{@moa_panel}\t#{@moa_session}",
-            ])
+            )
             .map_err(|_| format!("the {b} brain's terminal server couldn't be read"))?;
         let ends: Vec<&str> = now
-            .lines()
+            .iter()
             .filter_map(|l| {
                 let mut it = l.splitn(3, '\t');
                 let (pane, panel, session) = (it.next()?, it.next()?, it.next().unwrap_or(""));
@@ -1263,11 +1260,11 @@ fn verify(ctx: &mut SwitchCtx) -> Result<Said, String> {
         let b = &snap.brain;
         let server = Server::of(&ctx.paths, b, &ctx.tmux)?;
         let now = server
-            .run(&["list-panes", "-a", "-F", "#{pane_id}\t#{pane_pid}"])
+            .listed(&["list-panes", "-a", "-F"], "#{pane_id}\t#{pane_pid}")
             .map_err(|_| format!("the {b} brain's terminal server couldn't be read"))?;
         for agent in snap.agents() {
             let same = format!("{}\t{}", agent.pane, agent.pid);
-            if !now.lines().any(|l| l == same) {
+            if !now.contains(&same) {
                 return Err(format!(
                     "the agent in pane {} of the {b} brain isn't where it was",
                     agent.pane

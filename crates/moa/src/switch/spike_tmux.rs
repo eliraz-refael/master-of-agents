@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use moa_core::config::BrainName;
 use moa_platform::{Paths, Spawner, TmuxSocket};
+use moa_tmux::whole;
 
 use super::spike::read_env_file;
 
@@ -82,6 +83,12 @@ impl Server {
         self.run_with(args, None)
     }
 
+    /// The lines of `args…` followed by `format`, each read whole: tmux can cut a line short
+    /// under load, and such an answer is asked for again ([`whole::read`]). `args` only ask.
+    pub fn listed(&self, args: &[&str], format: &str) -> Result<Vec<String>, String> {
+        whole::read(|all| self.run(all), args, format)?.map_err(|cut| cut.to_string())
+    }
+
     /// [`Server::run`], with `input` on its stdin.
     fn run_with(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
         let mut cmd = Command::new(&self.tmux);
@@ -131,9 +138,9 @@ pub(crate) fn no_server(line: &str) -> bool {
 
 /// Every pane of `brain`'s spike server; none when no server runs.
 pub fn snapshot(server: &Server, brain: &BrainName) -> Result<PanesSnapshot, String> {
-    let listed = match server.run(&["list-panes", "-a", "-F", SNAPSHOT_FORMAT]) {
-        Ok(text) => text,
-        Err(line) if no_server(&line) => String::new(),
+    let listed = match server.listed(&["list-panes", "-a", "-F"], SNAPSHOT_FORMAT) {
+        Ok(lines) => lines,
+        Err(line) if no_server(&line) => Vec::new(),
         Err(_) => {
             return Err(format!(
                 "the {brain} brain's terminal server couldn't be read"
@@ -146,9 +153,9 @@ pub fn snapshot(server: &Server, brain: &BrainName) -> Result<PanesSnapshot, Str
     })
 }
 
-fn parse_panes(listed: &str) -> Vec<PaneRow> {
+fn parse_panes(listed: &[String]) -> Vec<PaneRow> {
     listed
-        .lines()
+        .iter()
         .filter_map(|l| {
             let mut it = l.splitn(4, '\t');
             let pane = it.next()?.to_string();
@@ -356,7 +363,7 @@ mod tests {
                       %3\t14\t\tmoa\n%4\t15\tagent-slot\tmoa\nnot a pane\n";
         let snap = PanesSnapshot {
             brain: BrainName::default_brain(),
-            panes: parse_panes(listed),
+            panes: parse_panes(&listed.lines().map(String::from).collect::<Vec<_>>()),
         };
         assert_eq!(snap.panes.len(), 5);
         assert_eq!(
@@ -374,7 +381,7 @@ mod tests {
         assert!(snap.running());
         let none = PanesSnapshot {
             brain: BrainName::default_brain(),
-            panes: parse_panes(""),
+            panes: parse_panes(&[]),
         };
         assert!(!none.running());
     }
