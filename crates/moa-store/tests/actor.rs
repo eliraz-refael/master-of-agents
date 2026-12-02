@@ -43,6 +43,8 @@ fn project(id: i64) -> Change {
         last_activity_on: None,
         created_at: UtcMs(10),
         updated_at: UtcMs(11),
+        look_at: None,
+        hint: None,
     })
 }
 
@@ -62,6 +64,9 @@ fn task(id: i64, project_id: i64) -> Change {
         created_at: UtcMs(30),
         updated_at: UtcMs(31),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(30),
+        look_at: None,
     })
 }
 

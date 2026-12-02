@@ -250,6 +250,9 @@ pub fn task(id: i64, title: &str, status: TaskStatus, today: Date, days: Option<
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(1),
+        look_at: None,
     }
 }
 

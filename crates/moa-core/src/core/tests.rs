@@ -78,6 +78,9 @@ fn unknown_rows_are_named_the_way_people_say_them() {
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(1),
+        look_at: None,
     });
     let mut s = s;
     assert_eq!(

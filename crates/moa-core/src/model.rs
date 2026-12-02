@@ -166,6 +166,14 @@ str_enum!(
     /// first saw it already open).
     OpenedBy, opened_by_round_trips, "opened by",
     { You => "you", Moa => "moa", Found => "found" });
+str_enum!(
+    /// What happened to a task's coaching, one `task_history` row each: moa was shown it, made a
+    /// card for it, or the user answered (not now, ignored, chose a choice, skipped); it was
+    /// broken down into steps, handed to a session, or pruned.
+    HistoryKind, history_kind_round_trips, "history kind", {
+    Shown => "shown", Carded => "carded", NotNow => "not_now", Ignored => "ignored",
+    Chose => "chose", Skipped => "skipped", BrokeDown => "broke_down", Handed => "handed",
+    Pruned => "pruned" });
 
 // ---------- group paths ----------
 
@@ -251,7 +259,7 @@ pub fn project_slot(cwd: &std::path::Path) -> String {
 /// The verbs a suggestion's action may run. `term` only as `term close` (the grammar
 /// refuses the rest): a yes never opens a terminal.
 pub const ACTION_VERBS: &[&str] = &[
-    "task", "set", "archive", "close", "group", "note", "project", "term",
+    "task", "set", "archive", "close", "group", "note", "project", "term", "send",
 ];
 
 /// One proposed action of a suggestion, such as verb `task` with its arguments.
@@ -324,6 +332,10 @@ pub struct Project {
     pub last_activity_on: Option<Date>,
     pub created_at: UtcMs,
     pub updated_at: UtcMs,
+    /// The local day moa looks at the project again on. moa sets it; the user never has to.
+    pub look_at: Option<Date>,
+    /// moa's one-line note for the project's row in the big picture, such as "rename?".
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -342,6 +354,39 @@ pub struct Task {
     pub created_at: UtcMs,
     pub updated_at: UtcMs,
     pub done_at: Option<UtcMs>,
+    /// The task this is a step of. Steps are one level deep.
+    pub parent_id: Option<TaskId>,
+    /// The task's own last movement: set when it is added, and when its status, title or
+    /// `who` changes or a step is added under it. Not `updated_at`, which bookkeeping moves.
+    /// A row without it (an older daemon's, during a live update) decodes as 0, which the
+    /// store reads as `updated_at`.
+    #[serde(default = "unmoved")]
+    pub moved_at: UtcMs,
+    /// The local day moa looks at the task again on. moa sets it; the user never has to.
+    pub look_at: Option<Date>,
+}
+
+/// The `moved_at` of a task row that has none: 0, the column's default.
+fn unmoved() -> UtcMs {
+    UtcMs(0)
+}
+
+/// One thing that happened to a task's coaching (a `task_history` row). The core writes them;
+/// `detail` is the choice's label for `chose` and the session for `handed`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TaskEvent {
+    pub id: i64,
+    pub task_id: TaskId,
+    pub at: UtcMs,
+    pub kind: HistoryKind,
+    pub detail: Option<String>,
+}
+
+/// "Task `task_id` blocks task `blocks_id`" (a `task_blocks` row). Only moa sets them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TaskBlock {
+    pub task_id: TaskId,
+    pub blocks_id: TaskId,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -723,7 +768,44 @@ mod tests {
             created_at: UtcMs(0),
             updated_at: UtcMs(0),
             done_at: None,
+            parent_id: None,
+            moved_at: UtcMs(0),
+            look_at: None,
         };
         assert_eq!(t.status, TaskStatus::Todo);
+    }
+
+    /// A new panel decodes an older daemon's task row, which has no `moved_at`.
+    #[test]
+    fn a_task_row_without_moved_at_decodes() {
+        let t = Task {
+            id: TaskId(1),
+            project_id: None,
+            title: "t".into(),
+            status: TaskStatus::Todo,
+            blocked_on: None,
+            today: None,
+            session_id: None,
+            note: None,
+            who: None,
+            due: None,
+            priority: None,
+            created_at: UtcMs(5),
+            updated_at: UtcMs(7),
+            done_at: None,
+            parent_id: None,
+            moved_at: UtcMs(6),
+            look_at: None,
+        };
+        let mut row = serde_json::to_value(&t).unwrap();
+        row.as_object_mut().unwrap().remove("moved_at");
+        let back: Task = serde_json::from_value(row).unwrap();
+        assert_eq!(
+            back,
+            Task {
+                moved_at: UtcMs(0),
+                ..t
+            }
+        );
     }
 }

@@ -650,3 +650,332 @@ fn the_store_keeps_the_spikes_spelling() {
     let real = std::fs::canonicalize(b.home.join("private/real/lantern")).unwrap();
     assert_eq!(st.project_dir(id), Some(real.as_path()));
 }
+
+// ---------- set and rename ----------
+
+fn set(name: &str, status: Option<&str>, look: Option<&str>, hint: Option<&str>) -> Op {
+    Op::ProjectSet {
+        name: name.into(),
+        status: status.map(Into::into),
+        look: look.map(Into::into),
+        hint: hint.map(Into::into),
+    }
+}
+
+fn rename(name: &str, new: &str, path: Option<&Path>) -> Op {
+    Op::ProjectRename {
+        name: name.into(),
+        new: new.into(),
+        path: path.map(Path::to_path_buf),
+    }
+}
+
+fn project(st: &State, id: i64) -> &moa_core::model::Project {
+    st.projects().find(|p| p.id == ProjectId(id)).unwrap()
+}
+
+#[test]
+fn project_set_status_look_hint() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = project(&st, 3).clone();
+    assert_eq!(before.status, ProjectStatus::Paused);
+
+    // Bringing a shelved project back: case doesn't matter, in the name or the status.
+    let fx = effects(&mut st, set("driftwood", Some("Active"), None, None), &now);
+    let d = reply_of(&fx).unwrap().as_ref().unwrap();
+    assert_eq!(d.data["project"]["status"], "active");
+    assert_eq!(activity_texts(&fx), ["project Driftwood: paused → active"]);
+    let p = project(&st, 3);
+    assert_eq!(p.status, ProjectStatus::Active);
+    assert_eq!(p.updated_at, now.wall);
+    assert_eq!(p.name, "Driftwood");
+    // Shelving it again.
+    ok(&mut st, set("Driftwood", Some("paused"), None, None), &now);
+    assert_eq!(project(&st, 3).status, ProjectStatus::Paused);
+    ok(&mut st, set("Driftwood", Some("done"), None, None), &now);
+    assert_eq!(project(&st, 3).status, ProjectStatus::Done);
+
+    // The look day takes the due-date grammar; it and the hint are moa's bookkeeping, and
+    // leave `updated_at` and the activity feed alone.
+    let lantern_updated = project(&st, 1).updated_at;
+    let fx = effects(
+        &mut st,
+        set("Lantern", None, Some("in 3 days"), Some("rename?")),
+        &now,
+    );
+    assert!(persisted(&fx));
+    assert!(activity_texts(&fx).is_empty(), "{fx:?}");
+    let p = project(&st, 1);
+    assert_eq!(p.look_at, Some(date(2026, 11, 18)));
+    assert_eq!(p.hint.as_deref(), Some("rename?"));
+    assert_eq!(p.updated_at, lantern_updated);
+    assert_eq!(p.status, ProjectStatus::Active);
+    ok(&mut st, set("Lantern", None, Some("fri"), None), &now);
+    assert_eq!(project(&st, 1).look_at, Some(date(2026, 11, 20)));
+    assert_eq!(project(&st, 1).hint.as_deref(), Some("rename?"));
+    // `""` clears each.
+    ok(&mut st, set("Lantern", None, Some(""), Some("")), &now);
+    let p = project(&st, 1);
+    assert_eq!((p.look_at, p.hint.as_deref()), (None, None));
+    // Setting what is already there saves nothing.
+    let fx = effects(&mut st, set("Lantern", Some("active"), None, None), &now);
+    assert!(reply_of(&fx).unwrap().is_ok());
+    assert!(!persisted(&fx));
+}
+
+#[test]
+fn project_set_refuses_idea_and_a_long_hint() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let fx = effects(&mut st, set("Lantern", Some("idea"), None, None), &now);
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap_err().0,
+        "--status: 'idea' isn't one of paused, active, done"
+    );
+    assert!(!persisted(&fx));
+    assert_eq!(
+        err(&mut st, set("Lantern", Some("shelved"), None, None), &now),
+        "--status: 'shelved' isn't one of paused, active, done"
+    );
+    // 41 characters is one too many; 40 is fine, counted in characters, not bytes.
+    let long = "x".repeat(41);
+    assert_eq!(
+        err(&mut st, set("Lantern", None, None, Some(&long)), &now),
+        "--hint is at most 40 characters; that one is 41"
+    );
+    // A hint is one line.
+    for broken in ["two\nlines", "a\r\nb"] {
+        let fx = effects(&mut st, set("Lantern", None, None, Some(broken)), &now);
+        assert_eq!(
+            reply_of(&fx).unwrap().as_ref().unwrap_err().0,
+            "--hint is one line; it can't hold a line break"
+        );
+        assert!(!persisted(&fx));
+    }
+    let forty = "é".repeat(40);
+    ok(&mut st, set("Lantern", None, None, Some(&forty)), &now);
+    assert_eq!(project(&st, 1).hint.as_deref(), Some(forty.as_str()));
+    assert_eq!(
+        err(&mut st, set("Lantern", None, Some("someday"), None), &now),
+        "--look: 'someday' isn't YYYY-MM-DD, today, tomorrow, +N, in N days or a weekday (fri, friday)"
+    );
+    // One bad value stops the good ones: nothing is applied.
+    let fx = effects(
+        &mut st,
+        set("Lantern", Some("paused"), Some("fri"), Some(&long)),
+        &now,
+    );
+    assert!(reply_of(&fx).unwrap().is_err());
+    assert!(!persisted(&fx));
+    let p = project(&st, 1);
+    assert_eq!((p.status, p.look_at), (ProjectStatus::Active, None));
+    // The name is matched whole, never as a part.
+    assert_eq!(
+        err(&mut st, set("Lant", Some("paused"), None, None), &now),
+        "no project named 'Lant'"
+    );
+    assert_eq!(
+        err(&mut st, set("  Lant ", Some("paused"), None, None), &now),
+        "no project named 'Lant'"
+    );
+}
+
+/// The ids of the sessions, tasks and notes of project `id`.
+fn linked_to(st: &State, id: i64) -> (Vec<SessionId>, Vec<i64>, Vec<i64>) {
+    let id = Some(ProjectId(id));
+    (
+        st.sessions()
+            .filter(|s| s.project_id == id)
+            .map(|s| s.id)
+            .collect(),
+        st.tasks()
+            .filter(|t| t.project_id == id)
+            .map(|t| t.id.0)
+            .collect(),
+        st.notes()
+            .filter(|n| n.project_id == id)
+            .map(|n| n.id.0)
+            .collect(),
+    )
+}
+
+#[test]
+fn rename_keeps_sessions_and_tasks() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = project(&st, 1).clone();
+    let linked = linked_to(&st, 1);
+    assert!(!linked.0.is_empty() && !linked.1.is_empty() && !linked.2.is_empty());
+
+    let fx = effects(&mut st, rename("lantern", " Beacon ", None), &now);
+    let d = reply_of(&fx).unwrap().as_ref().unwrap();
+    assert_eq!(d.text, "renamed project Lantern → Beacon");
+    assert_eq!(activity_texts(&fx), ["renamed project Lantern → Beacon"]);
+    let p = project(&st, 1);
+    assert_eq!(p.name, "Beacon");
+    assert_eq!(p.path, before.path);
+    assert_eq!(p.updated_at, now.wall);
+    assert_eq!(linked_to(&st, 1), linked);
+    // Found under the new name, with the same work; the old one is gone.
+    let shown = ok(&mut st, show("Beacon"), &now);
+    assert_eq!(shown.data["project"]["id"], 1);
+    assert_eq!(
+        shown.data["sessions"].as_array().unwrap().len(),
+        linked.0.len().min(10)
+    );
+    assert_eq!(
+        shown.data["notes"].as_array().unwrap().len(),
+        linked.2.len()
+    );
+    assert_eq!(
+        err(&mut st, show("Lantern"), &now),
+        "no project matches 'Lantern'"
+    );
+    // Only its own case changing is no clash with itself.
+    ok(&mut st, rename("Beacon", "BEACON", None), &now);
+    assert_eq!(project(&st, 1).name, "BEACON");
+    // A rename that changes nothing saves nothing, and writes no row.
+    let fx = effects(&mut st, rename("beacon", "BEACON", None), &now);
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap().text,
+        "project BEACON is already called that"
+    );
+    assert!(!persisted(&fx));
+}
+
+#[test]
+fn rename_onto_an_existing_name_is_refused() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let fx = effects(&mut st, rename("Lantern", "tidePOOL", None), &now);
+    let e = &reply_of(&fx).unwrap().as_ref().unwrap_err().0;
+    assert!(e.contains("already a project"), "{e}");
+    assert_eq!(e, "there's already a project named 'tidePOOL'");
+    assert!(!persisted(&fx));
+    assert_eq!(project(&st, 1).name, "Lantern");
+    assert_eq!(
+        err(&mut st, rename("Lantern", "  ", None), &now),
+        "a project needs a name"
+    );
+    assert_eq!(
+        err(&mut st, rename("Nope", "Other", None), &now),
+        "no project named 'Nope'"
+    );
+}
+
+#[test]
+fn rename_with_path_checks_like_add() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    // Outside the brain's folders: add's refusal, word for word.
+    let outside = b.home.join("private2").join("x");
+    let fx = effects(&mut st, rename("Lantern", "Beacon", Some(&outside)), &now);
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap_err().0,
+        format!(
+            "{} isn't in this brain's folders; this brain doesn't track it",
+            outside.display()
+        )
+    );
+    assert!(!persisted(&fx));
+    assert_eq!(project(&st, 1).name, "Lantern");
+    // Another project's folder.
+    let tidepool = b.home.join("private").join("tidepool");
+    assert_eq!(
+        err(&mut st, rename("Lantern", "Beacon", Some(&tidepool)), &now),
+        format!("there's already a project for {}", tidepool.display())
+    );
+    // Its own folder is no clash, and no move.
+    let lantern_dir = lantern(&b);
+    let fx = effects(&mut st, rename("Lantern", "Lamp", Some(&lantern_dir)), &now);
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap().text,
+        "renamed project Lantern → Lamp"
+    );
+    assert_eq!(activity_texts(&fx), ["renamed project Lantern → Lamp"]);
+    assert_eq!(project(&st, 1).path.as_deref(), lantern_dir.to_str());
+
+    // A free folder: the path moves, and the project's folder follows.
+    let beacon = b.home.join("private").join("./beacon/");
+    let fx = effects(&mut st, rename("Lamp", "Beacon", Some(&beacon)), &now);
+    let want = b.home.join("private").join("beacon");
+    assert_eq!(
+        reply_of(&fx).unwrap().as_ref().unwrap().text,
+        format!("renamed project Lamp → Beacon ({})", want.display())
+    );
+    assert_eq!(activity_texts(&fx), ["renamed project Lamp → Beacon"]);
+    let p = project(&st, 1);
+    assert_eq!(
+        (p.name.as_str(), p.path.as_deref()),
+        ("Beacon", want.to_str())
+    );
+    assert_eq!(st.project_dir(ProjectId(1)), Some(want.as_path()));
+    // A project with no folder gets one; keeping its name, it says where it moved.
+    let shore = b.home.join("private").join("shore");
+    let fx = effects(
+        &mut st,
+        rename("Driftwood", "Driftwood", Some(&shore)),
+        &now,
+    );
+    let moved = format!("moved project Driftwood to {}", shore.display());
+    assert_eq!(reply_of(&fx).unwrap().as_ref().unwrap().text, moved);
+    assert_eq!(activity_texts(&fx), [moved]);
+    assert_eq!(project(&st, 3).path.as_deref(), shore.to_str());
+    assert_eq!(st.project_dir(ProjectId(3)), Some(shore.as_path()));
+
+    // A folder a more specific brain owns.
+    let mut default = brain_state(&b, "default", nested(&b));
+    let foo = b.home.join("work").join("foo");
+    assert_eq!(
+        err(&mut default, rename("Lantern", "Foo", Some(&foo)), &now),
+        format!(
+            "{} belongs to the work brain; add it from there",
+            foo.display()
+        )
+    );
+}
+
+/// As `add` does, a move to a folder links the sessions with no project already working
+/// there, and leaves the others alone.
+#[test]
+fn rename_with_path_links_sessions_like_add() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let private = b.home.join("private");
+    let fx = effects(&mut st, rename("Driftwood", "Shore", Some(&private)), &now);
+    let d = reply_of(&fx).unwrap().as_ref().unwrap();
+    assert_eq!(
+        d.text,
+        format!(
+            "renamed project Driftwood → Shore ({}); 3 sessions linked",
+            private.display()
+        )
+    );
+    let mut want: Vec<SessionId> = [S2_IDLE, S7_ELSEWHERE, S8_CODEX]
+        .iter()
+        .map(|c| sid(&st, c))
+        .collect();
+    want.sort();
+    let got: Vec<SessionId> = serde_json::from_value(d.data["linked"].clone()).unwrap();
+    assert_eq!(got, want);
+    let texts = activity_texts(&fx);
+    assert_eq!(texts[0], "renamed project Driftwood → Shore");
+    for c in [S2_IDLE, S7_ELSEWHERE, S8_CODEX] {
+        let line = format!("linked session {} → Shore", &c[..8]);
+        assert_eq!(texts.iter().filter(|t| **t == line).count(), 1, "{line}");
+        assert_eq!(
+            st.session(sid(&st, c)).unwrap().project_id,
+            Some(ProjectId(3))
+        );
+    }
+    assert_eq!(texts.len(), 4);
+    // Lantern keeps its own sessions.
+    assert_eq!(
+        st.session(sid(&st, S1_WORKING)).unwrap().project_id,
+        Some(ProjectId(1))
+    );
+    // Without `--path`, nothing is linked.
+    let fx = effects(&mut st, rename("Tidepool", "Pool", None), &now);
+    assert_eq!(activity_texts(&fx), ["renamed project Tidepool → Pool"]);
+}

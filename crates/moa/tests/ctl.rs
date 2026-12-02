@@ -716,3 +716,126 @@ except = ["~/private"]
     sockets.sort();
     assert_eq!(sockets, ["default.sock", "work.sock"]);
 }
+
+/// The `task add PROJECT TITLE` reply's id: `task #N added`.
+fn added_id(o: &Output) -> String {
+    ok(o);
+    let text = out(o);
+    text.trim_end()
+        .strip_prefix("task #")
+        .and_then(|t| t.strip_suffix(" added"))
+        .unwrap_or_else(|| panic!("not an add reply: {text}"))
+        .to_string()
+}
+
+/// The coach's verbs, end to end through a real daemon: steps under a parent, `--blocks` and
+/// `--look`, a skip, both steps done (the parent turns done), `task show` with all of it,
+/// then `project set --hint` and `project rename`. (`send` needs a live agent; its core
+/// tests cover it.)
+#[test]
+fn coach_verbs_end_to_end() {
+    use jiff::{ToSpan, Zoned, tz::TimeZone};
+    let r = typical();
+    let today = || {
+        let tz = TimeZone::posix(moa_testkit::brain::TYPICAL_TZ).unwrap();
+        Zoned::now().with_time_zone(tz).date()
+    };
+
+    // 1. A parent and two steps under it, and a task for it to block.
+    let parent = added_id(&r.moactl(&["task", "add", "Lantern", "Ship", "the", "beta"]));
+    let s1 = added_id(&r.moactl(&["task", "add", "Lantern", "Write notes", "--under", &parent]));
+    let s2 = added_id(&r.moactl(&[
+        "task",
+        "add",
+        "Lantern",
+        "Tag the build",
+        "--under",
+        &parent,
+    ]));
+    let launch = added_id(&r.moactl(&["task", "add", "Lantern", "Announce it"]));
+
+    // 2. What it blocks, then when to look again.
+    ok(&r.moactl(&["task", "set", &parent, "--blocks", &launch]));
+    let before = today();
+    ok(&r.moactl(&["task", "set", &parent, "--look", "in 3 days"]));
+    let after = today();
+
+    // 3. Skipped once, while it is open.
+    ok(&r.moactl(&["task", "skip", &parent]));
+
+    // 4. Both steps done: the parent is done with them.
+    ok(&r.moactl(&["task", "set", &s1, "--status", "done"]));
+    ok(&r.moactl(&["task", "set", &s2, "--status", "done"]));
+
+    // 5. `task show` has it all.
+    let o = r.moactl(&["task", "show", &parent]);
+    ok(&o);
+    let text = out(&o);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].starts_with(&format!("#{parent} Ship the beta · done · Lantern")),
+        "{text}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("  blocks: #{launch} Announce it"),
+        "{text}"
+    );
+    let look = lines[2].strip_prefix("  look again: ").expect(&text);
+    assert!(
+        [before + 3.days(), after + 3.days()]
+            .iter()
+            .any(|d| d.to_string() == look),
+        "{text}"
+    );
+    assert_eq!(
+        lines[3..6],
+        [
+            "  steps:".to_string(),
+            format!("    #{s1} Write notes · done"),
+            format!("    #{s2} Tag the build · done"),
+        ],
+        "{text}"
+    );
+    assert_eq!(lines[6], "  history (newest first):", "{text}");
+    // Newest first: the skip, then each step's breakdown, the later one first.
+    let kinds: Vec<&str> = lines[7..]
+        .iter()
+        .map(|l| l.trim_start().splitn(3, ' ').nth(2).expect(&text))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "skipped".to_string(),
+            format!("broke_down step {s2}"),
+            format!("broke_down step {s1}"),
+        ],
+        "{text}"
+    );
+
+    // A done task can't be skipped.
+    let o = r.moactl(&["task", "skip", &parent]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        err(&o),
+        format!("task #{parent} is done; only an open task can be skipped\n")
+    );
+
+    // 6. The project's hint, then a new name; its tasks go with it.
+    ok(&r.moactl(&["project", "set", "Lantern", "--hint", "beta out"]));
+    let o = r.moactl(&["project", "rename", "Lantern", "Beacon"]);
+    ok(&o);
+    assert_eq!(out(&o), "renamed project Lantern → Beacon\n");
+    let o = r.moactl(&["project", "Beacon", "--json"]);
+    ok(&o);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!(v["project"]["name"], "Beacon", "{v}");
+    assert_eq!(v["project"]["hint"], "beta out", "{v}");
+    let o = r.moactl(&["task", "show", &parent]);
+    ok(&o);
+    assert!(
+        out(&o).starts_with(&format!("#{parent} Ship the beta · done · Beacon")),
+        "{}",
+        out(&o)
+    );
+}

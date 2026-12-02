@@ -63,9 +63,9 @@ const REAP: &str = "run-shell only runs true";
 const LINK: &str = "link-window needs -s and a tab id, then -t and a session id with a colon";
 const UNLINK: &str = "unlink-window needs -t and a session id with a window id";
 const SEND_KEYS: &str = "send-keys sends only Ctrl-c or Enter to one pane";
-const SET_BUFFER: &str = "set-buffer needs -b moa-ask-N, then -- and the text";
+const SET_BUFFER: &str = "set-buffer needs -b moa-ask-N or moa-send-N, then -- and the text";
 const ASK_TEXT: &str = "an ask's text can't be empty or hold a control character";
-const PASTE_BUFFER: &str = "paste-buffer needs -p -d, -b moa-ask-N and a tab id";
+const PASTE_BUFFER: &str = "paste-buffer needs -p -d, -b moa-ask-N or moa-send-N and a tab id";
 const EMPTY_CHAIN: &str = "a chain needs at least one command";
 
 /// What a chain is called where a name is asked for (a log line). It is no tmux command.
@@ -135,7 +135,8 @@ impl Cmd {
         Cmd::new("send-keys").args(["-t".to_string(), pane.to_string(), "C-c".to_string()])
     }
 
-    /// An ask's text into the buffer `name` (`moa-ask-<id>`), to paste. `--` keeps a text
+    /// An ask's text into the buffer `name` (`moa-ask-<id>`), or a `send`'s (`moa-send-<pane
+    /// number>`), to paste. `--` keeps a text
     /// that starts with `-` from being read as flags, and [`quote`] keeps tmux's command
     /// parser from reading any of it; tmux expands no format in a buffer's text.
     pub fn set_buffer(name: &str, text: &str) -> Cmd {
@@ -397,7 +398,7 @@ impl Cmd {
                 }
                 _ => Err(Refused(SEND_KEYS)),
             },
-            // An ask's buffer, by its name; the text after `--` is never a flag.
+            // An ask's or a send's buffer, by its name; the text after `--` is never a flag.
             "set-buffer" => match self.args.as_slice() {
                 [b, name, dashes, text] if b == "-b" && is_ask_buffer(name) && dashes == "--" => {
                     if is_clean_text(text) {
@@ -627,9 +628,11 @@ fn is_id(s: &str, prefix: char) -> bool {
     s.strip_prefix(prefix).is_some_and(is_digits)
 }
 
-/// An ask's buffer name: `moa-ask-` and digits.
+/// An ask's buffer name, `moa-ask-` and digits, or a send's, `moa-send-` and digits.
 fn is_ask_buffer(s: &str) -> bool {
-    s.strip_prefix("moa-ask-").is_some_and(is_digits)
+    ["moa-ask-", "moa-send-"]
+        .iter()
+        .any(|p| s.strip_prefix(p).is_some_and(is_digits))
 }
 
 /// One or more ASCII digits, and nothing else.
@@ -863,6 +866,9 @@ mod tests {
         assert_eq!(enter.line(), "send-keys -t %7 Enter");
         assert_eq!(enter.check(), Ok(()));
         assert_eq!(Cmd::set_buffer("moa-ask-1", "\t\n").check(), Ok(()));
+        // A send's buffer is named for its tab.
+        assert_eq!(Cmd::set_buffer("moa-send-7", "go").check(), Ok(()));
+        assert_eq!(Cmd::paste_buffer("moa-send-7", PaneId(7)).check(), Ok(()));
         // A backstop behind the ask's cleaning: an empty text, or one with a control
         // character other than `\n` and `\t`, is refused.
         let unclean = "an ask's text can't be empty or hold a control character";
@@ -882,13 +888,15 @@ mod tests {
             );
         }
 
-        let set_text = "set-buffer needs -b moa-ask-N, then -- and the text";
+        let set_text = "set-buffer needs -b moa-ask-N or moa-send-N, then -- and the text";
         let set = |args: &[&str]| Cmd::new("set-buffer").args(args.iter().copied()).check();
         for args in [
             &["-b", "other", "x"][..],
             &["-b", "other", "--", "x"],
             &["-b", "moa-ask-", "--", "x"],
             &["-b", "moa-ask-1x", "--", "x"],
+            &["-b", "moa-send-", "--", "x"],
+            &["-b", "moa-send-%7", "--", "x"],
             &["-b", "moa-ask-12", "x"],
             &["-a", "-b", "moa-ask-12", "--", "x"],
             &["-w", "-b", "moa-ask-12", "--", "x"],
@@ -900,7 +908,7 @@ mod tests {
         ] {
             assert_eq!(set(args), Err(Refused(set_text)), "{args:?}");
         }
-        let paste_text = "paste-buffer needs -p -d, -b moa-ask-N and a tab id";
+        let paste_text = "paste-buffer needs -p -d, -b moa-ask-N or moa-send-N and a tab id";
         let paste = |args: &[&str]| Cmd::new("paste-buffer").args(args.iter().copied()).check();
         for args in [
             &["-d", "-b", "moa-ask-12", "-t", "%7"][..],

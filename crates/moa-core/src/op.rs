@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::central::wire::PermKind;
 use crate::layout::Leaf;
+use crate::model::TaskId;
 use crate::panel::View;
 
 /// A client connection, as the daemon numbers them.
@@ -148,6 +149,12 @@ pub enum Op {
     TaskAdd(TaskAdd),
     #[serde(rename = "task.set")]
     TaskSet(TaskSet),
+    /// Records that the user stepped around open task `id` (a `skipped` history row).
+    #[serde(rename = "task.skip")]
+    TaskSkip { id: i64 },
+    /// Task `id`, its steps, what it blocks and its last history rows.
+    #[serde(rename = "task.show")]
+    TaskShow { id: i64 },
     #[serde(rename = "note.add")]
     NoteAdd {
         text: String,
@@ -165,6 +172,30 @@ pub enum Op {
         path: PathBuf,
         #[serde(default)]
         summary: Option<String>,
+    },
+    /// Changes project `name` (matched whole, ignoring case). An empty `look` or `hint`
+    /// clears it.
+    #[serde(rename = "project.set")]
+    ProjectSet {
+        name: String,
+        /// `paused`, `active` or `done`.
+        #[serde(default)]
+        status: Option<String>,
+        /// The day moa looks at the project again, in the due-date grammar.
+        #[serde(default)]
+        look: Option<String>,
+        /// moa's one-line note for the project's row, at most 40 characters.
+        #[serde(default)]
+        hint: Option<String>,
+    },
+    /// Renames project `name` (matched whole, ignoring case) to `new`, and with `path` moves
+    /// its folder link there.
+    #[serde(rename = "project.rename")]
+    ProjectRename {
+        name: String,
+        new: String,
+        #[serde(default)]
+        path: Option<PathBuf>,
     },
     #[serde(rename = "brief")]
     Brief(NoParams),
@@ -337,6 +368,16 @@ pub enum Op {
     /// session nor moa).
     #[serde(rename = "asks")]
     Asks(NoParams),
+    /// Hands `text` to agent session `session` as its next prompt and returns at once: typed
+    /// into a live session's tab, or the first prompt of a resume; `new` opens a session in
+    /// task `task`'s project folder. With `task`, a `handed` row names the session.
+    #[serde(rename = "send")]
+    Send {
+        session: String,
+        text: String,
+        #[serde(default)]
+        task: Option<i64>,
+    },
     /// Panics when run, so tests can see the core survive it. Not on the wire: it is not in
     /// [`Op::METHODS`] or the schema, and a client can't send it.
     #[doc(hidden)]
@@ -453,7 +494,7 @@ impl<'de> Deserialize<'de> for NoParams {
     }
 }
 
-/// `task add`'s arguments, all the user's raw text.
+/// `task add`'s arguments, all the user's raw text but `under`, the parent's id.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskAdd {
@@ -475,10 +516,14 @@ pub struct TaskAdd {
     pub note: Option<String>,
     #[serde(default)]
     pub priority: Option<String>,
+    /// The parent, for a step (`--under ID`).
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<i64>"))]
+    pub under: Option<TaskId>,
 }
 
-/// `task set`'s arguments. `Some("")` clears `due`, `priority`, `session`, `note` and
-/// `blocked_on`.
+/// `task set`'s arguments. `Some("")` clears `due`, `priority`, `session`, `note`,
+/// `blocked_on`, `look` and `blocks`.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskSet {
@@ -503,6 +548,12 @@ pub struct TaskSet {
     pub today: bool,
     #[serde(default)]
     pub not_today: bool,
+    /// The day moa looks at the task again, in the due-date grammar.
+    #[serde(default)]
+    pub look: Option<String>,
+    /// The ids of the tasks it blocks, comma-separated (`3,7`); it replaces the set.
+    #[serde(default)]
+    pub blocks: Option<String>,
 }
 
 impl Op {
@@ -534,9 +585,13 @@ impl Op {
         "task.ls",
         "task.add",
         "task.set",
+        "task.skip",
+        "task.show",
         "note.add",
         "project.show",
         "project.add",
+        "project.set",
+        "project.rename",
         "brief",
         "attention",
         "suggest",
@@ -566,6 +621,7 @@ impl Op {
         "ask",
         "reply",
         "asks",
+        "send",
     ];
 
     /// Whether this op changes the brain. Exhaustive on purpose: a new op has to be
@@ -591,8 +647,11 @@ impl Op {
             | Op::TermTimeout { .. }
             | Op::TaskAdd(_)
             | Op::TaskSet(_)
+            | Op::TaskSkip { .. }
             | Op::NoteAdd { .. }
             | Op::ProjectAdd { .. }
+            | Op::ProjectSet { .. }
+            | Op::ProjectRename { .. }
             | Op::Suggest { .. }
             | Op::SuggestionAnswer { .. }
             | Op::LayoutSet { .. }
@@ -611,10 +670,12 @@ impl Op {
             // commit, and a read never commits.
             | Op::ConsoleCommand { .. }
             // It saves the ask's row.
-            | Op::Ask { .. } => true,
+            | Op::Ask { .. }
+            | Op::Send { .. } => true,
             Op::SessionLs { .. }
             | Op::SessionFind { .. }
             | Op::TaskLs { .. }
+            | Op::TaskShow { .. }
             | Op::ProjectShow { .. }
             | Op::Brief(_)
             | Op::Attention(_)
@@ -666,9 +727,13 @@ impl Op {
             Op::TaskLs { .. } => "task.ls",
             Op::TaskAdd(_) => "task.add",
             Op::TaskSet(_) => "task.set",
+            Op::TaskSkip { .. } => "task.skip",
+            Op::TaskShow { .. } => "task.show",
             Op::NoteAdd { .. } => "note.add",
             Op::ProjectShow { .. } => "project.show",
             Op::ProjectAdd { .. } => "project.add",
+            Op::ProjectSet { .. } => "project.set",
+            Op::ProjectRename { .. } => "project.rename",
             Op::Brief(_) => "brief",
             Op::Attention(_) => "attention",
             Op::Suggest { .. } => "suggest",
@@ -698,6 +763,7 @@ impl Op {
             Op::Ask { .. } => "ask",
             Op::Reply { .. } => "reply",
             Op::Asks(_) => "asks",
+            Op::Send { .. } => "send",
             Op::DebugPanic => "debug.panic",
         }
     }

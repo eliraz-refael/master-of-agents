@@ -136,6 +136,7 @@ pub const RESERVED_BRAIN_NAMES: &[&str] = &[
     "ask",
     "reply",
     "asks",
+    "send",
     "setup",
     "import-herdr",
 ];

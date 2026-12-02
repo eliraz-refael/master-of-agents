@@ -378,8 +378,11 @@ pub(crate) enum Resume {
 /// A resume waiting for its pane query (R13 step 6).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct ResumeAsk {
-    pub conn: ConnId,
-    pub req: ReqId,
+    /// Whom to tell how it turned out: the caller's reply, or nobody for a `send`, whose
+    /// caller heard at once (its refusals go to moa's log).
+    pub tell: Tell,
+    /// The first prompt it resumes with: a `send`'s text.
+    pub prompt: Option<String>,
     pub checked: Checked,
     pub kind: LaunchKind,
     /// The tab comes to the screen once it is bound.
@@ -595,13 +598,13 @@ pub(crate) fn start_restart(
         .and_then(|_| state.resolve(q))
         .and_then(|id| check_restart(state, &mut tx, &mut fx, id));
     fx.extend(post_commit(state, tx));
+    let tell = Tell::Reply(conn, req);
     fx.extend(go_on(
         state,
-        conn,
-        req,
+        tell,
         LaunchKind::Restart,
-        true,
-        false,
+        (true, false),
+        None,
         checked,
     ));
     fx
@@ -670,34 +673,51 @@ pub(crate) fn start_resume(
     let mut fx = Vec::new();
     let checked = resume(state, &mut tx, &mut fx, q, LaunchKind::Resume);
     fx.extend(post_commit(state, tx));
+    let tell = Tell::Reply(conn, req);
     fx.extend(go_on(
         state,
-        conn,
-        req,
+        tell,
         LaunchKind::Resume,
-        focus,
-        via_focus,
+        (focus, via_focus),
+        None,
         checked,
     ));
     fx
 }
 
+/// What a resume tells `tell` of `result`: [`told`], except that a `send`'s resume
+/// ([`Tell::Quiet`]), whose caller heard at once, says a refusal in moa's log instead.
+fn resume_told(state: &State, tell: Tell, result: Result<Done, OpError>) -> Vec<Effect> {
+    match (&tell, result) {
+        (Tell::Quiet, Err(OpError(why))) => vec![warn(format!("a send's resume failed: {why}"))],
+        (_, result) => told(state, Some(tell), result).into_iter().collect(),
+    }
+}
+
 /// What a resume does where its checks left it, short of the launch: answered, joined to the
-/// launch it waits for, or a pane query asked.
+/// launch it waits for, or a pane query asked. `(focus, via_focus)` are [`ResumeAsk`]'s; a
+/// `prompt` (a `send`'s, told quietly) waits in line for a session found running meanwhile,
+/// as any send to it would ([`crate::asks::queue_send`]), even before the session starts
+/// there, and is lost, said in the log, on one found opening.
 fn go_on(
     state: &mut State,
-    conn: ConnId,
-    req: ReqId,
+    tell: Tell,
     kind: LaunchKind,
-    focus: bool,
-    via_focus: bool,
+    (focus, via_focus): (bool, bool),
+    prompt: Option<String>,
     checked: Result<Resume, OpError>,
 ) -> Vec<Effect> {
-    let reply = |result| Effect::Reply { conn, req, result };
     match checked {
-        Err(e) => vec![reply(Err(e))],
+        Err(e) => resume_told(state, tell, Err(e)),
         Ok(Resume::Waiting(id)) => {
-            if let Some(launching) = state.tmux.launching(id) {
+            if prompt.is_some() {
+                let title = state.session(id).map(|s| title_of(state, s));
+                let title = title.unwrap_or_default();
+                return vec![warn(format!(
+                    "a send to {title} wasn't typed: another resume was opening its tab"
+                ))];
+            }
+            if let (Some(launching), Tell::Reply(conn, req)) = (state.tmux.launching(id), tell) {
                 launching.waiters.push((conn, req));
                 launching.focus |= focus;
             }
@@ -705,20 +725,27 @@ fn go_on(
         }
         Ok(Resume::Running(id, pane)) => {
             let Some(s) = state.session(id) else {
-                return vec![reply(Err(OpError(LOST.into())))];
+                return resume_told(state, tell, Err(OpError(LOST.into())));
             };
+            // Its rows are saved: it waits in line for the session, as any send to it would.
+            if let Some(text) = prompt {
+                let title = crate::text::cut(&crate::text::one_line(&text), super::send::TITLE_CUT);
+                let at = state.now;
+                crate::asks::queue_send(state, id, &text, &title, at, true);
+                return Vec::new();
+            }
             if !focus {
                 let went = went_to(state, s);
                 let title = went.data["title"].as_str().unwrap_or_default();
                 let text = format!("{title} is already running");
-                return vec![reply(Ok(Done { text, ..went }))];
+                return resume_told(state, tell, Ok(Done { text, ..went }));
             }
-            show(state, pane, Some(Tell::Reply(conn, req)))
+            show(state, pane, Some(tell))
         }
         Ok(Resume::Check(checked)) => {
             let ask = ResumeAsk {
-                conn,
-                req,
+                tell: tell.clone(),
+                prompt,
                 checked,
                 kind,
                 focus,
@@ -726,7 +753,7 @@ fn go_on(
             };
             match state.tmux.ask(Asked::Resume(ask), list_panes()) {
                 Some(query) => vec![query],
-                None => vec![reply(Err(OpError(NO_TERMINAL.into())))],
+                None => resume_told(state, tell, Err(OpError(NO_TERMINAL.into()))),
             }
         }
     }
@@ -745,14 +772,14 @@ pub(crate) fn resumed(
     panes: Result<Vec<PaneInfo>, ()>,
 ) -> Vec<Effect> {
     let ResumeAsk {
-        conn,
-        req,
+        tell,
+        prompt,
         checked,
         kind,
         focus,
         via_focus,
     } = ask;
-    let reply = |result| Effect::Reply { conn, req, result };
+    let reply = |state: &State, result| resume_told(state, tell.clone(), result);
     let mut tx = Tx::new(now);
     let mut fx = Vec::new();
     let again = ready(state).and_then(|_| match kind {
@@ -766,12 +793,12 @@ pub(crate) fn resumed(
         // Running, opening or refused by now, or its conversation or folder moved: it goes
         // on as a new resume would (a moved one looks at the tabs again).
         other => {
-            fx.extend(go_on(state, conn, req, kind, focus, via_focus, other));
+            fx.extend(go_on(state, tell, kind, (focus, via_focus), prompt, other));
             return fx;
         }
     };
     let Link::Up { conn: link, .. } = state.tmux().link else {
-        fx.push(reply(Err(OpError(NO_TERMINAL.into()))));
+        fx.extend(reply(state, Err(OpError(NO_TERMINAL.into()))));
         return fx;
     };
     let id = checked.id;
@@ -796,9 +823,12 @@ pub(crate) fn resumed(
             });
             if let Some(p) = running {
                 let pane = p.pane;
-                fx.push(reply(Err(OpError(format!(
-                    "it's already running in tab {pane}; adopt it with moactl adopt {pane}"
-                )))));
+                fx.extend(reply(
+                    state,
+                    Err(OpError(format!(
+                        "it's already running in tab {pane}; adopt it with moactl adopt {pane}"
+                    ))),
+                ));
                 return fx;
             }
         }
@@ -808,7 +838,7 @@ pub(crate) fn resumed(
     }
 
     let Some(s) = state.session(id).cloned() else {
-        fx.push(reply(Err(OpError(LOST.into()))));
+        fx.extend(reply(state, Err(OpError(LOST.into()))));
         return fx;
     };
     let mut tx = Tx::new(now);
@@ -849,7 +879,7 @@ pub(crate) fn resumed(
         }
     };
     if let Err(e) = tx.ui(state, changes, text) {
-        fx.push(reply(Err(e)));
+        fx.extend(reply(state, Err(e)));
         return fx;
     }
     // Saved: the old agent's hooks are history only from now on, however late they come, and
@@ -862,10 +892,9 @@ pub(crate) fn resumed(
         kill_tab(state, &mut tx, id, pane);
         held = tx.vacates.iter().any(|(p, _)| *p == pane).then_some(pane);
     }
-    let (answer, waiters) = if via_focus {
-        (None, vec![(conn, req)])
-    } else {
-        (Some(Tell::Reply(conn, req)), Vec::new())
+    let (answer, waiters) = match tell {
+        Tell::Reply(conn, req) if via_focus => (None, vec![(conn, req)]),
+        tell => (Some(tell), Vec::new()),
     };
     state.tmux.wait_open(
         id,
@@ -884,7 +913,7 @@ pub(crate) fn resumed(
         store: &checked.store,
         launcher: &checked.launcher,
         conv: Conv::Resume(&checked.conv),
-        prompt: None,
+        prompt: prompt.as_deref(),
     };
     let window = new_window(state, link, &spec);
     // Held before `post_commit` queues the vacate, so its end always finds the window
@@ -954,7 +983,7 @@ fn all_told(state: &State, l: Launching, result: Result<Done, OpError>) -> Vec<E
         .collect()
 }
 
-pub(super) fn warn(message: String) -> Effect {
+pub(crate) fn warn(message: String) -> Effect {
     log(LogLevel::Warn, message)
 }
 

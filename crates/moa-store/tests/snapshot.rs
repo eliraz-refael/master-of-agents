@@ -64,6 +64,8 @@ fn project(id: i64, name: &str) -> Project {
         last_activity_on: Some(date(2026, 11, 14)),
         created_at: UtcMs(10),
         updated_at: UtcMs(11),
+        look_at: None,
+        hint: None,
     }
 }
 
@@ -110,6 +112,9 @@ fn task(id: i64) -> Task {
         created_at: UtcMs(30),
         updated_at: UtcMs(31),
         done_at: Some(UtcMs(32)),
+        parent_id: None,
+        moved_at: UtcMs(30),
+        look_at: None,
     }
 }
 
@@ -339,6 +344,11 @@ fn typical_snapshot_has_every_row() {
     assert_eq!(s.next_ids.task, 6);
     assert_eq!(s.next_ids.project, 4);
     assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+    // The spike has no last movement: an imported task's is its last edit.
+    for t in &s.tasks {
+        assert_eq!(t.moved_at, t.updated_at, "task #{}", t.id);
+    }
+    assert!(s.task_history.is_empty() && s.task_blocks.is_empty());
 
     let total = count(&rig.store, "activity") as usize;
     assert_eq!(s.activity_tail.len(), total.min(300));
@@ -991,4 +1001,172 @@ fn a_snapshot_carries_the_feed_tail_and_each_accounts_newest_keys() {
     assert_eq!(keys, want);
     assert_eq!(s.next_ids.feed, 151);
     assert_eq!(count(&rig.store, "feed"), 150);
+}
+
+fn history(id: i64, task: i64, at: i64, kind: HistoryKind, detail: Option<&str>) -> TaskEvent {
+    TaskEvent {
+        id,
+        task_id: TaskId(task),
+        at: UtcMs(at),
+        kind,
+        detail: detail.map(str::to_string),
+    }
+}
+
+fn blocks(task: i64, ids: &[i64]) -> Change {
+    Change::Blocks {
+        task_id: TaskId(task),
+        blocks: ids.iter().copied().map(TaskId).collect(),
+    }
+}
+
+fn block(task: i64, blocks: i64) -> TaskBlock {
+    TaskBlock {
+        task_id: TaskId(task),
+        blocks_id: TaskId(blocks),
+    }
+}
+
+/// The coach's columns and tables: steps, last movement, look dates, hints, history, blocks.
+#[test]
+fn coach_data_round_trips() {
+    let mut rig = empty();
+    let lantern = Project {
+        look_at: Some(date(2026, 12, 3)),
+        hint: Some("rename?".into()),
+        ..project(1, "Lantern")
+    };
+    let parent = Task {
+        look_at: Some(date(2026, 12, 2)),
+        moved_at: UtcMs(33),
+        ..task(1)
+    };
+    let step = Task {
+        id: TaskId(2),
+        parent_id: Some(TaskId(1)),
+        moved_at: UtcMs(34),
+        ..task(2)
+    };
+    let other = task(3);
+    let shown = history(1, 1, 40, HistoryKind::Shown, None);
+    let chose = history(2, 1, 41, HistoryKind::Chose, Some("ask Dana"));
+    rig.store
+        .apply(&[
+            Change::Project(lantern.clone()),
+            Change::Session(session(1)),
+            Change::Task(parent.clone()),
+            Change::Task(step.clone()),
+            Change::Task(other.clone()),
+            Change::TaskEvent(shown.clone()),
+            Change::TaskEvent(chose.clone()),
+            blocks(2, &[3, 1]),
+        ])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.projects, vec![lantern]);
+    assert_eq!(s.tasks, vec![parent, step, other]);
+    assert_eq!(s.task_history, vec![shown, chose]);
+    assert_eq!(s.task_blocks, vec![block(2, 1), block(2, 3)]);
+    assert_eq!(s.next_ids.task_history, 3);
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+
+    // A blocks change replaces the task's whole set, and an empty one clears it.
+    rig.store
+        .apply(&[blocks(2, &[3]), blocks(3, &[1])])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.task_blocks, vec![block(2, 3), block(3, 1)]);
+    rig.store.apply(&[blocks(2, &[])]).unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.task_blocks, vec![block(3, 1)]);
+}
+
+/// History is append-only: a second row under a taken id fails the commit.
+#[test]
+fn a_clashing_history_id_fails_the_commit() {
+    let mut rig = empty();
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Task(task(1)),
+            Change::TaskEvent(history(1, 1, 40, HistoryKind::Shown, None)),
+        ])
+        .unwrap();
+    let err = rig
+        .store
+        .apply(&[Change::TaskEvent(history(
+            1,
+            1,
+            41,
+            HistoryKind::Carded,
+            None,
+        ))])
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Sqlite(_)), "{err}");
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(
+        s.task_history,
+        vec![history(1, 1, 40, HistoryKind::Shown, None)]
+    );
+}
+
+/// A history row whose kind this build doesn't know (written by a newer one) is left on
+/// disk, unread, under the key a change for it has.
+#[test]
+fn an_unknown_history_kind_is_skipped_with_a_note() {
+    let mut rig = empty();
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Task(task(1)),
+            Change::TaskEvent(history(1, 1, 40, HistoryKind::Shown, None)),
+            Change::TaskEvent(history(2, 1, 41, HistoryKind::Pruned, None)),
+        ])
+        .unwrap();
+    let c = rig.store.conn();
+    c.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    c.execute("UPDATE task_history SET kind = 'nagged' WHERE id = 2", [])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(
+        s.task_history,
+        vec![history(1, 1, 40, HistoryKind::Shown, None)]
+    );
+    let got: Vec<(&str, String)> = s.unknown.iter().map(|n| (n.table, n.key.clone())).collect();
+    let want = Change::TaskEvent(history(2, 1, 41, HistoryKind::Pruned, None))
+        .row()
+        .unwrap();
+    assert_eq!(got, vec![want]);
+    assert!(
+        s.unknown[0].reason.contains("kind"),
+        "{}",
+        s.unknown[0].reason
+    );
+    assert_eq!(s.next_ids.task_history, 3);
+}
+
+/// A row the v1 build wrote after a rollback has `moved_at = 0`: it loads as its last edit,
+/// not as stalled since 1970.
+#[test]
+fn a_moved_at_of_zero_loads_as_updated_at() {
+    let mut rig = empty();
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Task(task(1)),
+            Change::Task(Task {
+                moved_at: UtcMs(0),
+                ..task(2)
+            }),
+        ])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.tasks[0].moved_at, UtcMs(30));
+    assert_eq!(s.tasks[1].moved_at, s.tasks[1].updated_at);
+    assert_eq!(s.tasks[1].updated_at, UtcMs(31));
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
 }

@@ -575,6 +575,9 @@ async fn whats_due_is_told_once() {
         created_at: UtcMs(1),
         updated_at: UtcMs(1),
         done_at: None,
+        parent_id: None,
+        moved_at: UtcMs(1),
+        look_at: None,
     })]);
     // Wake-up `n`: session `n`'s report, 3 min after the last one's, goes once it settles
     // (45 s) and the gap (3 min) since the last wake-up has passed.

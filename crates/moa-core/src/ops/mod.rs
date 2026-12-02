@@ -8,6 +8,7 @@ pub mod launch;
 pub mod layout;
 pub mod projects;
 pub mod read;
+pub mod send;
 pub mod sessions;
 pub mod suggestions;
 pub mod tasks;
@@ -16,6 +17,7 @@ pub mod term;
 use crate::Now;
 use crate::core::Tx;
 use crate::effect::Effect;
+use crate::model::TaskId;
 use crate::op::{Done, Op, OpError};
 use crate::state::{Caller, State};
 
@@ -51,6 +53,8 @@ pub(crate) fn run(
         Op::TaskLs { project, all } => tasks::ls(state, now, project.as_deref(), all),
         Op::TaskAdd(a) => tasks::add(state, tx, now, &a),
         Op::TaskSet(a) => tasks::set(state, tx, now, &a),
+        Op::TaskSkip { id } => tasks::skip(state, tx, now, TaskId(id)),
+        Op::TaskShow { id } => tasks::show(state, now, TaskId(id)),
         Op::NoteAdd {
             text,
             project,
@@ -62,6 +66,23 @@ pub(crate) fn run(
             path,
             summary,
         } => projects::add(state, tx, now, &name, &path, summary.as_deref()),
+        Op::ProjectSet {
+            name,
+            status,
+            look,
+            hint,
+        } => projects::set(
+            state,
+            tx,
+            now,
+            &name,
+            status.as_deref(),
+            look.as_deref(),
+            hint.as_deref(),
+        ),
+        Op::ProjectRename { name, new, path } => {
+            projects::rename(state, tx, now, &name, &new, path.as_deref())
+        }
         Op::Brief(_) => read::brief(state, now),
         Op::Attention(_) => read::attention(state, now),
         Op::Suggest { text, actions } => suggestions::suggest(state, tx, now, &text, &actions),
@@ -74,6 +95,18 @@ pub(crate) fn run(
         Op::TermTimeout { target, after_ms } => term::timeout(state, tx, now, &target, after_ms),
         Op::Peers(_) => crate::asks::peers(state, caller, now),
         Op::Asks(_) => crate::asks::list(state, caller, now),
+        Op::Send {
+            session,
+            text,
+            task,
+        } => {
+            let a = send::SendArgs {
+                session: &session,
+                text: &text,
+                task,
+            };
+            send::send(state, tx, caller, now, &a, logs)
+        }
         // `handle` answers these with the link, or moa's agent; they are never run as ops.
         Op::TmuxEnsure { .. }
         | Op::SessionOpen { .. }

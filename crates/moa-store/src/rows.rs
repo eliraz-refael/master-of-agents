@@ -38,6 +38,7 @@ const R_ASK_STATUS: &str = "status isn't a known one; loaded as failed";
 const R_THREAD_KIND: &str = "kind isn't a known one; loaded as manual";
 const R_OPENED_BY: &str = "opened_by isn't a known one; loaded as found";
 const R_BAD_KEY: &str = "key isn't usable; row not loaded";
+const R_HISTORY_KIND: &str = "kind isn't a known one; row not loaded";
 
 /// Parses `text` only when printing the result gives `text` back. `Uuid::parse_str` also takes
 /// upper case, braces and urns, and `parse_date` a trailing time; a value like that would load
@@ -177,6 +178,8 @@ pub(crate) const PROJECTS: &[&str] = &[
     "last_activity_on",
     "created_at",
     "updated_at",
+    "look_at",
+    "hint",
 ];
 
 pub(crate) fn project(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Project {
@@ -194,6 +197,8 @@ pub(crate) fn project(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Project {
         last_activity_on: f.date(r.text_cow("last_activity_on").as_deref()),
         created_at: ms(r, "created_at"),
         updated_at: ms(r, "updated_at"),
+        look_at: f.date(r.text_cow("look_at").as_deref()),
+        hint: txt(r, "hint"),
     };
     f.finish(notes, || Change::Project(p.clone()));
     p
@@ -214,10 +219,20 @@ pub(crate) const TASKS: &[&str] = &[
     "created_at",
     "updated_at",
     "done_at",
+    "parent_id",
+    "moved_at",
+    "look_at",
 ];
 
 pub(crate) fn task(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Task {
     let mut f = Flags::new(r);
+    let updated_at = ms(r, "updated_at");
+    // 0 is the column's default: a row the v1 build wrote after a rollback has no last
+    // movement, and its last edit stands in, as the migration's backfill has it.
+    let moved_at = match ms(r, "moved_at") {
+        UtcMs(0) => updated_at,
+        m => m,
+    };
     let t = Task {
         id: TaskId(r.int("id").unwrap_or(0)),
         project_id: project_ref(r, "project_id"),
@@ -235,11 +250,47 @@ pub(crate) fn task(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Task {
         due: f.date(r.text_cow("due").as_deref()),
         priority: f.closed_opt(r.text_cow("priority").as_deref(), R_TASK_PRIORITY),
         created_at: ms(r, "created_at"),
-        updated_at: ms(r, "updated_at"),
+        updated_at,
         done_at: ms_opt(r, "done_at"),
+        parent_id: r.int("parent_id").map(TaskId),
+        moved_at,
+        look_at: f.date(r.text_cow("look_at").as_deref()),
     };
     f.finish(notes, || Change::Task(t.clone()));
     t
+}
+
+pub(crate) const TASK_HISTORY: &[&str] = &["id", "task_id", "at", "kind", "detail"];
+
+/// `None` when `kind` isn't one this build knows (a newer build's): the row is left on disk,
+/// unread, as a report's is. A row has no other closed-set column, so nothing else is noted.
+pub(crate) fn task_event(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Option<TaskEvent> {
+    let id = r.int("id").unwrap_or(0);
+    let Some(kind) = r.text_cow("kind").and_then(|k| k.parse().ok()) else {
+        notes.push(LoadNote {
+            table: "task_history",
+            key: format!("#{id}"),
+            reason: R_HISTORY_KIND,
+        });
+        return None;
+    };
+    Some(TaskEvent {
+        id,
+        task_id: TaskId(r.int("task_id").unwrap_or(0)),
+        at: ms(r, "at"),
+        kind,
+        detail: txt(r, "detail"),
+    })
+}
+
+pub(crate) const TASK_BLOCKS: &[&str] = &["task_id", "blocks_id"];
+
+/// Both columns are `NOT NULL` integers; a row without them can't be read.
+pub(crate) fn task_block(r: &SrcRow) -> Option<TaskBlock> {
+    Some(TaskBlock {
+        task_id: TaskId(r.int("task_id")?),
+        blocks_id: TaskId(r.int("blocks_id")?),
+    })
 }
 
 pub(crate) const NOTES: &[&str] = &["id", "project_id", "kind", "text", "created_at"];
@@ -784,7 +835,9 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     p.summary,
                     date_text(p.last_activity_on),
                     p.created_at.0,
-                    p.updated_at.0
+                    p.updated_at.0,
+                    date_text(p.look_at),
+                    p.hint
                 ])?;
         }
         Change::Task(t) => {
@@ -803,7 +856,10 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     t.priority.map(|p| p.as_str()),
                     t.created_at.0,
                     t.updated_at.0,
-                    ms_n(t.done_at)
+                    ms_n(t.done_at),
+                    t.parent_id.map(|p| p.0),
+                    t.moved_at.0,
+                    date_text(t.look_at)
                 ])?;
         }
         Change::Note(n) => {
@@ -1010,6 +1066,28 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     t.command_since.0,
                     ms_n(t.closed_at)
                 ])?;
+        }
+        Change::TaskEvent(e) => {
+            tx.prepare_cached(&insert("task_history", TASK_HISTORY))?
+                .execute(params![
+                    e.id,
+                    e.task_id.0,
+                    e.at.0,
+                    e.kind.as_str(),
+                    e.detail
+                ])?;
+        }
+        Change::Blocks { task_id, blocks } => {
+            tx.prepare_cached("DELETE FROM task_blocks WHERE task_id = ?1")?
+                .execute([task_id.0])?;
+            // A repeat in the list is one row, as `State::apply` keeps it.
+            let mut add = tx.prepare_cached(
+                "INSERT INTO task_blocks (task_id, blocks_id) VALUES (?1, ?2) \
+                 ON CONFLICT(task_id, blocks_id) DO NOTHING",
+            )?;
+            for b in blocks {
+                add.execute([task_id.0, b.0])?;
+            }
         }
         Change::Meta {
             key,

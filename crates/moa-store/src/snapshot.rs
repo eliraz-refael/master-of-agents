@@ -55,7 +55,7 @@ impl Store {
     /// activity rows, the newest 100 feed rows and the `message_id`s of each account's newest
     /// thread, the open terminals, and the next id of each integer-id table
     /// (closed terminals' ids included). Text this build doesn't know loads as the import's
-    /// default and is listed in `unknown`.
+    /// default and is listed in `unknown`; a history row of a kind it doesn't know is skipped.
     pub fn load_snapshot(&self) -> Result<Snapshot, StoreError> {
         // One read transaction, so the rows and the next ids are one moment of the file.
         let read = self.conn().unchecked_transaction()?;
@@ -73,6 +73,14 @@ impl Store {
         let tasks = rows_of("tasks", rows::TASKS, "id")?
             .iter()
             .map(|r| rows::task(r, n))
+            .collect();
+        let task_history = rows_of("task_history", rows::TASK_HISTORY, "id")?
+            .iter()
+            .filter_map(|r| rows::task_event(r, n))
+            .collect();
+        let task_blocks = rows_of("task_blocks", rows::TASK_BLOCKS, "task_id, blocks_id")?
+            .iter()
+            .filter_map(rows::task_block)
             .collect();
         let notes = rows_of("notes", rows::NOTES, "id")?
             .iter()
@@ -186,6 +194,8 @@ impl Store {
             threads,
             nags,
             reports,
+            task_history,
+            task_blocks,
             terminals,
             activity_tail,
             feed_tail,
@@ -215,6 +225,7 @@ impl Store {
             feed: next("feed")?,
             terminal: next("terminals")?,
             report: next("reports")?,
+            task_history: next("task_history")?,
         })
     }
 

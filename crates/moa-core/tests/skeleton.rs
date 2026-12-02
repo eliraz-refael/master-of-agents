@@ -419,6 +419,8 @@ fn op_methods_match_the_variants() {
             not_today: true,
             ..Default::default()
         }),
+        Op::TaskSkip { id: 1 },
+        Op::TaskShow { id: 1 },
         Op::NoteAdd {
             text: "n".into(),
             project: None,
@@ -429,6 +431,17 @@ fn op_methods_match_the_variants() {
             name: "P".into(),
             path: "/x".into(),
             summary: None,
+        },
+        Op::ProjectSet {
+            name: "P".into(),
+            status: Some("paused".into()),
+            look: Some("".into()),
+            hint: None,
+        },
+        Op::ProjectRename {
+            name: "P".into(),
+            new: "Q".into(),
+            path: Some("/x".into()),
         },
         Op::SessionFind { q: "q".into() },
         Op::SessionOpen {
@@ -558,6 +571,11 @@ fn op_methods_match_the_variants() {
             timeout_s: 60,
         },
         Op::Asks(NoParams),
+        Op::Send {
+            session: "new".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        },
     ];
     // `DebugPanic` is the one variant that is not on the wire: it isn't in METHODS and can't
     // be serialized or parsed.
@@ -600,8 +618,11 @@ const WRITES: &[&str] = &[
     "term.timeout",
     "task.add",
     "task.set",
+    "task.skip",
     "note.add",
     "project.add",
+    "project.set",
+    "project.rename",
     "suggest",
     "suggestion.answer",
     "layout.set",
@@ -616,6 +637,7 @@ const WRITES: &[&str] = &[
     "console.account",
     "bar.set",
     "ask",
+    "send",
 ];
 
 #[test]

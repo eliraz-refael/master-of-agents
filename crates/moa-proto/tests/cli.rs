@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use moa_core::model::SuggestionAction;
+use moa_core::model::{SuggestionAction, TaskId};
 use moa_core::op::{Answer, NoParams, Op, TaskAdd, TaskSet};
 use moa_proto::cli::{Moactl, VERB_NAMES, VerbCtx, parse_action, parse_command};
 
@@ -201,7 +201,11 @@ const EACH_VERB: &[&[&str]] = &[
     &["group", "add", "A"],
     &["note", "x"],
     &["project", "x"],
+    &["project", "set", "x", "--hint", ""],
+    &["project", "rename", "x", "y"],
     &["task", "ls"],
+    &["task", "skip", "1"],
+    &["task", "show", "1"],
     &["suggest", "x"],
     &["suggestion", "ls"],
     &["brief"],
@@ -220,6 +224,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["ask", "x", "y"],
     &["reply", "1"],
     &["asks"],
+    &["send", "x", "y"],
     &["setup"],
     &["import-herdr"],
 ];
@@ -240,6 +245,8 @@ fn verb_names_match_clap_and_the_enum() {
     }
     let mut each: Vec<&str> = EACH_VERB.iter().map(|a| a[0]).collect();
     each.sort();
+    // A verb's subcommands share its name.
+    each.dedup();
     assert_eq!(each, listed);
 }
 
@@ -307,6 +314,89 @@ fn later_verbs_say_not_yet() {
         "moactl import-herdr isn't in this build yet"
     );
     assert_eq!(err(&["setup"]), "moactl setup isn't in this build yet");
+}
+
+/// `send SESSION TEXT [--task ID]` (task coach §5), from moactl and from a suggestion alike;
+/// a task id that isn't a number is refused with the usage line.
+#[test]
+fn send_parses() {
+    assert_eq!(
+        op(&["send", "Kite", "Renew the domain", "--task", "12"]),
+        Op::Send {
+            session: "Kite".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        }
+    );
+    assert_eq!(
+        op(&["send", "Kite", "Look at the tide tables"]),
+        Op::Send {
+            session: "Kite".into(),
+            text: "Look at the tide tables".into(),
+            task: None,
+        }
+    );
+    assert_eq!(
+        err(&["send", "Kite", "x", "--task", "twelve"]),
+        "moactl send SESSION TEXT [--task ID]"
+    );
+    assert_eq!(
+        act("send", &["new", "Renew the domain", "--task", "12"]),
+        Ok(Op::Send {
+            session: "new".into(),
+            text: "Renew the domain".into(),
+            task: Some(12),
+        })
+    );
+}
+
+/// The coach's verbs are in the help: each form of `task` and `project` in its usage, the
+/// verb list's lines for them and `send`, and `send`'s `--task`.
+#[test]
+fn coach_verbs_are_in_the_help() {
+    use clap::CommandFactory;
+    let mut cmd = Moactl::command();
+    let top = cmd.render_help().to_string();
+    let line = |verb: &str| {
+        top.lines()
+            .find(|l| l.trim_start().starts_with(&format!("{verb} ")))
+            .unwrap_or_else(|| panic!("{top}"))
+            .to_string()
+    };
+    assert!(line("task").contains("skip or show"), "{top}");
+    assert!(line("project").contains("`set` and `rename`"), "{top}");
+    assert!(line("send").contains("without waiting"), "{top}");
+    let mut sub = |verb: &str| {
+        cmd.find_subcommand_mut(verb)
+            .unwrap()
+            .render_help()
+            .to_string()
+    };
+    let task = sub("task");
+    for form in [
+        "task add PROJECT TITLE",
+        "--under ID",
+        "task set ID",
+        "--look D",
+        "--blocks ID,ID",
+        "task ls",
+        "task skip ID",
+        "task show ID",
+    ] {
+        assert!(task.contains(form), "{form}: {task}");
+    }
+    let project = sub("project");
+    for form in [
+        "project set NAME",
+        "--status paused|active|done",
+        "--hint TEXT",
+        "project rename OLD NEW",
+        "--path PATH",
+    ] {
+        assert!(project.contains(form), "{form}: {project}");
+    }
+    let send = sub("send");
+    assert!(send.contains("--task <ID>"), "{send}");
 }
 
 /// The asks' verbs (slice 7): the wait is in seconds, 540 when not given; the daemon checks
@@ -451,14 +541,268 @@ fn sleep_parses_to_session_sleep() {
 }
 
 #[test]
+fn task_add_under_a_parent() {
+    assert_eq!(
+        op(&[
+            "task", "add", "Lantern", "Find", "a", "supplier", "--under", "12"
+        ]),
+        Op::TaskAdd(TaskAdd {
+            project: "Lantern".into(),
+            title: "Find a supplier".into(),
+            under: Some(TaskId(12)),
+            ..Default::default()
+        })
+    );
+    let usage = "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]";
+    for bad in ["x", "", "1.5"] {
+        assert_eq!(
+            err(&["task", "add", "Lantern", "x", "--under", bad]),
+            usage,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn under_is_refused_off_task_add() {
+    assert_eq!(
+        err(&["task", "set", "3", "--status", "done", "--under", "1"]),
+        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]"
+    );
+    assert_eq!(
+        err(&["task", "ls", "Lantern", "--under", "1"]),
+        "moactl task ls [PROJECT] [--all]"
+    );
+}
+
+#[test]
+fn look_blocks_skip_and_show_parse() {
+    assert_eq!(
+        op(&[
+            "task",
+            "set",
+            "12",
+            "--look",
+            "in 3 days",
+            "--blocks",
+            "13,14"
+        ]),
+        Op::TaskSet(TaskSet {
+            id: 12,
+            look: Some("in 3 days".into()),
+            blocks: Some("13,14".into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        op(&["task", "set", "12", "--look", "", "--blocks", ""]),
+        Op::TaskSet(TaskSet {
+            id: 12,
+            look: Some("".into()),
+            blocks: Some("".into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(op(&["task", "skip", "12"]), Op::TaskSkip { id: 12 });
+    assert_eq!(op(&["task", "show", "12"]), Op::TaskShow { id: 12 });
+    for bad in [
+        &["task", "skip"][..],
+        &["task", "skip", "x"],
+        &["task", "skip", "1", "2"],
+    ] {
+        assert_eq!(err(bad), "moactl task skip ID", "{bad:?}");
+    }
+    for bad in [
+        &["task", "show"][..],
+        &["task", "show", "x"],
+        &["task", "show", "1", "2"],
+    ] {
+        assert_eq!(err(bad), "moactl task show ID", "{bad:?}");
+    }
+    // `--look` and `--blocks` are only `task set`'s.
+    assert_eq!(
+        err(&["task", "add", "Lantern", "Solder", "--look", "fri"]),
+        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]"
+    );
+    assert_eq!(
+        err(&["task", "ls", "--blocks", "3"]),
+        "moactl task ls [PROJECT] [--all]"
+    );
+    assert_eq!(
+        err(&["task", "skip", "1", "--look", "fri"]),
+        "moactl task skip ID"
+    );
+    assert_eq!(
+        err(&["task", "show", "1", "--under", "2"]),
+        "moactl task show ID"
+    );
+    // Every flag they don't use is refused.
+    assert_eq!(
+        err(&["task", "skip", "3", "--status", "dropped"]),
+        "moactl task skip ID"
+    );
+    for flag in [
+        &["--today"][..],
+        &["--not-today"],
+        &["--all"],
+        &["--title", "x"],
+        &["--who", "you"],
+        &["--due", "fri"],
+        &["--session", "x"],
+        &["--note", "x"],
+        &["--priority", "p1"],
+        &["--blocked-on", "x"],
+        &["--blocks", "4"],
+    ] {
+        let mut argv = vec!["task", "show", "3"];
+        argv.extend_from_slice(flag);
+        assert_eq!(err(&argv), "moactl task show ID", "{flag:?}");
+    }
+    // A suggestion can skip a task.
+    assert_eq!(act("task", &["skip", "3"]), Ok(Op::TaskSkip { id: 3 }));
+}
+
+const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] | project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT] | project rename OLD NEW [--path PATH]";
+const PROJECT_SET_USAGE: &str =
+    "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
+const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
+
+fn project_set(status: Option<&str>, look: Option<&str>, hint: Option<&str>) -> Op {
+    Op::ProjectSet {
+        name: "Lantern".into(),
+        status: status.map(Into::into),
+        look: look.map(Into::into),
+        hint: hint.map(Into::into),
+    }
+}
+
+#[test]
+fn project_set_and_rename_parse() {
+    assert_eq!(
+        op(&["project", "set", "Lantern", "--status", "paused"]),
+        project_set(Some("paused"), None, None)
+    );
+    assert_eq!(
+        op(&[
+            "project",
+            "set",
+            "Lantern",
+            "--look",
+            "in 3 days",
+            "--hint",
+            "rename?"
+        ]),
+        project_set(None, Some("in 3 days"), Some("rename?"))
+    );
+    assert_eq!(
+        op(&["project", "set", "Lantern", "--look", "", "--hint", ""]),
+        project_set(None, Some(""), Some(""))
+    );
+    assert_eq!(
+        op(&["project", "rename", "Lantern", "Beacon"]),
+        Op::ProjectRename {
+            name: "Lantern".into(),
+            new: "Beacon".into(),
+            path: None
+        }
+    );
+    // `--path` resolves as `--add` does.
+    assert_eq!(
+        op(&[
+            "project",
+            "rename",
+            "Lantern",
+            "Beacon",
+            "--path",
+            "../beacon"
+        ]),
+        Op::ProjectRename {
+            name: "Lantern".into(),
+            new: "Beacon".into(),
+            path: Some(PathBuf::from("/h/private/beacon"))
+        }
+    );
+    // The old forms read as they did: a project called `set` or `rename` still shows, and
+    // can still be added.
+    for name in ["set", "rename"] {
+        assert_eq!(
+            op(&["project", name]),
+            Op::ProjectShow { name: name.into() }
+        );
+        assert_eq!(
+            op(&["project", name, "--add", "~/x"]),
+            Op::ProjectAdd {
+                name: name.into(),
+                path: PathBuf::from("/h/x"),
+                summary: None
+            }
+        );
+    }
+    assert_eq!(
+        op(&["project", "Shore", "--summary", "s"]),
+        Op::ProjectShow {
+            name: "Shore".into()
+        }
+    );
+    // Each form refuses what it doesn't use, with its own usage line.
+    for bad in [
+        &["project", "set", "Lantern"][..],
+        &["project", "set", "--status", "paused"],
+        &[
+            "project", "set", "Lantern", "--status", "paused", "--add", "/x",
+        ],
+        &["project", "set", "Lantern", "--hint", "x", "--summary", "s"],
+        &["project", "set", "Lantern", "--look", "fri", "--path", "/x"],
+        &["project", "set", "A", "B", "--status", "done"],
+    ] {
+        assert_eq!(err(bad), PROJECT_SET_USAGE, "{bad:?}");
+    }
+    for bad in [
+        &["project", "rename", "Lantern"][..],
+        &["project", "rename", "A", "B", "C"],
+        &["project", "rename", "--path", "/x"],
+        &["project", "rename", "A", "B", "--status", "done"],
+        &["project", "rename", "A", "B", "--add", "/x"],
+        &["project", "rename", "A", "B", "--look", "fri"],
+        &["project", "rename", "A", "B", "--hint", ""],
+        &["project", "rename", "A", "B", "--summary", "s"],
+    ] {
+        assert_eq!(err(bad), PROJECT_RENAME_USAGE, "{bad:?}");
+    }
+    for bad in [
+        &["project", "Lantern", "--status", "paused"][..],
+        &["project", "Lantern", "--look", "fri"],
+        &["project", "Lantern", "--hint", "x"],
+        &["project", "Lantern", "--path", "/x"],
+        &["project", "Lantern", "--add", "/x", "--status", "done"],
+        &["project", "Lantern", "Tidepool"],
+    ] {
+        assert_eq!(err(bad), PROJECT_USAGE, "{bad:?}");
+    }
+    // A suggestion can run them, with a full path.
+    assert_eq!(
+        act("project", &["set", "Lantern", "--status", "paused"]),
+        Ok(project_set(Some("paused"), None, None))
+    );
+    assert_eq!(
+        act(
+            "project",
+            &["rename", "Lantern", "Beacon", "--path", "beacon"]
+        )
+        .unwrap_err(),
+        "use a full path in a suggestion"
+    );
+}
+
+#[test]
 fn usage_errors_are_the_spikes() {
     assert_eq!(
         err(&["task", "set", "x"]),
-        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N]"
+        "moactl task set ID [--status S] [--title T] [--who W] [--due D] [--priority P] [--session ID] [--note N] [--look D] [--blocks ID,ID]"
     );
     assert_eq!(
         err(&["task", "add", "Lantern"]),
-        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S]"
+        "moactl task add PROJECT TITLE… [--who you|agent|other] [--due DATE] [--session ID] [--status S] [--under ID]"
     );
     assert_eq!(
         err(&["group", "rename", "A"]),
@@ -487,8 +831,7 @@ fn actions_parse_with_the_same_grammar() {
             .unwrap_err()
             .starts_with("invalid value '1'")
     );
-    let wl =
-        "a suggestion can run moactl archive, close, group, note, project, set, task, term close";
+    let wl = "a suggestion can run moactl archive, close, group, note, project, send, set, task, term close";
     assert_eq!(act("rm", &["-rf", "x"]).unwrap_err(), wl);
     assert_eq!(act("open", &["~/x"]).unwrap_err(), wl);
     assert_eq!(

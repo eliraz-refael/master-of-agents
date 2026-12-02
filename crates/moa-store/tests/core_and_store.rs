@@ -241,3 +241,54 @@ async fn verbs_through_the_store_match_a_reload() {
         "project add linked no session"
     );
 }
+
+/// A case-only rename (`web` → `Web`) saves, and a reload reads the new name: the store's
+/// names are unique ignoring case, and a project's own name is no clash.
+#[tokio::test]
+async fn a_case_only_rename_reloads_with_the_new_name() {
+    let b = TypicalBrain::new();
+    let mut live = b.state();
+    let now = b.now();
+    let store = StoreHandle::spawn(b.store(), b.dir.path().join("backups"));
+    let ops = [
+        Op::ProjectAdd {
+            name: "web".into(),
+            path: b.home.join("private").join("web"),
+            summary: None,
+        },
+        Op::ProjectRename {
+            name: "web".into(),
+            new: "Web".into(),
+            path: None,
+        },
+    ];
+    for (n, op) in ops.into_iter().enumerate() {
+        let effects = handle_checked(
+            &mut live,
+            Input::Client {
+                conn: ConnId(1),
+                req: ReqId(n as u64),
+                caller: CallerInfo::default(),
+                op,
+            },
+            now.clone(),
+        );
+        assert!(reply_of(&effects).unwrap().is_ok(), "op {n} was refused");
+        for e in &effects {
+            if let Effect::Persist(changes) = e {
+                store
+                    .commit(changes.clone())
+                    .await
+                    .unwrap_or_else(|_| panic!("op {n} did not commit"));
+            }
+        }
+    }
+    let disk = reloaded(&b, store.snapshot().await.unwrap());
+    let names: Vec<&str> = disk.projects().map(|p| p.name.as_str()).collect();
+    assert!(names.contains(&"Web"), "{names:?}");
+    assert!(!names.contains(&"web"), "{names:?}");
+    assert_eq!(
+        live.projects().collect::<Vec<_>>(),
+        disk.projects().collect::<Vec<_>>()
+    );
+}

@@ -9,6 +9,14 @@ pub fn project_status(name: &str, old: &str, new: &str) -> String {
     format!("project {name}: {old} → {new}")
 }
 
+pub fn renamed_project(old: &str, new: &str) -> String {
+    format!("renamed project {old} → {new}")
+}
+
+pub fn moved_project(name: &str, path: &str) -> String {
+    format!("moved project {name} to {path}")
+}
+
 pub fn new_task(title: &str, project: Option<&str>) -> String {
     match project {
         Some(p) => format!("new task \"{title}\" in {p}"),

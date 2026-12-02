@@ -1,9 +1,10 @@
-//! `project show|add`.
+//! `project show|add|set|rename`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use super::tasks::parse_due_text;
 use super::{brain_row, project_named};
 use crate::Now;
 use crate::activity;
@@ -126,6 +127,118 @@ pub(crate) fn show(state: &State, now: &Now, name: &str) -> Result<Done, OpError
     })
 }
 
+/// A folder for a project, in one spelling: `/a/b/` and `/a/./b` are `/a/b`, then the
+/// canonical form, the same step a path in a suggestion's action goes through.
+struct Folder {
+    /// As typed, with its spelling tidied.
+    typed: PathBuf,
+    canon: PathBuf,
+    /// `canon` as stored.
+    shown: String,
+}
+
+/// `path` as a folder this brain may give a project: inside its folders, and not one a more
+/// specific brain owns.
+fn folder(state: &State, path: &Path) -> Result<Folder, OpError> {
+    let folders = state
+        .config()
+        .brain(state.brain())
+        .map(|b| b.folders)
+        .unwrap_or_default();
+    if folders.is_empty() {
+        return Err(OpError(format!(
+            "the {} brain has no folders yet; add them to moa.toml",
+            state.brain().as_str()
+        )));
+    }
+    let typed: PathBuf = path.components().collect();
+    let canon = (state.deps().canonical)(&typed);
+    let shown = canon.display().to_string();
+    if !is_under_any(&canon, &folders) {
+        return Err(OpError(format!(
+            "{shown} isn't in this brain's folders; this brain doesn't track it"
+        )));
+    }
+    // Brains' folders may nest (`default = ["~"]` beside `work = ["~/work"]`); the most
+    // specific one owns the path, so a work folder never lands in the private brain.
+    if let Some(owner) = state.config().brain_for_folder(&canon)
+        && owner != *state.brain()
+    {
+        return Err(OpError(format!(
+            "{shown} belongs to the {owner} brain; add it from there"
+        )));
+    }
+    Ok(Folder {
+        typed,
+        canon,
+        shown,
+    })
+}
+
+/// Whether a project other than `except` has folder `f`. Projects imported from the spike
+/// were never canonicalised, so a stored path is compared as typed too, and canonical as made
+/// so at start (a spike row reached through a symlink).
+fn folder_taken(state: &State, f: &Folder, except: Option<ProjectId>) -> bool {
+    let typed_shown = f.typed.display().to_string();
+    state.projects().filter(|p| Some(p.id) != except).any(|p| {
+        p.path
+            .as_deref()
+            .is_some_and(|q| q == f.shown || q == typed_shown)
+            || state.project_dir(p.id) == Some(f.canon.as_path())
+    })
+}
+
+/// The project named `name` exactly, ignoring case: a change never goes to a lookalike.
+fn named(state: &State, name: &str) -> Result<Project, OpError> {
+    project_named(state, name)
+        .cloned()
+        .ok_or_else(|| OpError(format!("no project named '{}'", name.trim())))
+}
+
+/// Links the sessions with no project already working in folder `f` (whole components) to
+/// project `id`, named `name`: a session change and an activity row each, pushed onto
+/// `changes`. The ids linked, in order.
+fn link_sessions(
+    state: &State,
+    tx: &mut Tx,
+    now: &Now,
+    id: ProjectId,
+    name: &str,
+    f: &Folder,
+    changes: &mut Vec<Change>,
+) -> Vec<SessionId> {
+    let mut linked: Vec<SessionId> = state
+        .sessions()
+        .filter(|s| s.project_id.is_none())
+        .filter(|s| {
+            s.cwd.as_deref().is_some_and(|c| {
+                is_under(Path::new(c), &f.canon) || is_under(Path::new(c), &f.typed)
+            })
+        })
+        .map(|s| s.id)
+        .collect();
+    linked.sort();
+    for sid in &linked {
+        let Some(mut s) = state.session(*sid).cloned() else {
+            continue;
+        };
+        s.project_id = Some(id);
+        changes.push(Change::Session(s));
+        let text = activity::linked(&state.handle_of(*sid), name);
+        changes.push(brain_row(state, tx, now, text));
+    }
+    linked
+}
+
+/// What a reply adds for `n` sessions linked.
+fn linked_tail(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 session linked".to_string(),
+        n => format!("; {n} sessions linked"),
+    }
+}
+
 pub(crate) fn add(
     state: &mut State,
     tx: &mut Tx,
@@ -138,52 +251,11 @@ pub(crate) fn add(
     if name.is_empty() {
         return Err(OpError("a project needs a name".into()));
     }
-    let folders = state
-        .config()
-        .brain(state.brain())
-        .map(|b| b.folders)
-        .unwrap_or_default();
-    if folders.is_empty() {
-        return Err(OpError(format!(
-            "the {} brain has no folders yet; add them to moa.toml",
-            state.brain().as_str()
-        )));
-    }
-    // One spelling per folder: `/a/b/` and `/a/./b` are `/a/b`, then the canonical form, the
-    // same step a path in a suggestion's action goes through. Projects imported from the
-    // spike were never canonicalised, so the duplicate check and the session back-link
-    // also take the path as typed.
-    let typed: PathBuf = path.components().collect();
-    let canon = (state.deps().canonical)(&typed);
-    let path = canon.as_path();
-    let shown = path.display().to_string();
-    let typed_shown = typed.display().to_string();
-    if !is_under_any(path, &folders) {
-        return Err(OpError(format!(
-            "{shown} isn't in this brain's folders; this brain doesn't track it"
-        )));
-    }
-    // Brains' folders may nest (`default = ["~"]` beside `work = ["~/work"]`); the most
-    // specific one owns the path, so a work folder never lands in the private brain.
-    if let Some(owner) = state.config().brain_for_folder(path)
-        && owner != *state.brain()
-    {
-        return Err(OpError(format!(
-            "{shown} belongs to the {owner} brain; add it from there"
-        )));
-    }
+    let f = folder(state, path)?;
+    let shown = &f.shown;
     // The store keeps names unique ignoring case; refuse here so memory never gets ahead of
     // the disk.
-    // A stored path may be another spelling of the same folder (a spike row reached through a
-    // symlink), so it is compared canonical too, as made so at start.
-    if project_named(state, name).is_some()
-        || state.projects().any(|p| {
-            p.path
-                .as_deref()
-                .is_some_and(|q| q == shown || q == typed_shown)
-                || state.project_dir(p.id) == Some(path)
-        })
-    {
+    if project_named(state, name).is_some() || folder_taken(state, &f, None) {
         return Err(OpError(format!(
             "there's already a project named '{name}' or for {shown}"
         )));
@@ -198,6 +270,8 @@ pub(crate) fn add(
         last_activity_on: Some(now.local_day),
         created_at: now.wall,
         updated_at: now.wall,
+        look_at: None,
+        hint: None,
     };
     let mut changes = vec![
         Change::Project(project.clone()),
@@ -208,36 +282,168 @@ pub(crate) fn add(
             activity::new_project(name, ProjectStatus::Active.as_str()),
         ),
     ];
-    // Sessions already working in the folder (whole components) join the project.
-    let mut linked: Vec<SessionId> = state
-        .sessions()
-        .filter(|s| s.project_id.is_none())
-        .filter(|s| {
-            s.cwd
-                .as_deref()
-                .is_some_and(|c| is_under(Path::new(c), path) || is_under(Path::new(c), &typed))
-        })
-        .map(|s| s.id)
-        .collect();
-    linked.sort();
-    for sid in &linked {
-        let Some(mut s) = state.session(*sid).cloned() else {
-            continue;
-        };
-        s.project_id = Some(id);
-        changes.push(Change::Session(s));
-        let text = activity::linked(&state.handle_of(*sid), name);
-        changes.push(brain_row(state, tx, now, text));
-    }
+    let linked = link_sessions(state, tx, now, id, name, &f, &mut changes);
     tx.ui(state, changes, format!("new project {name} ({shown})"))?;
-    let n = linked.len();
-    let tail = match n {
-        0 => String::new(),
-        1 => "; 1 session linked".to_string(),
-        n => format!("; {n} sessions linked"),
-    };
+    let tail = linked_tail(linked.len());
     Ok(Done {
         text: format!("project {name} added for {shown}{tail}"),
         data: json!({ "project": project, "linked": linked }),
+    })
+}
+
+/// The statuses `project set` takes; `idea` is only ever where a project starts.
+const SETTABLE: &[ProjectStatus] = &[
+    ProjectStatus::Paused,
+    ProjectStatus::Active,
+    ProjectStatus::Done,
+];
+
+/// The longest hint, in characters: one short line in the big picture.
+const HINT_MAX: usize = 40;
+
+fn parse_status(text: &str) -> Result<ProjectStatus, OpError> {
+    let want = text.trim().to_lowercase();
+    SETTABLE
+        .iter()
+        .copied()
+        .find(|s| s.as_str() == want)
+        .ok_or_else(|| {
+            let names: Vec<&str> = SETTABLE.iter().map(ProjectStatus::as_str).collect();
+            OpError(format!(
+                "--status: '{text}' isn't one of {}",
+                names.join(", ")
+            ))
+        })
+}
+
+/// `project set NAME`: shelve or bring back (`status`), the day to look again (`look`), and
+/// moa's note for its row (`hint`). Every value is checked before any is applied. A status
+/// change is the project moving: it sets `updated_at` and writes a row. The look day and the
+/// hint are moa's bookkeeping, and leave both alone.
+pub(crate) fn set(
+    state: &mut State,
+    tx: &mut Tx,
+    now: &Now,
+    name: &str,
+    status: Option<&str>,
+    look: Option<&str>,
+    hint: Option<&str>,
+) -> Result<Done, OpError> {
+    let old = named(state, name)?;
+    let status = status.map(parse_status).transpose()?;
+    let look = look.map(|d| parse_due_text(d, now, "--look")).transpose()?;
+    let hint = hint.map(str::trim);
+    if hint.is_some_and(|h| h.contains(['\n', '\r'])) {
+        return Err(OpError(
+            "--hint is one line; it can't hold a line break".into(),
+        ));
+    }
+    if let Some(h) = hint
+        && h.chars().count() > HINT_MAX
+    {
+        return Err(OpError(format!(
+            "--hint is at most {HINT_MAX} characters; that one is {}",
+            h.chars().count()
+        )));
+    }
+
+    let mut p = old.clone();
+    if let Some(s) = status {
+        p.status = s;
+    }
+    if let Some(l) = look {
+        p.look_at = l;
+    }
+    if let Some(h) = hint {
+        p.hint = (!h.is_empty()).then(|| h.to_string());
+    }
+    let mut changes = Vec::new();
+    if p.status != old.status {
+        p.updated_at = now.wall;
+        let text = activity::project_status(&p.name, old.status.as_str(), p.status.as_str());
+        changes.push(brain_row(state, tx, now, text));
+    }
+    if p != old {
+        changes.insert(0, Change::Project(p.clone()));
+    }
+    tx.commit(state, changes)?;
+    Ok(Done {
+        text: "ok".into(),
+        data: json!({ "project": p }),
+    })
+}
+
+/// `project rename OLD NEW [--path PATH]`: only the name changes (sessions, tasks and notes
+/// point at the project's id), and with `path` the folder link moves, checked as `add`
+/// checks a folder, and the sessions with no project already working there join it, as
+/// `add` links them. One activity row for the rename or the move, and one per session.
+pub(crate) fn rename(
+    state: &mut State,
+    tx: &mut Tx,
+    now: &Now,
+    name: &str,
+    new: &str,
+    path: Option<&Path>,
+) -> Result<Done, OpError> {
+    let old = named(state, name)?;
+    let new = new.trim();
+    if new.is_empty() {
+        return Err(OpError("a project needs a name".into()));
+    }
+    // The store keeps names unique ignoring case; only the project's own name may match.
+    if project_named(state, new).is_some_and(|p| p.id != old.id) {
+        return Err(OpError(format!("there's already a project named '{new}'")));
+    }
+    let target = match path {
+        Some(path) => {
+            let f = folder(state, path)?;
+            if folder_taken(state, &f, Some(old.id)) {
+                return Err(OpError(format!(
+                    "there's already a project for {}",
+                    f.shown
+                )));
+            }
+            Some(f)
+        }
+        None => None,
+    };
+
+    let mut p = old.clone();
+    p.name = new.to_string();
+    // A folder it already has isn't a move.
+    let moved = target
+        .as_ref()
+        .filter(|f| old.path.as_deref() != Some(f.shown.as_str()));
+    if let Some(f) = moved {
+        p.path = Some(f.shown.clone());
+    }
+    if p == old {
+        return Ok(Done {
+            text: format!("project {} is already called that", old.name),
+            data: json!({ "project": p }),
+        });
+    }
+    p.updated_at = now.wall;
+    // A new name says so; the same name with a new folder says where it moved.
+    let text = match moved {
+        Some(f) if p.name == old.name => activity::moved_project(&p.name, &f.shown),
+        _ => activity::renamed_project(&old.name, new),
+    };
+    let mut changes = vec![
+        Change::Project(p.clone()),
+        brain_row(state, tx, now, text.clone()),
+    ];
+    let linked = match moved {
+        Some(f) => link_sessions(state, tx, now, p.id, new, f, &mut changes),
+        None => Vec::new(),
+    };
+    tx.commit(state, changes)?;
+    let place = match moved {
+        Some(f) if p.name != old.name => format!(" ({})", f.shown),
+        _ => String::new(),
+    };
+    Ok(Done {
+        text: format!("{text}{place}{}", linked_tail(linked.len())),
+        data: json!({ "project": p, "linked": linked }),
     })
 }

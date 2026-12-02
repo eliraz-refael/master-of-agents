@@ -202,6 +202,8 @@ fn project(id: i64, name: &str, path: Option<&str>, status: &str, last: Option<D
         "last_activity_on": last,
         "created_at": created,
         "updated_at": created,
+        "look_at": null,
+        "hint": null,
     })
 }
 
@@ -243,6 +245,9 @@ fn task_row(id: i64, t: &T, extra: &[(&str, Value)]) -> Value {
         "created_at": created,
         "updated_at": created,
         "done_at": null,
+        "parent_id": null,
+        "moved_at": created,
+        "look_at": null,
     });
     for (k, v) in extra {
         row[*k] = v.clone();

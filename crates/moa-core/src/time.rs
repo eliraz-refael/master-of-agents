@@ -176,6 +176,11 @@ pub fn local_text(t: UtcMs, tz: &TimeZone) -> String {
     utc_to_spike_local(t, tz)
 }
 
+/// The local calendar day of `t` in `tz`.
+pub fn local_day(t: UtcMs, tz: &TimeZone) -> Date {
+    tz.to_datetime(timestamp(t)).date()
+}
+
 /// `t` in `tz` through a strftime pattern.
 pub fn local_format(t: UtcMs, tz: &TimeZone, pattern: &str) -> String {
     tz.to_datetime(timestamp(t)).strftime(pattern).to_string()

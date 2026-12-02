@@ -298,7 +298,7 @@ fn suggest_validates_and_refuses_duplicates() {
 
     assert_eq!(
         err(&mut st, suggest("Tidy", &["rm -rf x"]), &now),
-        "--do 'rm -rf x': a suggestion can run moactl archive, close, group, note, project, set, task, term close"
+        "--do 'rm -rf x': a suggestion can run moactl archive, close, group, note, project, send, set, task, term close"
     );
     assert!(
         err(&mut st, suggest("Tidy", &["task 1 --status done"]), &now)
@@ -425,6 +425,8 @@ fn project_add_matches_an_imported_path_typed_the_same_way() {
         last_activity_on: None,
         created_at: at,
         updated_at: at,
+        look_at: None,
+        hint: None,
     });
     let d = Deps {
         canonical: |p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
