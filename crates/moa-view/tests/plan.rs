@@ -1110,6 +1110,19 @@ fn s_on_the_no_project_group_says_so() {
 }
 
 #[test]
+fn s_on_a_shelved_project_says_so() {
+    // Listed only for its waiting session: shelving it again would send nothing new.
+    let mut t = T::closed(Item::Project(ProjectId(1)));
+    reshape_project(&mut t.data, 1, |row| {
+        row["status"] = serde_json::json!("paused")
+    });
+    assert!(t.listed(&Item::Project(ProjectId(1))));
+    assert!(t.char('s').is_empty());
+    assert_eq!(t.footer(), "Lantern is already shelved");
+    assert!(t.char('y').is_empty());
+}
+
+#[test]
 fn a_shelved_project_leaves_and_selection_moves_on() {
     let mut t = T::closed(Item::Project(ProjectId(2)));
     assert_eq!(t.char('s'), []);

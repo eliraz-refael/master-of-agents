@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{Project, TaskStatus};
+use moa_core::model::{Project, ProjectStatus, TaskStatus};
 use moa_core::op::{Answer, Done, Op, TaskSet};
 use moa_core::panel::View;
 
@@ -972,6 +972,10 @@ impl Panel {
         let Some(project) = project else {
             return self.say("no project to shelve");
         };
+        // A paused project is listed only for a session of it waiting on you.
+        if project.status == ProjectStatus::Paused {
+            return self.say(&format!("{} is already shelved", clean(&project.name)));
+        }
         let name = project.name.clone();
         let question = format!("shelve {name}? y/N");
         let op = Op::ProjectSet {

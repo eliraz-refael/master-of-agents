@@ -101,7 +101,7 @@ enum Kind {
 /// Waiting or blocked, or on someone else, is a wait; an agent's or an active task is the
 /// agents'; the rest are yours.
 fn kind(t: &Task) -> Kind {
-    if matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked) || t.who == Some(Who::Other) {
+    if t.on_someone_else() {
         Kind::Wait
     } else if t.who == Some(Who::Agent) || t.status == TaskStatus::Active {
         Kind::Agent

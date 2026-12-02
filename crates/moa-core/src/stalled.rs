@@ -2,7 +2,7 @@
 //! look block.
 
 use crate::Now;
-use crate::model::{Task, TaskStatus, Who};
+use crate::model::Task;
 use crate::time::local_day;
 
 /// How many local calendar days without movement make a task stalled.
@@ -13,9 +13,7 @@ pub const STALLED_DAYS: i64 = 7;
 /// least [`STALLED_DAYS`]. `None` otherwise, and when its last move is unknown (`moved_at`
 /// 0, an older daemon's row).
 pub fn stalled_days(task: &Task, now: &Now) -> Option<i64> {
-    let on_someone_else = matches!(task.status, TaskStatus::Waiting | TaskStatus::Blocked)
-        || task.who == Some(Who::Other);
-    if !task.status.is_open() || on_someone_else || task.moved_at.0 == 0 {
+    if !task.status.is_open() || task.on_someone_else() || task.moved_at.0 == 0 {
         return None;
     }
     let moved = local_day(task.moved_at, &now.tz);
@@ -26,7 +24,7 @@ pub fn stalled_days(task: &Task, now: &Now) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::TaskId;
+    use crate::model::{TaskId, TaskStatus, Who};
     use crate::time::{UtcMs, spike_local_to_utc};
     use jiff::tz::TimeZone;
     use std::time::Duration;
