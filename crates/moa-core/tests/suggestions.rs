@@ -996,6 +996,20 @@ fn a_new_card_for_the_task_replaces_the_open_one() {
     );
     assert!(persists(&fx).is_empty());
     assert_eq!(row(&st, new.id.0).status, SuggestionStatus::Open);
+
+    // The same text for another task is that task's own card, not a duplicate: it is made,
+    // and replaces that task's card.
+    let fx = effects(
+        &mut st,
+        card("Order it now?", Some(3), &[("order", &[])]),
+        &later,
+    );
+    let third = row(&st, new.id.0 + 1);
+    assert_eq!(third.task_id.map(|t| t.0), Some(3));
+    assert_eq!(third.status, SuggestionStatus::Open);
+    assert_eq!(persists(&fx).len(), 1, "{fx:?}");
+    assert_eq!(row(&st, other).status, SuggestionStatus::Closed);
+    assert_eq!(row(&st, new.id.0).status, SuggestionStatus::Open);
 }
 
 #[test]

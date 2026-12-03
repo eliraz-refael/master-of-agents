@@ -284,7 +284,8 @@ fn checked(state: &State, actions: &[String]) -> Result<Vec<SuggestionAction>, O
 /// A new open suggestion `text` and what saves it: its row, moa's activity line and its card
 /// in the console (D7), for the caller to commit. A card for a task closes the task's open
 /// card first, as `ignored` (the ids it closes come back), and writes `carded`. `Err` is the
-/// open suggestion with the same text, which a new one would only repeat; it closes nothing.
+/// open suggestion with the same text for the same task (or none), which a new one would
+/// only repeat; it closes nothing.
 fn made(
     state: &State,
     tx: &mut Tx,
@@ -294,7 +295,9 @@ fn made(
 ) -> Result<(Suggestion, Vec<SuggestionId>, Vec<Change>), SuggestionId> {
     if let Some(dup) = state
         .suggestions()
-        .find(|s| s.status == SuggestionStatus::Open && s.text == text)
+        .find(|s| {
+            s.status == SuggestionStatus::Open && s.text == text && s.task_id == offer.task
+        })
     {
         return Err(dup.id);
     }
