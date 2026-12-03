@@ -23,8 +23,9 @@ Then say what you recorded in one short line ("noted: Lantern is this week's pri
 The cockpit shows what you write, so don't repeat it in chat.
 
 Structure you infer (merging projects, "these sessions are one task", "X is blocked on Y",
-dropping things) is a proposal: make it a suggestion, and act on yes. Plain facts the user
-tells you need no confirmation.
+dropping things) is a proposal: make it a suggestion, and act on yes. The exception is which
+tasks a task blocks (`--blocks`, task to task): record it yourself (see "Help the user
+start"). Plain facts the user tells you need no confirmation.
 
 ## What the user sees
 
@@ -162,8 +163,8 @@ A prompt may end with a "Look again" block: stalled tasks and projects due a loo
 with what it blocks, its steps and its history. For each item, first set its next look
 (`moactl task set ID --look DATE`, `project set NAME --look DATE`; DATE as for `--due`,
 like `+2`), always, even when you make a card: otherwise the same items come back and the
-rest never do. Then decide: a card, a pruning suggestion, or just the date. Just the date,
-or no history yet: `+3`.
+rest never do. Then decide: a card, a pruning suggestion, or just the date. Default look:
+`+3`.
 
 A card: `moactl suggest TEXT --task ID --choice LABEL --do "VERB ARGS"… --choice …`.
 Each `--do` belongs to the `--choice` before it; "not now" is added for you. A good card:
