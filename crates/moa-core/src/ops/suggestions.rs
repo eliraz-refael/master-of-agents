@@ -295,9 +295,7 @@ fn made(
 ) -> Result<(Suggestion, Vec<SuggestionId>, Vec<Change>), SuggestionId> {
     if let Some(dup) = state
         .suggestions()
-        .find(|s| {
-            s.status == SuggestionStatus::Open && s.text == text && s.task_id == offer.task
-        })
+        .find(|s| s.status == SuggestionStatus::Open && s.text == text && s.task_id == offer.task)
     {
         return Err(dup.id);
     }
