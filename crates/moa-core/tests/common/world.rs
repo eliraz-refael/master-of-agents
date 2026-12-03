@@ -296,7 +296,7 @@ pub fn five_due(today: Date) -> Vec<Task> {
 /// The look block of [`look_rows`] on the typical brain's day (Sunday 2026-11-15): its three
 /// tasks, most stuck first; the project waits for the next prompt.
 pub const LOOK_BLOCK: &str = "Look again (see \"Help the user start\"; set each one's next look):\n\
-- task #12 \"Buy the domain\" · website · on you · stalled 17d · due 11-12 · blocks #13 \"Set up DNS\", #14 \"HTTPS\"\n\
+- task #12 \"Buy the domain\" · website · on you · stalled 17d · due 11-12 · blocks #13 \"Set up DNS\", #14 \"HTTPS\" · put off 1× in a row\n\
 \x20 steps: #20 \"Compare registrars\" (todo)\n\
 \x20 history: 11-01 shown; 11-01 carded #4; 11-03 not_now; 11-08 shown; 11-08 carded #5\n\
 - task #31 \"Write the launch post\" · book · an agent's · look was 11-14 · stalled 10d\n\

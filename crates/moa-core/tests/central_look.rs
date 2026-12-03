@@ -8,8 +8,8 @@ use common::central::{
     body_of, commits, fire, moa_at, play, prompts_sent, sent, wake_timer, you_commit, you_row,
 };
 use common::world::{
-    HOUR, LOOK_BLOCK, MIN, SEC, World, five_stalled, look_rows, moved, nag, nags, project, task,
-    with_tasks,
+    HOUR, LOOK_BLOCK, MIN, SEC, World, event, five_stalled, look_rows, moved, nag, nags, project,
+    task, with_tasks,
 };
 use common::{at, changes};
 use jiff::ToSpan;
@@ -602,6 +602,77 @@ fn blocks_cycle_once() {
         format!(
             "{HEADING}\n- task #12 \"Alpha\" · stalled 10d · blocks #13 \"Beta\"\n\
              - task #13 \"Beta\" · stalled 9d · blocks #12 \"Alpha\""
+        )
+    );
+}
+
+/// The put-off count: each moment with a `not_now`, `ignored` or `skipped` counts once (a
+/// "something else" choice writes `skipped` and `chose` together), and a choice that moved
+/// the task ends the run. The history line alone holds too few rows for it.
+#[test]
+fn put_offs_count_in_a_row() {
+    let w = world(|b, snap| {
+        with_tasks(snap, vec![stale(b, 12, "Alpha", 30)]);
+        let now = b.now().wall;
+        let day = |d: i64| UtcMs(now.0 - d * 24 * HOUR);
+        let rows = [
+            (20, HistoryKind::Chose, Some("do that")),
+            (16, HistoryKind::NotNow, None),
+            (12, HistoryKind::Shown, None),
+            (12, HistoryKind::Ignored, Some("#4")),
+            (8, HistoryKind::Skipped, None),
+            (8, HistoryKind::Chose, Some("something else")),
+            (4, HistoryKind::Shown, None),
+            (4, HistoryKind::Carded, Some("#6")),
+        ];
+        snap.task_history = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (d, kind, detail))| event(i as i64 + 1, 12, day(*d), *kind, *detail))
+            .collect();
+        snap.next_ids.task_history = rows.len() as i64 + 1;
+    });
+    let now = w.b.now();
+    let block = look::block(&w.st, &now, &look::look_now(&w.st, &now));
+    let line = block.lines().nth(1).unwrap();
+    assert!(line.ends_with(" · put off 3× in a row"), "{block}");
+}
+
+/// What a look item says of its links and its owner: a blocked task that's closed is left
+/// out, and a task on someone else says so, since it gets no card.
+#[test]
+fn a_look_item_says_whats_still_open_and_whose_it_is() {
+    let w = world(|b, snap| {
+        let mut other = stale(b, 13, "Get the contract signed", 9);
+        other.who = Some(Who::Other);
+        other.look_at = Some(b.now().local_day);
+        let mut done = stale(b, 14, "Set up DNS", 9);
+        done.status = TaskStatus::Done;
+        let tasks = vec![
+            stale(b, 12, "Buy the domain", 10),
+            other,
+            done,
+            stale(b, 15, "HTTPS", 9),
+        ];
+        with_tasks(snap, tasks);
+        snap.task_blocks = [(12, 14), (12, 15)]
+            .into_iter()
+            .map(|(t, b)| TaskBlock {
+                task_id: TaskId(t),
+                blocks_id: TaskId(b),
+            })
+            .collect();
+    });
+    let now = w.b.now();
+    let looked = Looked {
+        tasks: vec![TaskId(12), TaskId(13)],
+        projects: vec![],
+    };
+    assert_eq!(
+        look::block(&w.st, &now, &looked),
+        format!(
+            "{HEADING}\n- task #12 \"Buy the domain\" · stalled 10d · blocks #15 \"HTTPS\"\n\
+             - task #13 \"Get the contract signed\" · on someone else · look was 11-15 · moved 9d ago"
         )
     );
 }

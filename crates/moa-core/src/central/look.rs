@@ -219,7 +219,49 @@ fn task_line(state: &State, now: &Now, t: &Task) -> String {
     if !blocks.is_empty() {
         parts.push(format!("blocks {}", blocks.join(", ")));
     }
+    let put_off = put_offs(state, t.id);
+    if put_off > 0 {
+        parts.push(format!("put off {put_off}× in a row"));
+    }
     parts.join(" · ")
+}
+
+/// How many times in a row task `id` was put off, newest first: each moment (its rows at one
+/// `at`) with a `not_now`, `ignored` or `skipped` counts once, and one with a `chose`,
+/// `handed` or `broke_down` and none of those ends the run. moa's rhythm and skip guard read
+/// it, since the newest [`HISTORY_ROWS`] rows hold less than 3 put-offs.
+fn put_offs(state: &State, id: TaskId) -> usize {
+    let rows = state.history_of(id, usize::MAX);
+    let mut moments: Vec<Vec<HistoryKind>> = Vec::new();
+    let mut last_at = None;
+    for e in rows {
+        match moments.last_mut() {
+            Some(kinds) if last_at == Some(e.at) => kinds.push(e.kind),
+            _ => moments.push(vec![e.kind]),
+        }
+        last_at = Some(e.at);
+    }
+    let off = |k: &HistoryKind| {
+        matches!(
+            k,
+            HistoryKind::NotNow | HistoryKind::Ignored | HistoryKind::Skipped
+        )
+    };
+    let moved = |k: &HistoryKind| {
+        matches!(
+            k,
+            HistoryKind::Chose | HistoryKind::Handed | HistoryKind::BrokeDown
+        )
+    };
+    let mut n = 0;
+    for kinds in moments {
+        if kinds.iter().any(off) {
+            n += 1;
+        } else if kinds.iter().any(moved) {
+            break;
+        }
+    }
+    n
 }
 
 /// `- project NAME · look · counts · hint`: its open tasks (not steps) on you and an agent's,

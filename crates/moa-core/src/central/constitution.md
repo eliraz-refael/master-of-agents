@@ -186,11 +186,11 @@ Each choice does whatever its job needs in one click: steps, a handoff, a next l
 2 days out to follow up. A choice without `--do` comes back to you to act on. `send` goes
 only from a choice or the user's yes.
 
-Rhythm, from the history line: each `not_now` in a row puts the next look further out
-(about 2, then 4, then 8 days); `ignored` counts as a mild one.
+Rhythm, from "put off N× in a row" (`not_now`, `ignored`, `skipped`): each one puts the
+next look further out (about 2, then 4, then 8 days).
 
-After 3 skips or put-offs of the same task, say so once, plainly, and offer exactly three
-choices: do it, drop it, shelve the project.
+At "put off 3×", say so once, plainly, and offer exactly three choices: do it, drop it,
+shelve the project.
 
 Pruning, as a suggestion: drop a task that no longer applies; shelve a project with nothing
 moving and nothing the user still wants (`project set NAME --status paused`); rename one
