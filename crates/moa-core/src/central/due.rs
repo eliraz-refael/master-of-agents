@@ -7,18 +7,19 @@ use jiff::civil::Date;
 use super::reports::heading_field;
 use crate::Now;
 use crate::change::Change;
-use crate::model::{Nag, Task};
+use crate::model::{Nag, Task, TaskId};
 use crate::state::State;
 
 /// The most tasks one prompt carries; the rest go the next time.
 pub const DUE_MAX: usize = 20;
 
-/// Every open task due by tomorrow, its (due date, today) untold, by due date then id.
-fn untold<'a>(state: &'a State, now: &Now) -> Vec<(Date, &'a Task)> {
+/// Every open task due by tomorrow, its (due date, today) untold, by due date then id; none
+/// of `skip`, which the look block tells instead.
+fn untold<'a>(state: &'a State, now: &Now, skip: &[TaskId]) -> Vec<(Date, &'a Task)> {
     let tomorrow = now.local_day.tomorrow().unwrap_or(Date::MAX);
     let mut due: Vec<(Date, &Task)> = state
         .tasks()
-        .filter(|t| t.status.is_open())
+        .filter(|t| t.status.is_open() && !skip.contains(&t.id))
         .filter_map(|t| t.due.map(|d| (d, t)))
         .filter(|(d, t)| *d <= tomorrow && !state.nagged(t.id, *d, now.local_day))
         .collect();
@@ -29,13 +30,24 @@ fn untold<'a>(state: &'a State, now: &Now) -> Vec<(Date, &'a Task)> {
 /// The tasks a prompt now carries: open, due by tomorrow, untold today; due date then id
 /// first, at most [`DUE_MAX`].
 pub fn due_now<'a>(state: &'a State, now: &Now) -> Vec<&'a Task> {
-    let due = untold(state, now).into_iter().take(DUE_MAX);
+    due_except(state, now, &[])
+}
+
+/// [`due_now`] but for the tasks of `skip`, which the same prompt's look block tells
+/// ([`super::look`]).
+pub(crate) fn due_except<'a>(state: &'a State, now: &Now, skip: &[TaskId]) -> Vec<&'a Task> {
+    let due = untold(state, now, skip).into_iter().take(DUE_MAX);
     due.map(|(_, t)| t).collect()
 }
 
 /// The due block (D10) of `due`: a line for each lateness, its tasks joined by `; `, each
 /// title one line of at most 80 characters; then how many more wait, if any.
 pub fn block(state: &State, now: &Now, due: &[&Task]) -> String {
+    block_except(state, now, due, &[])
+}
+
+/// [`block`] of [`due_except`]'s tasks: the ones it skips aren't counted as more.
+pub(crate) fn block_except(state: &State, now: &Now, due: &[&Task], skip: &[TaskId]) -> String {
     let mut lines: Vec<(String, Vec<String>)> = Vec::new();
     for t in due {
         let Some(d) = t.due else { continue };
@@ -50,7 +62,7 @@ pub fn block(state: &State, now: &Now, due: &[&Task]) -> String {
     for (label, titles) in lines {
         text += &format!("\n⏰ {label}: {}", titles.join("; "));
     }
-    let more = untold(state, now).len().saturating_sub(due.len());
+    let more = untold(state, now, skip).len().saturating_sub(due.len());
     if more > 0 {
         text += &format!("\n(and {more} more: moactl task ls)");
     }

@@ -741,6 +741,11 @@ impl State {
         self.task_blocks.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// Every `task_history` row, by id.
+    pub fn history(&self) -> impl Iterator<Item = &TaskEvent> {
+        self.task_history.values()
+    }
+
     /// Task `id`'s newest `limit` history rows, newest first (by time, then id).
     pub fn history_of(&self, id: TaskId, limit: usize) -> Vec<&TaskEvent> {
         let mut rows: Vec<&TaskEvent> = self
