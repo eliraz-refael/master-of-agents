@@ -265,6 +265,9 @@ const QUESTION_END: &str = "? y/N";
 /// The managed line for a footer too narrow for [`MANAGED`] (31 columns).
 const MANAGED_SHORT: &str = "moa's layout · Ctrl-a r repairs";
 
+/// What `y` on a choice card says in the today view (coach 3): its choices are the console's.
+pub const CHOICES_IN_CONSOLE: &str = "this card has choices: answer it in the console";
+
 /// How long a broadcast event stays in the footer, in milliseconds.
 pub const EVENT_SHOWN_MS: i64 = 8_000;
 
@@ -1120,11 +1123,26 @@ impl Panel {
                     _ => return Some(self.shelve(group, data)),
                 }
             }
-            // `y` and `n` answer a suggestion; on any other row `n` is a new session.
+            // `y` and `n` answer a suggestion; on any other row `n` is a new session. A card
+            // with choices (coach 3) is answered in the console: here `n` is its not now, and
+            // `y` says where to choose.
             Action::Yes | Action::No => {
                 let Item::Suggestion(id) = selected? else {
                     return None;
                 };
+                let choices = data
+                    .suggestions
+                    .get(&id)
+                    .is_some_and(|s| !s.choices.is_empty());
+                if choices && action == Action::Yes {
+                    return Some(self.say(CHOICES_IN_CONSOLE));
+                }
+                if choices {
+                    return Some(vec![Out::Send(Op::SuggestionChoose {
+                        id: id.0,
+                        choice: "n".into(),
+                    })]);
+                }
                 let answer = if action == Action::Yes {
                     Answer::Yes
                 } else {

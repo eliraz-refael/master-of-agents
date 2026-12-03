@@ -281,6 +281,21 @@ fn suggestion() -> Suggestion {
         result: Some("ok".into()),
         created_at: UtcMs(110),
         resolved_at: Some(UtcMs(111)),
+        task_id: Some(TaskId(1)),
+        choices: vec![
+            Choice {
+                label: "do that".into(),
+                actions: Vec::new(),
+            },
+            Choice {
+                label: "help me buy it".into(),
+                actions: vec![SuggestionAction {
+                    verb: "task".into(),
+                    args: vec!["Lantern".into(), "Buy oil".into()],
+                }],
+            },
+        ],
+        chosen: Some("help me buy it".into()),
     }
 }
 
@@ -1169,4 +1184,53 @@ fn a_moved_at_of_zero_loads_as_updated_at() {
     assert_eq!(s.tasks[1].moved_at, s.tasks[1].updated_at);
     assert_eq!(s.tasks[1].updated_at, UtcMs(31));
     assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+}
+
+/// A closed card loads as closed; choices that aren't a list of choices load as none, with a
+/// note, so the row is never written back.
+#[test]
+fn a_closed_card_loads_and_bad_choices_are_noted() {
+    let mut rig = empty();
+    rig.store.apply(&one_of_each()).unwrap();
+    let closed = Suggestion {
+        id: SuggestionId(4),
+        status: SuggestionStatus::Closed,
+        result: Some(CLOSED_NOT_NOW.into()),
+        chosen: None,
+        ..suggestion()
+    };
+    rig.store
+        .apply(&[Change::Suggestion(closed.clone())])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.suggestions, vec![suggestion(), closed]);
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+
+    rig.store
+        .conn()
+        .execute(
+            "UPDATE suggestions SET choices = '{\"x\":1}' WHERE id = 3",
+            [],
+        )
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert!(s.suggestions[0].choices.is_empty());
+    let want = Change::Suggestion(s.suggestions[0].clone()).row().unwrap();
+    let got: Vec<(&str, String)> = s.unknown.iter().map(|n| (n.table, n.key.clone())).collect();
+    assert_eq!(got, vec![want]);
+    assert!(s.unknown[0].reason.contains("choices"), "{:?}", s.unknown);
+}
+
+/// Deleting a card's task leaves the card, unlinked.
+#[test]
+fn deleting_a_task_unlinks_its_cards() {
+    let mut rig = empty();
+    rig.store.apply(&one_of_each()).unwrap();
+    rig.store
+        .conn()
+        .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM tasks WHERE id = 1;")
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.suggestions.len(), 1);
+    assert_eq!(s.suggestions[0].task_id, None);
 }

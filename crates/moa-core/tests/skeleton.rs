@@ -496,10 +496,19 @@ fn op_methods_match_the_variants() {
         Op::Suggest {
             text: "t".into(),
             actions: vec!["note x".into()],
+            task: Some(1),
+            choices: vec![moa_core::op::ChoiceSpec {
+                label: "do that".into(),
+                actions: vec!["task skip 1".into()],
+            }],
         },
         Op::SuggestionAnswer {
             id: Some(2),
             answer: moa_core::op::Answer::Later,
+        },
+        Op::SuggestionChoose {
+            id: 2,
+            choice: "help me buy it".into(),
         },
         Op::SuggestionLs(NoParams),
         Op::TmuxEnsure {
@@ -625,6 +634,7 @@ const WRITES: &[&str] = &[
     "project.rename",
     "suggest",
     "suggestion.answer",
+    "suggestion.choose",
     "layout.set",
     "layout.apply",
     "console.prompt",

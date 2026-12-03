@@ -141,7 +141,8 @@ impl TaskStatus {
 str_enum!(Who, who_round_trips, "who", { You => "you", Agent => "agent", Other => "other" });
 str_enum!(Priority, priority_round_trips, "priority", { P0 => "p0", P1 => "p1", P2 => "p2" });
 str_enum!(SuggestionStatus, suggestion_status_round_trips, "suggestion status",
-    { Open => "open", Accepted => "accepted", Rejected => "rejected", Later => "later" });
+    { Open => "open", Accepted => "accepted", Rejected => "rejected", Later => "later",
+      Closed => "closed" });
 str_enum!(AgentKind, agent_kind_round_trips, "agent kind", { Claude => "claude", Codex => "codex" });
 str_enum!(Lifecycle, lifecycle_round_trips, "lifecycle", { Live => "live", Ended => "ended" });
 str_enum!(Activity, activity_round_trips, "activity", {
@@ -275,6 +276,13 @@ impl SuggestionAction {
         let words = std::iter::once(self.verb.as_str()).chain(self.args.iter().map(String::as_str));
         shell_words::join(words)
     }
+}
+
+/// One labelled choice of a card, with the actions it runs (none: moa is told the label).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub actions: Vec<SuggestionAction>,
 }
 
 /// Who an ask is for: moa itself or one session. Stored as `"moa"` or the session uuid.
@@ -413,6 +421,10 @@ pub const YES_DONE: &str = "done";
 pub const YES_WAITING: &str = "waiting for moa";
 /// An accepted suggestion's `result` once a prompt carried its yes to moa (D1).
 pub const YES_TOLD: &str = "told moa";
+/// A closed suggestion's `result` when the user said not now to its card.
+pub const CLOSED_NOT_NOW: &str = "not now";
+/// A closed suggestion's `result` when a newer card for the same task replaced it.
+pub const CLOSED_IGNORED: &str = "ignored";
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Suggestion {
@@ -425,6 +437,30 @@ pub struct Suggestion {
     pub result: Option<String>,
     pub created_at: UtcMs,
     pub resolved_at: Option<UtcMs>,
+    /// The task this card coaches. A row without it (an older daemon's, during a live
+    /// update) decodes as none, as do the two fields after it.
+    #[serde(default)]
+    pub task_id: Option<TaskId>,
+    /// The card's labelled choices. Empty: a plain card, answered yes, later or no.
+    #[serde(default)]
+    pub choices: Vec<Choice>,
+    /// The label answered, once accepted through a choice.
+    #[serde(default)]
+    pub chosen: Option<String>,
+}
+
+impl Suggestion {
+    /// The actions a yes or the chosen choice runs: `actions` for a plain card, the chosen
+    /// choice's for a choice card (none while nothing, or no choice by that label, is chosen).
+    pub fn chosen_actions(&self) -> &[SuggestionAction] {
+        if self.choices.is_empty() {
+            return &self.actions;
+        }
+        self.chosen
+            .as_deref()
+            .and_then(|label| self.choices.iter().find(|c| c.label == label))
+            .map_or(&[], |c| &c.actions)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -815,5 +851,94 @@ mod tests {
                 ..t
             }
         );
+    }
+
+    fn action(verb: &str, arg: &str) -> SuggestionAction {
+        SuggestionAction {
+            verb: verb.into(),
+            args: vec![arg.into()],
+        }
+    }
+
+    fn plain_card() -> Suggestion {
+        Suggestion {
+            id: SuggestionId(1),
+            text: "t".into(),
+            status: SuggestionStatus::Open,
+            actions: vec![action("note", "x")],
+            actions_raw: None,
+            actions_invalid: None,
+            result: None,
+            created_at: UtcMs(1),
+            resolved_at: None,
+            task_id: None,
+            choices: Vec::new(),
+            chosen: None,
+        }
+    }
+
+    /// A choice card for task 4: "do that" runs nothing, "buy it" runs one action.
+    fn choice_card() -> Suggestion {
+        Suggestion {
+            actions: Vec::new(),
+            task_id: Some(TaskId(4)),
+            choices: vec![
+                Choice {
+                    label: "do that".into(),
+                    actions: Vec::new(),
+                },
+                Choice {
+                    label: "buy it".into(),
+                    actions: vec![action("task", "Buy")],
+                },
+            ],
+            ..plain_card()
+        }
+    }
+
+    #[test]
+    fn closed_is_a_suggestion_status() {
+        assert_eq!("closed".parse(), Ok(SuggestionStatus::Closed));
+        assert_eq!(SuggestionStatus::Closed.as_str(), "closed");
+        assert_eq!((CLOSED_NOT_NOW, CLOSED_IGNORED), ("not now", "ignored"));
+    }
+
+    #[test]
+    fn chosen_actions_are_a_plain_cards_or_the_chosen_choices() {
+        let plain = plain_card();
+        assert_eq!(plain.chosen_actions(), &[action("note", "x")][..]);
+
+        let mut card = choice_card();
+        assert!(card.chosen_actions().is_empty(), "nothing chosen yet");
+        card.chosen = Some("buy it".into());
+        assert_eq!(card.chosen_actions(), &[action("task", "Buy")][..]);
+        card.chosen = Some("do that".into());
+        assert!(card.chosen_actions().is_empty());
+        card.chosen = Some("gone".into());
+        assert!(card.chosen_actions().is_empty(), "a label no choice has");
+    }
+
+    #[test]
+    fn a_choice_card_survives_json() {
+        let card = Suggestion {
+            chosen: Some("buy it".into()),
+            ..choice_card()
+        };
+        let back: Suggestion =
+            serde_json::from_value(serde_json::to_value(&card).unwrap()).unwrap();
+        assert_eq!(back, card);
+    }
+
+    /// A new panel decodes an older daemon's suggestion row, which has no task or choices.
+    #[test]
+    fn a_suggestion_row_without_choices_decodes() {
+        let card = plain_card();
+        let mut row = serde_json::to_value(&card).unwrap();
+        let obj = row.as_object_mut().unwrap();
+        for k in ["task_id", "choices", "chosen"] {
+            obj.remove(k).unwrap();
+        }
+        let back: Suggestion = serde_json::from_value(row).unwrap();
+        assert_eq!(back, card);
     }
 }

@@ -9,9 +9,10 @@ use moa_core::change::Change;
 use moa_core::config::BrainName;
 use moa_core::effect::{Effect, Input, LogLevel, Publish, handle_checked};
 use moa_core::model::{
-    ProjectId, ProjectStatus, SuggestionId, SuggestionStatus, TaskId, TaskStatus,
+    Choice, HistoryKind, ProjectId, ProjectStatus, Suggestion, SuggestionAction, SuggestionId,
+    SuggestionStatus, TaskId, TaskStatus,
 };
-use moa_core::op::{Answer, ConnId, Done, NoParams, Op, ReqId};
+use moa_core::op::{Answer, ChoiceSpec, ConnId, Done, NoParams, Op, ReqId};
 use moa_core::publish::CoreEvent;
 use moa_core::state::{CallerInfo, Deps, LoadNote, State};
 use moa_core::{Now, UtcMs};
@@ -58,6 +59,8 @@ fn suggest(text: &str, actions: &[&str]) -> Op {
     Op::Suggest {
         text: text.into(),
         actions: actions.iter().map(|a| a.to_string()).collect(),
+        task: None,
+        choices: vec![],
     }
 }
 
@@ -689,4 +692,688 @@ fn a_card_goes_to_the_newest_thread() {
     assert_eq!(persists(&fx).len(), 1, "the suggestion is saved");
     assert!(suggestion_cards(&fx).is_empty(), "no card");
     assert!(st.suggestions().any(|s| s.text == "Set Kite's due date"));
+}
+
+// ---------- cards with choices ----------
+
+/// A card `text` with `choices` (label, actions), coaching task `task` when given.
+fn card(text: &str, task: Option<i64>, choices: &[(&str, &[&str])]) -> Op {
+    Op::Suggest {
+        text: text.into(),
+        actions: vec![],
+        task,
+        choices: choices
+            .iter()
+            .map(|(label, actions)| ChoiceSpec {
+                label: label.to_string(),
+                actions: actions.iter().map(|a| a.to_string()).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn choose(id: i64, choice: &str) -> Op {
+    Op::SuggestionChoose {
+        id,
+        choice: choice.into(),
+    }
+}
+
+/// The reply's text, or its refusal.
+fn reply_text(fx: &[Effect]) -> Result<String, String> {
+    match moa_core::effect::reply_of(fx).expect("a reply") {
+        Ok(done) => Ok(done.text.clone()),
+        Err(e) => Err(e.0.clone()),
+    }
+}
+
+/// The `task_history` rows `fx` saved: (task, kind, detail).
+fn history(fx: &[Effect]) -> Vec<(i64, HistoryKind, Option<String>)> {
+    persists(fx)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Change::TaskEvent(e) => Some((e.task_id.0, e.kind, e.detail.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The suggestion rows `fx` saved.
+fn saved_suggestions(fx: &[Effect]) -> Vec<Suggestion> {
+    persists(fx)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Change::Suggestion(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every history row task `id` has, oldest first: (kind, detail).
+fn task_history(st: &State, id: i64) -> Vec<(HistoryKind, Option<String>)> {
+    let mut rows = st.history_of(TaskId(id), usize::MAX);
+    rows.reverse();
+    rows.into_iter()
+        .map(|e| (e.kind, e.detail.clone()))
+        .collect()
+}
+
+fn as_moa(st: &mut State, op: Op, now: &Now) -> Vec<Effect> {
+    let caller = CallerInfo {
+        moa_session: Some("moa".into()),
+        ..CallerInfo::default()
+    };
+    handle_checked(
+        st,
+        Input::Client {
+            conn: ConnId(1),
+            req: ReqId(1),
+            caller,
+            op,
+        },
+        now.clone(),
+    )
+}
+
+const ORDER: &str = "Order the dimmer board today?";
+
+/// The card for task 1 the tests share: #5, "start it" sets it active, "help me buy it" has
+/// no actions.
+fn order_card() -> Op {
+    card(
+        ORDER,
+        Some(1),
+        &[
+            ("start it", &["task set 1 --status active"]),
+            ("help me buy it", &[]),
+        ],
+    )
+}
+
+#[test]
+fn a_card_with_choices_is_made_and_carded() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let fx = effects(&mut st, order_card(), &now);
+    assert_eq!(
+        reply_text(&fx).unwrap(),
+        "suggestion #5: the user sees it with buttons 1 start it, 2 help me buy it, n not now"
+    );
+    let s = row(&st, 5);
+    assert_eq!(s.status, SuggestionStatus::Open);
+    assert_eq!(s.task_id, Some(TaskId(1)));
+    assert!(s.actions.is_empty());
+    assert_eq!(s.chosen, None);
+    let labels: Vec<&str> = s.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["start it", "help me buy it"]);
+    assert_eq!(s.choices[0].actions[0].line(), "task set 1 --status active");
+    assert!(s.choices[1].actions.is_empty());
+    // One commit: the row, moa's activity line and the task's `carded` row.
+    assert_eq!(persists(&fx).len(), 1);
+    assert_eq!(activity_texts(&fx), [format!("suggests #5: {ORDER}")]);
+    assert_eq!(
+        history(&fx),
+        [(1, HistoryKind::Carded, Some("#5".to_string()))]
+    );
+    assert_eq!(
+        task_history(&st, 1),
+        [(HistoryKind::Carded, Some("#5".to_string()))]
+    );
+
+    // Without a task: no history, and the labels are kept trimmed.
+    let fx = effects(
+        &mut st,
+        card("Tea or coffee?", None, &[("  tea ", &[]), ("coffee", &[])]),
+        &now,
+    );
+    assert_eq!(history(&fx), []);
+    let s = row(&st, 6);
+    assert_eq!(s.task_id, None);
+    assert_eq!(s.choices[0].label, "tea");
+}
+
+/// An old client's `suggest`, with neither `task` nor `choices`, still decodes.
+#[test]
+fn a_suggest_without_the_new_fields_decodes() {
+    let op: Op =
+        serde_json::from_str(r#"{"method":"suggest","params":{"text":"t","actions":[]}}"#).unwrap();
+    assert_eq!(
+        op,
+        Op::Suggest {
+            text: "t".into(),
+            actions: vec![],
+            task: None,
+            choices: vec![],
+        }
+    );
+    let op: Op = serde_json::from_str(
+        r#"{"method":"suggest","params":{"text":"t","task":1,"choices":[{"label":"x"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(op, card("t", Some(1), &[("x", &[])]));
+}
+
+#[test]
+fn choices_are_validated() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let ten: Vec<String> = (1..=10).map(|i| format!("choice {i}")).collect();
+    let ten: Vec<(&str, &[&str])> = ten.iter().map(|l| (l.as_str(), &[][..])).collect();
+    let nine = &ten[..9];
+    let long = "x".repeat(41);
+    let forty = "y".repeat(40);
+    let mut with_actions = card("T", None, &[("a", &[])]);
+    if let Op::Suggest { actions, .. } = &mut with_actions {
+        actions.push("note x".into());
+    }
+    let cases: Vec<(Op, String)> = vec![
+        (
+            Op::Suggest {
+                text: "T".into(),
+                actions: vec![],
+                task: Some(1),
+                choices: vec![],
+            },
+            "--task needs --choice".into(),
+        ),
+        (card("T", None, &ten), "a card has at most 9 choices".into()),
+        (card("T", None, &[("a", &[]), ("   ", &[])]), "a choice needs a label".into()),
+        (
+            card("T", None, &[("do\nthat", &[])]),
+            "choice 'do\\nthat' has a line break or control character".into(),
+        ),
+        (
+            card("T", None, &[("do\tthat", &[])]),
+            "choice 'do\\tthat' has a line break or control character".into(),
+        ),
+        (
+            card("T", None, &[(&long, &[])]),
+            format!("choice '{long}' is over 40 characters"),
+        ),
+        (
+            card("T", None, &[("12", &[])]),
+            "choice '12' can't be a number: 1-9 pick a choice by its place".into(),
+        ),
+        (
+            card("T", None, &[("N", &[])]),
+            "choice 'N' is moa's own: n and not now are always there".into(),
+        ),
+        (
+            card("T", None, &[(" Not Now ", &[])]),
+            "choice 'Not Now' is moa's own: n and not now are always there".into(),
+        ),
+        (
+            card("T", None, &[("Tea", &[]), ("tea ", &[])]),
+            "two choices are labelled 'tea'".into(),
+        ),
+        (
+            with_actions,
+            "a card with --choice has no --do of its own: each --do goes with its --choice"
+                .into(),
+        ),
+        (card("T", Some(99), &[("a", &[])]), "no task #99".into()),
+        (card("T", Some(2), &[("a", &[])]), "task #2 is closed".into()),
+        (card("T", Some(4), &[("a", &[])]), "task #4 is closed".into()),
+        (
+            card("T", Some(1), &[("a", &["note ok"]), ("b", &["rm -rf x"])]),
+            "--do 'rm -rf x': a suggestion can run moactl archive, close, group, note, project, send, set, task, term close".into(),
+        ),
+    ];
+    for (op, want) in cases {
+        let fx = effects(&mut st, op, &now);
+        assert_eq!(reply_text(&fx), Err(want.clone()));
+        assert!(persists(&fx).is_empty(), "{want}: {fx:?}");
+    }
+    assert_eq!(st.suggestions().count(), 4, "none was made");
+    // Nine choices, a 40-character label and a label with a digit in it are fine.
+    let fx = effects(&mut st, card("Nine", None, nine), &now);
+    assert!(reply_text(&fx).is_ok(), "{fx:?}");
+    let fx = effects(
+        &mut st,
+        card("Forty", None, &[(&forty, &[]), ("v2", &[])]),
+        &now,
+    );
+    assert!(reply_text(&fx).is_ok(), "{fx:?}");
+}
+
+#[test]
+fn a_new_card_for_the_task_replaces_the_open_one() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, order_card(), &now);
+    let plain = ok(&mut st, suggest("A plain thought", &[]), &now).data["id"]
+        .as_i64()
+        .unwrap();
+    let other = ok(&mut st, card("Survey?", Some(3), &[("go", &[])]), &now).data["id"]
+        .as_i64()
+        .unwrap();
+
+    let later = Now::at(UtcMs(now.wall.0 + 60_000), now.mono, now.tz.clone());
+    let fx = effects(
+        &mut st,
+        card("Order it now?", Some(1), &[("order", &[])]),
+        &later,
+    );
+    let new = row(&st, other + 1);
+    assert_eq!(
+        reply_text(&fx).unwrap(),
+        format!(
+            "suggestion #{}: the user sees it with buttons 1 order, n not now; it replaces #5",
+            new.id
+        )
+    );
+    // One commit: the old card closed as ignored, its `ignored` row, the new card and its
+    // `carded` row.
+    assert_eq!(persists(&fx).len(), 1, "{fx:?}");
+    let old = row(&st, 5);
+    assert_eq!(old.status, SuggestionStatus::Closed);
+    assert_eq!(old.result.as_deref(), Some("ignored"));
+    assert_eq!(old.resolved_at, Some(later.wall));
+    assert_eq!(
+        history(&fx),
+        [
+            (1, HistoryKind::Ignored, Some("#5".to_string())),
+            (1, HistoryKind::Carded, Some(format!("#{}", new.id))),
+        ]
+    );
+    // Another task's card and a plain suggestion stay open.
+    assert_eq!(row(&st, other).status, SuggestionStatus::Open);
+    assert_eq!(row(&st, plain).status, SuggestionStatus::Open);
+    let saved: Vec<i64> = saved_suggestions(&fx).iter().map(|s| s.id.0).collect();
+    assert_eq!(saved, [5, new.id.0]);
+
+    // The same text again is the duplicate, and closes nothing.
+    let fx = effects(
+        &mut st,
+        card("Order it now?", Some(1), &[("order", &[])]),
+        &later,
+    );
+    assert_eq!(
+        reply_text(&fx).unwrap(),
+        format!("already suggested (#{})", new.id)
+    );
+    assert!(persists(&fx).is_empty());
+    assert_eq!(row(&st, new.id.0).status, SuggestionStatus::Open);
+
+    // The same text for another task is that task's own card, not a duplicate: it is made,
+    // and replaces that task's card.
+    let fx = effects(
+        &mut st,
+        card("Order it now?", Some(3), &[("order", &[])]),
+        &later,
+    );
+    let third = row(&st, new.id.0 + 1);
+    assert_eq!(third.task_id.map(|t| t.0), Some(3));
+    assert_eq!(third.status, SuggestionStatus::Open);
+    assert_eq!(persists(&fx).len(), 1, "{fx:?}");
+    assert_eq!(row(&st, other).status, SuggestionStatus::Closed);
+    assert_eq!(row(&st, new.id.0).status, SuggestionStatus::Open);
+}
+
+#[test]
+fn choosing_runs_that_choice_only_and_writes_chose() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(
+        &mut st,
+        card(
+            ORDER,
+            Some(1),
+            &[
+                ("start it", &["task set 1 --status active"]),
+                ("note it", &["note 'board ordered' --project Lantern"]),
+            ],
+        ),
+        &now,
+    );
+    let notes = st.notes().count();
+    // By number.
+    let fx = effects(&mut st, choose(5, "1"), &now);
+    assert_eq!(reply_text(&fx).unwrap(), "chose start it: done");
+    assert_eq!(persists(&fx).len(), 1, "one commit: {fx:?}");
+    let t1 = st.tasks().find(|t| t.id == TaskId(1)).unwrap();
+    assert_eq!(t1.status, TaskStatus::Active);
+    assert_eq!(st.notes().count(), notes, "the other choice didn't run");
+    let s = row(&st, 5);
+    assert_eq!(s.status, SuggestionStatus::Accepted);
+    assert_eq!(s.chosen.as_deref(), Some("start it"));
+    assert_eq!(s.result.as_deref(), Some("done"));
+    assert_eq!(s.resolved_at, Some(now.wall));
+    assert_eq!(
+        history(&fx),
+        [(1, HistoryKind::Chose, Some("start it".to_string()))]
+    );
+    assert!(ui_texts(&fx).contains(&format!("accepted suggestion #5: {ORDER} (chose start it)")));
+
+    // By label: exact, then ignoring case.
+    ok(
+        &mut st,
+        card(
+            "Note the lease?",
+            Some(5),
+            &[("Note It", &["note 'lease replied'"]), ("skip", &[])],
+        ),
+        &now,
+    );
+    let fx = effects(&mut st, choose(6, "note it"), &now);
+    assert_eq!(reply_text(&fx).unwrap(), "chose Note It: done");
+    assert!(st.notes().any(|n| n.text == "lease replied"));
+    assert_eq!(row(&st, 6).chosen.as_deref(), Some("Note It"));
+    assert_eq!(
+        history(&fx),
+        [(5, HistoryKind::Chose, Some("Note It".to_string()))]
+    );
+    ok(
+        &mut st,
+        card("Which?", None, &[("tea", &[]), ("coffee", &[])]),
+        &now,
+    );
+    let fx = effects(&mut st, choose(7, "coffee"), &now);
+    assert_eq!(
+        reply_text(&fx).unwrap(),
+        "chose coffee: moa acts on it when it's free"
+    );
+    assert_eq!(history(&fx), [], "no task, no history");
+    let s = row(&st, 7);
+    assert_eq!(s.result.as_deref(), Some("waiting for moa"));
+
+    // Neither a place nor a label: the choices are listed.
+    ok(
+        &mut st,
+        card("Again?", None, &[("do that", &[]), ("help me buy it", &[])]),
+        &now,
+    );
+    for bad in ["3", "0", "maybe", ""] {
+        assert_eq!(
+            err(&mut st, choose(8, bad), &now),
+            "suggestion #8's choices: 1 do that, 2 help me buy it, n not now"
+        );
+    }
+}
+
+#[test]
+fn not_now_closes_a_task_card_and_is_later_without_a_task() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, order_card(), &now);
+    let fx = effects(&mut st, choose(5, "n"), &now);
+    assert_eq!(reply_text(&fx).unwrap(), "not now");
+    assert_eq!(persists(&fx).len(), 1);
+    let s = row(&st, 5);
+    assert_eq!(s.status, SuggestionStatus::Closed);
+    assert_eq!(s.result.as_deref(), Some("not now"));
+    assert_eq!(s.resolved_at, Some(now.wall));
+    assert_eq!(s.chosen, None);
+    assert_eq!(
+        history(&fx),
+        [(1, HistoryKind::NotNow, Some("#5".to_string()))]
+    );
+    assert_eq!(
+        st.tasks().find(|t| t.id == TaskId(1)).unwrap().status,
+        TaskStatus::Todo,
+        "no action ran"
+    );
+    assert!(ui_texts(&fx).contains(&format!("closed suggestion #5: {ORDER} (not now)")));
+
+    // Without a task it is today's later: it waits, and can be answered again.
+    ok(
+        &mut st,
+        card("Tea or coffee?", None, &[("tea", &[]), ("coffee", &[])]),
+        &now,
+    );
+    let fx = effects(&mut st, choose(6, "Not Now"), &now);
+    assert_eq!(reply_text(&fx).unwrap(), "later");
+    assert_eq!(history(&fx), []);
+    let s = row(&st, 6);
+    assert_eq!(s.status, SuggestionStatus::Later);
+    assert_eq!(s.result, None);
+    assert_eq!(
+        ok(&mut st, choose(6, "2"), &now).text,
+        "chose coffee: moa acts on it when it's free"
+    );
+    assert_eq!(row(&st, 6).status, SuggestionStatus::Accepted);
+}
+
+/// Review focus 2: a choice whose second action fails keeps the first, is accepted with the
+/// failure as its result, and still writes `chose`, all in one commit.
+#[test]
+fn a_failing_action_still_records_the_choice() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(
+        &mut st,
+        card(
+            ORDER,
+            Some(1),
+            &[("finish", &["task set 1 --status done", "task skip 1"])],
+        ),
+        &now,
+    );
+    let fx = effects(&mut st, choose(5, "finish"), &now);
+    let failed = "task skip 1: task #1 is done; only an open task can be skipped";
+    assert_eq!(
+        reply_text(&fx).unwrap(),
+        format!("chose finish: done; but {failed}")
+    );
+    assert_eq!(
+        st.tasks().find(|t| t.id == TaskId(1)).unwrap().status,
+        TaskStatus::Done
+    );
+    let s = row(&st, 5);
+    assert_eq!(s.status, SuggestionStatus::Accepted);
+    assert_eq!(s.chosen.as_deref(), Some("finish"));
+    assert_eq!(s.result.as_deref(), Some(failed));
+    let saved = persists(&fx);
+    assert_eq!(saved.len(), 1, "one commit: {fx:?}");
+    assert!(
+        saved[0]
+            .iter()
+            .any(|c| matches!(c, Change::Task(t) if t.id == TaskId(1)))
+    );
+    assert!(
+        history(&fx).contains(&(1, HistoryKind::Chose, Some("finish".to_string()))),
+        "{fx:?}"
+    );
+    assert!(ui_texts(&fx).contains(&format!(
+        "accepted suggestion #5: {ORDER} (chose finish) (failed: {failed})"
+    )));
+}
+
+/// Review focus 1: a card answered twice, or replaced before the answer came, refuses the
+/// second answer and writes no history twice.
+#[test]
+fn a_card_answered_twice_is_refused() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, order_card(), &now);
+    ok(&mut st, choose(5, "2"), &now);
+    for again in ["2", "1", "n"] {
+        let fx = effects(&mut st, choose(5, again), &now);
+        assert_eq!(
+            reply_text(&fx),
+            Err("suggestion #5 is already accepted".into())
+        );
+        assert!(persists(&fx).is_empty());
+    }
+    // yes, later or no on it says it's answered, not that it has choices.
+    assert_eq!(
+        err(&mut st, answer(5, Answer::Yes), &now),
+        "suggestion #5 is already accepted"
+    );
+    assert_eq!(
+        task_history(&st, 1),
+        [
+            (HistoryKind::Carded, Some("#5".to_string())),
+            (HistoryKind::Chose, Some("help me buy it".to_string())),
+        ]
+    );
+
+    // A click on a card a newer one just replaced.
+    ok(&mut st, card("Survey?", Some(3), &[("go", &[])]), &now);
+    ok(&mut st, card("Survey now?", Some(3), &[("go", &[])]), &now);
+    let fx = effects(&mut st, choose(6, "go"), &now);
+    assert_eq!(
+        reply_text(&fx),
+        Err("suggestion #6 is already closed".into())
+    );
+    assert!(persists(&fx).is_empty());
+    let kinds: Vec<HistoryKind> = task_history(&st, 3).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(
+        kinds,
+        [
+            HistoryKind::Carded,
+            HistoryKind::Ignored,
+            HistoryKind::Carded
+        ]
+    );
+}
+
+#[test]
+fn only_the_user_chooses() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, order_card(), &now);
+    for choice in ["1", "help me buy it"] {
+        let fx = as_moa(&mut st, choose(5, choice), &now);
+        assert_eq!(
+            reply_text(&fx),
+            Err("only the user chooses on a card".into())
+        );
+        assert!(persists(&fx).is_empty());
+        assert_eq!(row(&st, 5).status, SuggestionStatus::Open);
+    }
+    let fx = as_moa(&mut st, choose(5, "not now"), &now);
+    assert_eq!(reply_text(&fx).unwrap(), "not now");
+    assert_eq!(row(&st, 5).status, SuggestionStatus::Closed);
+}
+
+#[test]
+fn yes_on_a_choice_card_and_choose_on_a_plain_one_are_refused() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    ok(&mut st, order_card(), &now);
+    for a in [Answer::Yes, Answer::No, Answer::Later] {
+        let fx = effects(&mut st, answer(5, a), &now);
+        assert_eq!(
+            reply_text(&fx),
+            Err("suggestion #5 has choices: moactl suggestion answer 5 CHOICE".into())
+        );
+        assert!(persists(&fx).is_empty());
+    }
+    assert_eq!(row(&st, 5).status, SuggestionStatus::Open);
+    let fx = effects(&mut st, choose(1, "1"), &now);
+    assert_eq!(
+        reply_text(&fx),
+        Err("suggestion #1 has no choices: answer yes, later or no".into())
+    );
+    assert!(persists(&fx).is_empty());
+    assert_eq!(err(&mut st, choose(99, "1"), &now), "no suggestion #99");
+}
+
+#[test]
+fn ls_lists_choices_and_their_actions() {
+    let (b, mut st) = typical();
+    let now = b.now();
+    let before = ok(&mut st, Op::SuggestionLs(NoParams), &now).text;
+    ok(
+        &mut st,
+        card(
+            ORDER,
+            Some(1),
+            &[
+                ("start it", &["task set 1 --status active", "note 'on it'"]),
+                ("help me buy it", &[]),
+            ],
+        ),
+        &now,
+    );
+    let text = ok(&mut st, Op::SuggestionLs(NoParams), &now).text;
+    assert_eq!(
+        text,
+        format!(
+            "{before}\n#5 [open] {ORDER}  (task #1)\n  1 start it  (runs: task set 1 --status active; note 'on it')\n  2 help me buy it\n  n not now"
+        )
+    );
+}
+
+fn action(verb: &str, args: &[&str]) -> SuggestionAction {
+    SuggestionAction {
+        verb: verb.into(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+#[test]
+fn startup_flags_a_choice_action_that_no_longer_parses() {
+    let b = TypicalBrain::new();
+    let mut snap = b.snapshot();
+    let base = snap.suggestions[0].clone();
+    let with = |id: i64, choices: Vec<Choice>| Suggestion {
+        id: SuggestionId(id),
+        text: format!("Card {id}"),
+        status: SuggestionStatus::Open,
+        actions: vec![],
+        actions_raw: None,
+        actions_invalid: None,
+        result: None,
+        task_id: None,
+        choices,
+        chosen: None,
+        ..base.clone()
+    };
+    snap.suggestions.push(with(
+        10,
+        vec![
+            Choice {
+                label: "fine".into(),
+                actions: vec![action("note", &["x"])],
+            },
+            Choice {
+                label: "broken".into(),
+                actions: vec![action("rm", &["-rf", "x"])],
+            },
+            Choice {
+                label: "just say".into(),
+                actions: vec![],
+            },
+        ],
+    ));
+    snap.suggestions.push(with(
+        11,
+        vec![Choice {
+            label: "fine".into(),
+            actions: vec![action("note", &["x"])],
+        }],
+    ));
+    let d = deps(&b);
+    let mut st = State::new(BrainName::default_brain(), b.config()).with_deps(d);
+    let fx = handle_checked(&mut st, Input::Startup(Box::new(snap)), b.now());
+    let want = "an action doesn't parse as moactl";
+    assert_eq!(row(&st, 10).actions_invalid.as_deref(), Some(want));
+    assert_eq!(row(&st, 11).actions_invalid, None);
+    let flagged: Vec<i64> = saved_suggestions(&fx).iter().map(|s| s.id.0).collect();
+    assert!(
+        flagged.contains(&10) && !flagged.contains(&11),
+        "{flagged:?}"
+    );
+    let now = b.now();
+    // A flagged card's choices with actions don't run; one without, and not now, still go.
+    for choice in ["fine", "broken"] {
+        assert_eq!(
+            err(&mut st, choose(10, choice), &now),
+            "suggestion #10 can't run that choice's actions; choose another or not now"
+        );
+    }
+    assert_eq!(
+        ok(&mut st, choose(10, "just say"), &now).text,
+        "chose just say: moa acts on it when it's free"
+    );
+    // ls says so.
+    let text = ok(&mut st, Op::SuggestionLs(NoParams), &now).text;
+    assert!(
+        text.contains("#11 [open] Card 11\n  1 fine  (runs: note x)\n  n not now"),
+        "{text}"
+    );
 }

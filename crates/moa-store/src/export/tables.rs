@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use moa_core::model::{AgentKind, EventKind, SuggestionAction};
+use moa_core::model::{AgentKind, EventKind, SuggestionAction, SuggestionStatus};
 use rusqlite::{Transaction, params};
 
 use super::*;
@@ -336,7 +336,7 @@ impl Exporter<'_> {
                 params![
                     id,
                     text,
-                    status,
+                    spike_suggestion_status(status),
                     action,
                     self.local(*created),
                     self.local_opt(*resolved)
@@ -506,5 +506,15 @@ impl Exporter<'_> {
         }
         self.finish("activity", rows.len(), rows.len(), 0);
         Ok(())
+    }
+}
+
+/// A suggestion's status as the spike knows it: it has no `closed`, so a card closed without
+/// a choice goes back as `rejected`. Every other status passes through as written.
+fn spike_suggestion_status(status: &str) -> &str {
+    if status == SuggestionStatus::Closed.as_str() {
+        SuggestionStatus::Rejected.as_str()
+    } else {
+        status
     }
 }

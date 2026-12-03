@@ -8,11 +8,11 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use clap::builder::PossibleValuesParser;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use moa_core::console;
 use moa_core::layout::{LEAVES, Leaf};
 use moa_core::model::{ACTION_VERBS, SuggestionAction, TaskId};
-use moa_core::op::{ADOPT_USAGE, Answer, NoParams, Op, SLEEP_USAGE, TaskAdd, TaskSet};
+use moa_core::op::{ADOPT_USAGE, Answer, ChoiceSpec, NoParams, Op, SLEEP_USAGE, TaskAdd, TaskSet};
 use moa_core::terminals::parse_after;
 use moa_core::tmux::ids::PaneId;
 
@@ -27,6 +27,29 @@ pub struct Moactl {
 }
 
 impl Moactl {
+    /// clap's parse, then each `--do` paired with the `--choice` before it by its place on
+    /// the line ([`ArgMatches::indices_of`]), then [`Moactl::settled`]. Every parse of a
+    /// `Moactl` goes through it: clap keeps each flag's values apart, so only here is their
+    /// order known.
+    pub fn from_argv<I, T>(argv: I) -> Result<Moactl, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let mut cmd = Moactl::command();
+        let mut matches = cmd.try_get_matches_from_mut(argv)?;
+        let order = match matches.subcommand() {
+            Some(("suggest", sub)) => suggest_order(sub),
+            _ => Vec::new(),
+        };
+        let mut parsed =
+            Moactl::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut cmd))?;
+        if let Verb::Suggest { order: o, .. } = &mut parsed.verb {
+            *o = order;
+        }
+        Ok(parsed.settled())
+    }
+
     /// The parse with a `--json` that `term`'s trailing words took in (`term ls --json`,
     /// `term FOLDER --json`) given back to the global flag. A name's or a note's words are
     /// kept as they are: they may hold anything.
@@ -64,6 +87,28 @@ pub enum SuggestionOp {
     No,
     Later,
     Ls,
+    Answer,
+}
+
+/// One `--choice` or `--do` of `suggest`, in the order they were typed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Part {
+    Choice(String),
+    Do(String),
+}
+
+/// `suggest`'s `--choice` and `--do` values in argv order. The ids are the fields' names.
+fn suggest_order(sub: &ArgMatches) -> Vec<Part> {
+    let flag = |id: &str, part: fn(String) -> Part| -> Vec<(usize, Part)> {
+        match (sub.indices_of(id), sub.get_many::<String>(id)) {
+            (Some(at), Some(values)) => at.zip(values.cloned().map(part)).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut parts = flag("choices", Part::Choice);
+    parts.extend(flag("actions", Part::Do));
+    parts.sort_by_key(|(at, _)| *at);
+    parts.into_iter().map(|(_, p)| p).collect()
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -191,14 +236,30 @@ pub enum Verb {
         #[arg(long, value_name = "ID,ID")]
         blocks: Option<String>,
     },
-    /// Propose something; each --do is a button action.
+    /// Propose something. Each --do is an action of yes, or of the --choice before it;
+    /// "not now" is added.
     Suggest {
         text: String,
         #[arg(long = "do", value_name = "MOACTL-ARGS")]
         actions: Vec<String>,
+        /// The task the card coaches; it needs --choice.
+        #[arg(long, value_name = "ID")]
+        task: Option<i64>,
+        /// A button of the card, in order; the --do after it are its actions.
+        #[arg(long = "choice", value_name = "LABEL")]
+        choices: Vec<String>,
+        /// The --choice and --do in argv order, filled by [`Moactl::from_argv`].
+        #[arg(skip)]
+        order: Vec<Part>,
     },
-    /// Answer a suggestion.
-    Suggestion { op: SuggestionOp, id: Option<i64> },
+    /// Answer a suggestion: yes, later or no, or answer ID CHOICE on a card with choices.
+    #[command(override_usage = SUGGESTION_USAGE)]
+    Suggestion {
+        op: SuggestionOp,
+        id: Option<i64>,
+        /// The choice to answer with: its label or its number, or n for not now.
+        choice: Option<String>,
+    },
     /// The morning brief.
     Brief,
     /// What needs attention.
@@ -376,6 +437,11 @@ const PROJECT_USAGE: &str = "moactl project NAME [--add PATH] [--summary TEXT] |
 const PROJECT_SET_USAGE: &str =
     "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
 const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
+
+const SUGGESTION_USAGE: &str =
+    "moactl suggestion yes|later|no [ID] | suggestion answer ID CHOICE | suggestion ls";
+const SUGGESTION_ANSWER_USAGE: &str = "moactl suggestion answer ID CHOICE";
+const DO_BEFORE_CHOICE: &str = "a --do before the first --choice belongs to no choice";
 
 const SEND_USAGE: &str = "moactl send SESSION TEXT [--task ID]";
 
@@ -655,24 +721,49 @@ impl Verb {
             },
             Verb::Brief => Op::Brief(NoParams),
             Verb::Attention => Op::Attention(NoParams),
-            Verb::Suggest { text, actions } => Op::Suggest {
-                text: text.clone(),
-                actions: actions.clone(),
-            },
-            Verb::Suggestion { op, id } => match op {
-                SuggestionOp::Yes => Op::SuggestionAnswer {
+            Verb::Suggest {
+                text,
+                actions,
+                task,
+                choices,
+                order,
+            } => {
+                // With no --choice, every --do is an action of yes, as it always was.
+                let (actions, choices) = if choices.is_empty() {
+                    (actions.clone(), Vec::new())
+                } else {
+                    (Vec::new(), paired(choices, actions, order)?)
+                };
+                Op::Suggest {
+                    text: text.clone(),
+                    actions,
+                    task: *task,
+                    choices,
+                }
+            }
+            Verb::Suggestion { op, id, choice } => match (op, choice) {
+                (SuggestionOp::Answer, _) => match (id, choice) {
+                    (Some(id), Some(choice)) => Op::SuggestionChoose {
+                        id: *id,
+                        choice: choice.clone(),
+                    },
+                    _ => return usage(SUGGESTION_ANSWER_USAGE),
+                },
+                // A choice is only `answer`'s.
+                (_, Some(_)) => return usage(SUGGESTION_USAGE),
+                (SuggestionOp::Yes, None) => Op::SuggestionAnswer {
                     id: *id,
                     answer: Answer::Yes,
                 },
-                SuggestionOp::No => Op::SuggestionAnswer {
+                (SuggestionOp::No, None) => Op::SuggestionAnswer {
                     id: *id,
                     answer: Answer::No,
                 },
-                SuggestionOp::Later => Op::SuggestionAnswer {
+                (SuggestionOp::Later, None) => Op::SuggestionAnswer {
                     id: *id,
                     answer: Answer::Later,
                 },
-                SuggestionOp::Ls => Op::SuggestionLs(NoParams),
+                (SuggestionOp::Ls, None) => Op::SuggestionLs(NoParams),
             },
             Verb::Open {
                 path,
@@ -838,6 +929,36 @@ impl Verb {
     }
 }
 
+/// `suggest`'s choices, each with the `--do` that follow it. `order` is filled by
+/// [`Moactl::from_argv`]; without it, which choice a `--do` is of isn't known, and that is
+/// said rather than the actions dropped.
+fn paired(
+    choices: &[String],
+    actions: &[String],
+    order: &[Part],
+) -> Result<Vec<ChoiceSpec>, VerbError> {
+    let is_choice = |p: &&Part| matches!(p, Part::Choice(_));
+    if order.iter().filter(is_choice).count() != choices.len()
+        || order.len() != choices.len() + actions.len()
+    {
+        return usage("internal error: --choice parsed without Moactl::from_argv");
+    }
+    let mut out: Vec<ChoiceSpec> = Vec::new();
+    for part in order {
+        match part {
+            Part::Choice(label) => out.push(ChoiceSpec {
+                label: label.clone(),
+                actions: Vec::new(),
+            }),
+            Part::Do(action) => match out.last_mut() {
+                Some(choice) => choice.actions.push(action.clone()),
+                None => return usage(DO_BEFORE_CHOICE),
+            },
+        }
+    }
+    Ok(out)
+}
+
 /// Where a verb line comes from, and so which verbs it may run and how it is told no. Every
 /// source parses with the same `moactl` grammar.
 struct Source {
@@ -884,32 +1005,30 @@ fn parse_verb(a: &SuggestionAction, ctx: &VerbCtx, from: &Source) -> Result<Op, 
     let argv = ["moactl", a.verb.as_str()]
         .into_iter()
         .chain(a.args.iter().map(String::as_str));
-    let parsed = Moactl::try_parse_from(argv)
-        .map(Moactl::settled)
-        .map_err(|e| {
-            // `--help` is an `Err` whose text is the help page; its first line isn't a reason.
-            if matches!(
-                e.kind(),
-                clap::error::ErrorKind::DisplayHelp
-                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                    | clap::error::ErrorKind::DisplayVersion
-            ) {
-                return from.no_help.to_string();
+    let parsed = Moactl::from_argv(argv).map_err(|e| {
+        // `--help` is an `Err` whose text is the help page; its first line isn't a reason.
+        if matches!(
+            e.kind(),
+            clap::error::ErrorKind::DisplayHelp
+                | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                | clap::error::ErrorKind::DisplayVersion
+        ) {
+            return from.no_help.to_string();
+        }
+        let text = e.render().to_string();
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or("");
+        let first = first.strip_prefix("error: ").unwrap_or(first);
+        // A first line that ends in a colon names nothing: what it is about follows, one
+        // per line, until a blank one (the missing `<ID>`).
+        if first.ends_with(':') {
+            let what: Vec<&str> = lines.map(str::trim).take_while(|l| !l.is_empty()).collect();
+            if !what.is_empty() {
+                return format!("{first} {}", what.join(" "));
             }
-            let text = e.render().to_string();
-            let mut lines = text.lines();
-            let first = lines.next().unwrap_or("");
-            let first = first.strip_prefix("error: ").unwrap_or(first);
-            // A first line that ends in a colon names nothing: what it is about follows, one
-            // per line, until a blank one (the missing `<ID>`).
-            if first.ends_with(':') {
-                let what: Vec<&str> = lines.map(str::trim).take_while(|l| !l.is_empty()).collect();
-                if !what.is_empty() {
-                    return format!("{first} {}", what.join(" "));
-                }
-            }
-            first.to_string()
-        })?;
+        }
+        first.to_string()
+    })?;
     parsed.verb.to_op(ctx).map_err(|e| match e {
         VerbError::NotFull => from.not_full.to_string(),
         e => e.to_string(),
@@ -941,4 +1060,49 @@ pub fn parse_command(a: &SuggestionAction, cwd: Option<&Path>, home: &Path) -> R
         home: home.to_path_buf(),
     };
     parse_verb(a, &ctx, &CONSOLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `parse_verb`, the way every verb line is parsed, pairs a `--do` with its `--choice`:
+    /// no source runs `suggest` today, so a source that may run it stands in.
+    #[test]
+    fn parse_verb_pairs_choices() {
+        const ANY: Source = Source {
+            verbs: &["suggest"],
+            other_verb: |v| v.to_string(),
+            no_help: "no help",
+            not_full: "not full",
+        };
+        let a = SuggestionAction {
+            verb: "suggest".into(),
+            args: ["x", "--choice", "a", "--do", "note y", "--choice", "b"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let ctx = VerbCtx {
+            cwd: None,
+            home: PathBuf::from("/h"),
+        };
+        assert_eq!(
+            parse_verb(&a, &ctx, &ANY),
+            Ok(Op::Suggest {
+                text: "x".into(),
+                actions: vec![],
+                task: None,
+                choices: vec![
+                    ChoiceSpec {
+                        label: "a".into(),
+                        actions: vec!["note y".into()],
+                    },
+                    ChoiceSpec {
+                        label: "b".into(),
+                        actions: vec![],
+                    },
+                ],
+            })
+        );
+    }
 }

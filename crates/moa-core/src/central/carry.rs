@@ -12,11 +12,18 @@ use crate::text::one_line;
 pub const YES_MAX: usize = 500;
 
 /// The yes block (D10): your yes to each of `yeses`, suggestions with nothing to run, one
-/// line each (at most [`YES_MAX`] characters of its text), and what moa does with them.
+/// line each (at most [`YES_MAX`] characters of its text, then the choice made on a card),
+/// and what moa does with them.
 pub fn yes_text(yeses: &[&Suggestion]) -> String {
     let lines: Vec<String> = yeses
         .iter()
-        .map(|s| format!("- #{}: {}", s.id, cut_marked(&one_line(&s.text), YES_MAX)))
+        .map(|s| {
+            let mut line = format!("- #{}: {}", s.id, cut_marked(&one_line(&s.text), YES_MAX));
+            if let Some(label) = &s.chosen {
+                line.push_str(&format!(" (chose: {})", one_line(label)));
+            }
+            line
+        })
         .collect();
     format!(
         "(moa · the user said yes to your suggestion(s), not typed by the user)\n{}\n\

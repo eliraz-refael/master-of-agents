@@ -11,8 +11,10 @@ use moa_core::publish::{EventRow, FeedRow, Topic};
 use moa_core::state::EventWhat;
 use moa_view::ctx::Ctx;
 use moa_view::data::Data;
-use moa_view::fixture::{THREAD_TODAY, console_rows, lantern, permission_rows, session};
-use moa_view::line::{Line, debug_lines};
+use moa_view::fixture::{
+    THREAD_TODAY, choice_rows, console_rows, lantern, permission_rows, session,
+};
+use moa_view::line::{Line, Tone, debug_lines};
 use moa_view::text::width;
 use moa_view::views::console::{Card, ConsoleUi, ConsoleView, build, button_at};
 use moa_view::views::{self, ViewUi};
@@ -1158,6 +1160,9 @@ fn suggestion(
         result: result.map(str::to_string),
         created_at: UtcMs(1_000),
         resolved_at: None,
+        task_id: None,
+        choices: Vec::new(),
+        chosen: None,
     }
 }
 
@@ -1339,4 +1344,244 @@ fn odd_suggestion_cards_draw() {
             ("no", "/suggestion no 14"),
         ]
     );
+}
+
+/// The fixture with its coach cards ([`choice_rows`]).
+fn choosing() -> (Data, Ctx) {
+    let (mut data, ctx) = lantern();
+    choice_rows(&mut data);
+    (data, ctx)
+}
+
+/// A choice card, `id`, for `task`, with `choices` (label, and whether it runs an action).
+fn choice_card(id: i64, text: &str, task: Option<i64>, choices: &[(&str, bool)]) -> Suggestion {
+    let note = SuggestionAction {
+        verb: "note".into(),
+        args: vec!["Kite".into(), "done".into()],
+    };
+    Suggestion {
+        task_id: task.map(moa_core::model::TaskId),
+        choices: choices
+            .iter()
+            .map(|(label, acts)| moa_core::model::Choice {
+                label: label.to_string(),
+                actions: if *acts {
+                    vec![note.clone()]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect(),
+        ..suggestion(id, text, SuggestionStatus::Open, &[], None)
+    }
+}
+
+/// `cards` drawn in moa's turn, each from a `suggestion` row of its own, at `w`.
+fn cards_view(cards: Vec<Suggestion>, w: u16) -> (Data, ConsoleView) {
+    let (mut data, ctx) = lantern();
+    data.feed.clear();
+    let r = row(1, "moa", json!({"text": "A few things."}), None);
+    data.feed.insert(r.id, r);
+    for (i, s) in cards.into_iter().enumerate() {
+        let r = card_row(2 + i as i64, s.id.0, &s.text);
+        data.feed.insert(r.id, r);
+        data.suggestions.insert(s.id, s);
+    }
+    data.touch();
+    let view = build(&data, &ctx, &ConsoleUi::default(), true, w);
+    (data, view)
+}
+
+/// Coach 3: a choice card is `✦ moa suggests · #ID TITLE` (the task's), its text, and a
+/// button per choice, `1`–`9` in order, then `n not now`, which moa adds. No `yes runs:`
+/// line, and no yes, later or no. Answered, the fixture's others read `✓ chose …` and
+/// `· not now: …`.
+#[test]
+fn a_choice_card_draws_a_button_per_choice_and_not_now() {
+    let (data, ctx) = choosing();
+    for w in [40, 80] {
+        let view = build(&data, &ctx, &ConsoleUi::default(), true, w);
+        assert_fits(&view.lines, w);
+        insta::assert_snapshot!(format!("choices@{w}"), debug_lines(&view.lines));
+    }
+    let view = build(&data, &ctx, &ConsoleUi::default(), true, 80);
+    // `[n not now]` wraps onto a line of its own: the first Tab still takes the first choice.
+    assert_eq!(view.tab(0..view.lines.len(), None, false), Some(0));
+    let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
+    assert!(
+        lines.contains(&s("│ ✦ moa suggests · #5 Order copies")),
+        "{lines:#?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("yes runs")), "{lines:#?}");
+    assert_eq!(
+        pressed(&view),
+        [
+            ("1 do that", "/suggestion answer 21 1"),
+            ("2 help me buy it", "/suggestion answer 21 2"),
+            (
+                "3 something else in this project",
+                "/suggestion answer 21 3"
+            ),
+            ("n not now", "/suggestion answer 21 n"),
+        ]
+    );
+    // The head is cut to the width, never wrapped.
+    let view = build(&data, &ctx, &ConsoleUi::default(), true, 30);
+    let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
+    assert!(
+        lines.contains(&s("│ ✦ moa suggests · #5 Order co")),
+        "{lines:#?}"
+    );
+}
+
+/// Coach 3: answered choice cards: `✓ chose LABEL: TEXT` in the ok tone (with `but:` when an
+/// action failed), `· not now: TEXT` and `· replaced: TEXT` (ignored), both dim; none has a
+/// button. A not now on a card with no task left it `later`: it asks again.
+#[test]
+fn answered_choice_cards_read_chose_not_now_and_replaced() {
+    let choices = [("do that", false), ("wait", false)];
+    let answered = |id: i64, status, result: &str, chosen: Option<&str>| Suggestion {
+        status,
+        result: Some(result.into()),
+        chosen: chosen.map(str::to_string),
+        ..choice_card(id, "Order Kite's copies", Some(5), &choices)
+    };
+    let cards = vec![
+        answered(21, SuggestionStatus::Accepted, "told moa", Some("do that")),
+        answered(
+            22,
+            SuggestionStatus::Accepted,
+            "note Kite done: no project Kite",
+            Some("do that"),
+        ),
+        answered(23, SuggestionStatus::Closed, "not now", None),
+        answered(24, SuggestionStatus::Closed, "ignored", None),
+        Suggestion {
+            status: SuggestionStatus::Later,
+            ..choice_card(25, "Tidy the Harbor folder", None, &choices)
+        },
+    ];
+    let (_, view) = cards_view(cards, 80);
+    let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
+    assert_eq!(
+        lines[2..9],
+        [
+            s("│ ✓ chose do that: Order Kite's copies"),
+            s("│ ✓ chose do that: Order Kite's copies"),
+            s("│   but: note Kite done: no project Kite"),
+            s("│ · not now: Order Kite's copies"),
+            s("│ · replaced: Order Kite's copies"),
+            s("│ ✦ moa suggests · later"),
+            s("│ ┊ Tidy the Harbor folder"),
+        ],
+        "{lines:#?}"
+    );
+    let tones =
+        |i: usize| -> Vec<Tone> { view.lines[i].spans[1..].iter().map(|s| s.tone).collect() };
+    assert!(tones(2).iter().all(|t| *t == Tone::Ok), "{:?}", tones(2));
+    assert!(tones(5).iter().all(|t| *t == Tone::Dim), "{:?}", tones(5));
+    assert!(tones(6).iter().all(|t| *t == Tone::Dim), "{:?}", tones(6));
+    assert_eq!(
+        pressed(&view),
+        [
+            ("1 do that", "/suggestion answer 25 1"),
+            ("2 wait", "/suggestion answer 25 2"),
+            ("n not now", "/suggestion answer 25 n"),
+        ]
+    );
+}
+
+/// Coach 3: a card flagged `actions_invalid` gives its choices that have actions no button,
+/// and says `some choices can't run their actions`; choices without actions keep their
+/// numbers, and not now stays.
+#[test]
+fn a_flagged_choice_card_offers_only_what_can_run() {
+    let card = Suggestion {
+        actions_invalid: Some("an action doesn't parse as moactl".into()),
+        ..choice_card(
+            21,
+            "Order Kite's copies",
+            Some(5),
+            &[
+                ("do that", true),
+                ("help me buy it", false),
+                ("archive it", true),
+            ],
+        )
+    };
+    let (_, view) = cards_view(vec![card], 80);
+    let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
+    assert!(
+        lines.contains(&s("│ ┊ some choices can't run their actions")),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        pressed(&view),
+        [
+            ("2 help me buy it", "/suggestion answer 21 2"),
+            ("n not now", "/suggestion answer 21 n"),
+        ]
+    );
+}
+
+/// Review focus 5: labels as long as allowed (40 characters, and 40 cells of wide ones) at
+/// 40 columns and narrower: the buttons wrap between buttons, a label is never cut, a button
+/// that fits a line stays on one, and Tab visits each button once.
+#[test]
+fn long_labels_wrap_between_buttons_at_40_columns() {
+    let long = "ask the printer for a quote on 200 books";
+    assert_eq!(long.chars().count(), 40);
+    let wide = "設計レビュー設計レビュー設計レビュー";
+    let card = choice_card(
+        21,
+        "Order Kite's copies",
+        Some(5),
+        &[
+            ("do that", false),
+            (long, false),
+            (wide, false),
+            ("x", false),
+        ],
+    );
+    for w in (10..=80).rev() {
+        let (_, view) = cards_view(vec![card.clone()], w);
+        assert_fits(&view.lines, w);
+        if w == 40 {
+            insta::assert_snapshot!("long-choices@40", debug_lines(&view.lines));
+        }
+        let labels = [
+            "1 do that",
+            &format!("2 {long}"),
+            &format!("3 {wide}"),
+            "4 x",
+            "n not now",
+        ];
+        assert_eq!(
+            pressed(&view).iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            labels,
+            "at {w}"
+        );
+        // Room for the buttons: the width, less moa's gutter and the card's.
+        let inner = usize::from(w) - 4;
+        for (b, label) in labels.iter().enumerate() {
+            let on: Vec<(usize, String)> = view
+                .lines
+                .iter()
+                .enumerate()
+                .flat_map(|(i, l)| {
+                    l.spans
+                        .iter()
+                        .filter(|s| s.button == Some(b as u16))
+                        .map(move |s| (i, s.text.clone()))
+                })
+                .collect();
+            let drawn: String = on.iter().map(|(_, t)| t.as_str()).collect();
+            let squeeze = |t: &str| t.replace(' ', "");
+            assert_eq!(squeeze(&drawn), squeeze(&format!("[{label}]")), "at {w}");
+            let fits = width(&format!("[{label}]")) <= inner;
+            let rows: BTreeSet<usize> = on.iter().map(|(i, _)| *i).collect();
+            assert!(!fits || rows.len() == 1, "{label:?} split at {w}: {on:?}");
+        }
+        assert_eq!(view.order(0..view.lines.len()), [0, 1, 2, 3, 4], "at {w}");
+    }
 }

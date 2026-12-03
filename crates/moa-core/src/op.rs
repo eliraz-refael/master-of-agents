@@ -201,12 +201,20 @@ pub enum Op {
     Brief(NoParams),
     #[serde(rename = "attention")]
     Attention(NoParams),
+    /// A suggestion: a plain one, answered yes, later or no, running `actions` on a yes; or a
+    /// card with `choices` (and no `actions` of its own), coaching task `task` when given.
     #[serde(rename = "suggest")]
     Suggest {
         text: String,
         /// Each is a moactl action, as typed: `task set 1 --status done`.
         #[serde(default)]
         actions: Vec<String>,
+        /// The task the card coaches; it needs `choices`.
+        #[serde(default)]
+        task: Option<i64>,
+        /// The card's labelled choices, in order; "not now" is moa's own, never one of them.
+        #[serde(default)]
+        choices: Vec<ChoiceSpec>,
     },
     #[serde(rename = "suggestion.answer")]
     SuggestionAnswer {
@@ -214,6 +222,9 @@ pub enum Op {
         id: Option<i64>,
         answer: Answer,
     },
+    /// Answers card `id` with `choice`: its number (`1`-`9`), its label, or `n` / `not now`.
+    #[serde(rename = "suggestion.choose")]
+    SuggestionChoose { id: i64, choice: String },
     #[serde(rename = "suggestion.ls")]
     SuggestionLs(NoParams),
     /// The front door's handshake: answers `{"running": bool}` once moa's terminal server is
@@ -398,6 +409,16 @@ fn ask_wait_s() -> i64 {
 
 /// The most rows `console.page` returns.
 pub const PAGE_MAX: u16 = 200;
+
+/// One choice of a card, as `suggest` is given it: its label and its moactl actions, as
+/// typed.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ChoiceSpec {
+    pub label: String,
+    #[serde(default)]
+    pub actions: Vec<String>,
+}
 
 /// How a suggestion is answered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -596,6 +617,7 @@ impl Op {
         "attention",
         "suggest",
         "suggestion.answer",
+        "suggestion.choose",
         "suggestion.ls",
         "tmux.ensure",
         "ui.panel",
@@ -654,6 +676,7 @@ impl Op {
             | Op::ProjectRename { .. }
             | Op::Suggest { .. }
             | Op::SuggestionAnswer { .. }
+            | Op::SuggestionChoose { .. }
             | Op::LayoutSet { .. }
             | Op::LayoutApply { .. }
             | Op::ConsolePrompt { .. }
@@ -738,6 +761,7 @@ impl Op {
             Op::Attention(_) => "attention",
             Op::Suggest { .. } => "suggest",
             Op::SuggestionAnswer { .. } => "suggestion.answer",
+            Op::SuggestionChoose { .. } => "suggestion.choose",
             Op::SuggestionLs(_) => "suggestion.ls",
             Op::TmuxEnsure { .. } => "tmux.ensure",
             Op::UiPanel { .. } => "ui.panel",

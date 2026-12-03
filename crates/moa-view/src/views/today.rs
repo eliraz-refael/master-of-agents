@@ -87,7 +87,14 @@ pub fn build(data: &Data, ctx: &Ctx, _ui: &ViewUi, width: u16) -> Vec<Line> {
         .values()
         .filter(|s| matches!(s.status, SuggestionStatus::Open | SuggestionStatus::Later))
     {
-        let text = cut(&format!("? #{} {}", s.id.0, clean(&s.text)), width);
+        // A card with choices says so before its text, which may be cut: `y` can't answer it.
+        let choices = if s.choices.is_empty() {
+            ""
+        } else {
+            "(choices) "
+        };
+        let text = format!("? #{} {choices}{}", s.id.0, clean(&s.text));
+        let text = cut(&text, width);
         lines.push(Line::plain(text, Tone::Brain).with_item(Item::Suggestion(s.id)));
     }
     if lines.len() == before {

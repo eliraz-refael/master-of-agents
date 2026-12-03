@@ -69,7 +69,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "suggestion",
-        help: "yes|no|later ID: answer a suggestion",
+        help: "yes|no|later ID, or answer ID CHOICE: answer a suggestion",
         hidden: true,
     },
 ];

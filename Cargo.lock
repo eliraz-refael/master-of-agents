@@ -1379,7 +1379,6 @@ dependencies = [
 name = "moa-daemon"
 version = "0.1.0"
 dependencies = [
- "clap",
  "futures-util",
  "insta",
  "jiff 0.2.45",

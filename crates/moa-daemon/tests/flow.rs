@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use clap::Parser;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use moa_client::{Client, ClientError, ClientOptions, OnMismatch};
@@ -47,7 +46,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn op_of(line: &str, home: &std::path::Path) -> moa_core::op::Op {
-    let m = Moactl::try_parse_from(words(line)).unwrap_or_else(|e| panic!("{line}: {e}"));
+    let m = Moactl::from_argv(words(line)).unwrap_or_else(|e| panic!("{line}: {e}"));
     let ctx = VerbCtx {
         cwd: Some(home.to_path_buf()),
         home: home.to_path_buf(),

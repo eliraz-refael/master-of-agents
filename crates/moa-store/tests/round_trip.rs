@@ -370,6 +370,102 @@ fn export_spike_ignores_coach_data() {
     assert_eq!(coach_tables, 0);
 }
 
+/// The spike has no `closed` status, no task link and no choices: a closed card exports as
+/// rejected, choices (and the label chosen) are dropped, and top-level actions export as today.
+#[test]
+fn closed_exports_as_rejected_and_drops_choices() {
+    use moa_core::model::{
+        CLOSED_IGNORED, CLOSED_NOT_NOW, Choice, Suggestion, SuggestionAction, SuggestionId,
+        SuggestionStatus,
+    };
+    let mut rig = typical();
+    let task = rig.store.load_snapshot().unwrap().tasks[0].id;
+    let act = |verb: &str, args: &[&str]| SuggestionAction {
+        verb: verb.into(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+    };
+    let choices = vec![
+        Choice {
+            label: "do that".into(),
+            actions: Vec::new(),
+        },
+        Choice {
+            label: "help me buy it".into(),
+            actions: vec![act("note", &["buy oil"])],
+        },
+    ];
+    let card = |id: i64, status: SuggestionStatus, result: &str| Suggestion {
+        id: SuggestionId(id),
+        text: format!("card {id}"),
+        status,
+        actions: Vec::new(),
+        actions_raw: None,
+        actions_invalid: None,
+        result: Some(result.into()),
+        created_at: NOW,
+        resolved_at: Some(NOW),
+        task_id: Some(task),
+        choices: choices.clone(),
+        chosen: None,
+    };
+    rig.store
+        .apply(&[
+            Change::Suggestion(card(901, SuggestionStatus::Closed, CLOSED_NOT_NOW)),
+            Change::Suggestion(card(902, SuggestionStatus::Closed, CLOSED_IGNORED)),
+            Change::Suggestion(Suggestion {
+                chosen: Some("help me buy it".into()),
+                ..card(903, SuggestionStatus::Accepted, "done")
+            }),
+            // A plain card closed: its own actions still export.
+            Change::Suggestion(Suggestion {
+                actions: vec![act("archive", &["Lantern"])],
+                choices: Vec::new(),
+                ..card(904, SuggestionStatus::Closed, CLOSED_NOT_NOW)
+            }),
+        ])
+        .unwrap();
+    rig.export().unwrap();
+
+    let out = open_ro(&rig.out);
+    let row = |id: i64| -> (String, Option<String>) {
+        out.query_row(
+            "SELECT status, action FROM suggestions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(row(901), ("rejected".to_string(), None));
+    assert_eq!(row(902), ("rejected".to_string(), None));
+    assert_eq!(row(903), ("accepted".to_string(), None));
+    assert_eq!(
+        row(904),
+        (
+            "rejected".to_string(),
+            Some(r#"["archive Lantern"]"#.to_string())
+        )
+    );
+    let columns: Vec<String> = out
+        .prepare("SELECT name FROM pragma_table_info('suggestions')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for c in ["task_id", "choices", "chosen"] {
+        assert!(!columns.iter().any(|x| x == c), "suggestions has {c}");
+    }
+    // No row leaves with a status the spike doesn't know: only its four are exported.
+    let statuses: i64 = out
+        .query_row(
+            "SELECT count(*) FROM suggestions WHERE status NOT IN ('open', 'accepted', 'rejected', 'later')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(statuses, 0);
+}
+
 #[test]
 fn bindings_win_over_spike_panes() {
     let rig = typical();

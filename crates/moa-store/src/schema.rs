@@ -3,7 +3,7 @@
 use rusqlite_migration::{M, Migrations};
 
 /// The schema version this build writes (the number of migrations).
-pub const SCHEMA_VERSION: usize = 2;
+pub const SCHEMA_VERSION: usize = 3;
 
 /// Every migration, oldest first. Under P6, `0001_v1.sql` was edited in place until the
 /// switch-over; since then, changes are new, additive files, and 0001 is never edited.
@@ -12,5 +12,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("sql/0001_v1.sql")),
         // The task coach: steps, last movement, look dates, hints, history, blocks.
         M::up(include_str!("sql/0002_coach.sql")),
+        // Cards with choices: a suggestion's task, its choices and the label chosen.
+        M::up(include_str!("sql/0003_choices.sql")),
     ])
 }

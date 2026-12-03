@@ -246,8 +246,7 @@ fn a_v1_db_with_tasks_migrates_and_backfills_moved_at() {
     }
 
     let store = Store::open(&db, &backups).unwrap();
-    assert_eq!(user_version(&store), 2);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(user_version(&store), SCHEMA_VERSION as i64);
 
     let mut stmt = store
         .conn()
@@ -273,13 +272,64 @@ fn a_v1_db_with_tasks_migrates_and_backfills_moved_at() {
         .unwrap();
     assert_eq!((look_at, hint), (None, None));
 
-    let backup = backups.join("pre-v2.db");
+    let backup = backups.join(format!("pre-v{SCHEMA_VERSION}.db"));
     assert!(backup.exists(), "{}", backup.display());
     let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 1);
+}
+
+/// A brain at version 2, as the task coach's first PR left it.
+fn a_v2_db(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(include_str!("../src/sql/0001_v1.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../src/sql/0002_coach.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 2).unwrap();
+}
+
+#[test]
+fn a_v2_database_opens_as_v3_with_plain_suggestions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("moa.db");
+    let backups = dir.path().join("backups");
+    a_v2_db(&db);
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO suggestions (id, text, status, actions, result, created_at, resolved_at)
+               VALUES (1, 'tidy up', 'accepted', '[{\"verb\":\"note\",\"args\":[\"x\"]}]', 'done', 10, 11);
+             INSERT INTO suggestions (id, text, created_at) VALUES (2, 'rest', 20);",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db, &backups).unwrap();
+    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(user_version(&store), 3);
+    let snap = store.load_snapshot().unwrap();
+    assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
+    assert_eq!(snap.suggestions.len(), 2);
+    for s in &snap.suggestions {
+        assert_eq!(s.task_id, None, "#{}", s.id.0);
+        assert!(s.choices.is_empty(), "#{}", s.id.0);
+        assert_eq!(s.chosen, None, "#{}", s.id.0);
+    }
+    assert_eq!(snap.suggestions[0].actions.len(), 1);
+    assert_eq!(
+        snap.suggestions[0].chosen_actions(),
+        &snap.suggestions[0].actions[..]
+    );
+
+    let backup = backups.join("pre-v3.db");
+    let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
 }
 
 #[test]

@@ -66,7 +66,8 @@ pub struct Span {
     /// Drawn with its colours swapped: the strip's flash.
     pub reversed: bool,
     /// The button it draws, as an index into its view's buttons; a button's span is never
-    /// split across lines.
+    /// split across lines. A button wider than its line (a choice card's, in the console)
+    /// is drawn as a span on each of its lines, each holding the same index.
     pub button: Option<u16>,
 }
 

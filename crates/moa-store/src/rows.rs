@@ -27,6 +27,7 @@ const R_TASK_PRIORITY: &str = "priority isn't a known one; loaded as none";
 const R_SESSION_REF: &str = "session_id isn't a session id; loaded as none";
 const R_SUGG_STATUS: &str = "status isn't a known one; loaded as open";
 const R_SUGG_ACTIONS: &str = "actions isn't a list of actions; loaded as no actions";
+const R_SUGG_CHOICES: &str = "choices isn't a list of choices; loaded as no choices";
 const R_AGENT_KIND: &str = "agent_kind isn't a known one; loaded as claude";
 const R_LIFECYCLE: &str = "lifecycle isn't a known one; loaded as ended";
 const R_ACTIVITY: &str = "activity isn't a known one; loaded as idle";
@@ -318,6 +319,9 @@ pub(crate) const SUGGESTIONS: &[&str] = &[
     "result",
     "created_at",
     "resolved_at",
+    "task_id",
+    "choices",
+    "chosen",
 ];
 
 pub(crate) fn suggestion(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Suggestion {
@@ -326,6 +330,13 @@ pub(crate) fn suggestion(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Suggestion {
         None => Vec::new(),
         Some(a) => serde_json::from_str(&a).unwrap_or_else(|_| {
             f.0.push(R_SUGG_ACTIONS);
+            Vec::new()
+        }),
+    };
+    let choices = match r.text_cow("choices") {
+        None => Vec::new(),
+        Some(c) => serde_json::from_str(&c).unwrap_or_else(|_| {
+            f.0.push(R_SUGG_CHOICES);
             Vec::new()
         }),
     };
@@ -343,6 +354,9 @@ pub(crate) fn suggestion(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Suggestion {
         result: txt(r, "result"),
         created_at: ms(r, "created_at"),
         resolved_at: ms_opt(r, "resolved_at"),
+        task_id: r.int("task_id").map(TaskId),
+        choices,
+        chosen: txt(r, "chosen"),
     };
     f.finish(notes, || Change::Suggestion(s.clone()));
     s
@@ -874,6 +888,7 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
         }
         Change::Suggestion(s) => {
             let actions = serde_json::to_string(&s.actions).unwrap_or_else(|_| "[]".into());
+            let choices = serde_json::to_string(&s.choices).unwrap_or_else(|_| "[]".into());
             tx.prepare_cached(&upsert("suggestions", SUGGESTIONS, &["id"]))?
                 .execute(params![
                     s.id.0,
@@ -884,7 +899,10 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     s.actions_invalid,
                     s.result,
                     s.created_at.0,
-                    ms_n(s.resolved_at)
+                    ms_n(s.resolved_at),
+                    s.task_id.map(|t| t.0),
+                    choices,
+                    s.chosen
                 ])?;
         }
         Change::Session(s) => {

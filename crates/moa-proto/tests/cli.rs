@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use moa_core::model::{SuggestionAction, TaskId};
-use moa_core::op::{Answer, NoParams, Op, TaskAdd, TaskSet};
+use moa_core::op::{Answer, ChoiceSpec, NoParams, Op, TaskAdd, TaskSet};
 use moa_proto::cli::{Moactl, VERB_NAMES, VerbCtx, parse_action, parse_command};
 
 fn ctx() -> VerbCtx {
@@ -15,7 +15,7 @@ fn ctx() -> VerbCtx {
 fn parse(argv: &[&str]) -> Moactl {
     let mut v = vec!["moactl"];
     v.extend_from_slice(argv);
-    Moactl::try_parse_from(v).unwrap().settled()
+    Moactl::from_argv(v).unwrap()
 }
 
 fn op(argv: &[&str]) -> Op {
@@ -63,7 +63,9 @@ fn spike_style_invocations_parse() {
         ]),
         Op::Suggest {
             text: "Close it?".into(),
-            actions: vec!["task set 1 --status done".into(), "note x".into()]
+            actions: vec!["task set 1 --status done".into(), "note x".into()],
+            task: None,
+            choices: vec![],
         }
     );
     assert_eq!(
@@ -161,14 +163,18 @@ fn suggest_and_suggestion_map_to_their_ops() {
         ]),
         Op::Suggest {
             text: "Close it?".into(),
-            actions: vec!["task set 1 --status done".into(), "note x".into()]
+            actions: vec!["task set 1 --status done".into(), "note x".into()],
+            task: None,
+            choices: vec![],
         }
     );
     assert_eq!(
         op(&["suggest", "Just text"]),
         Op::Suggest {
             text: "Just text".into(),
-            actions: vec![]
+            actions: vec![],
+            task: None,
+            choices: vec![],
         }
     );
     for (word, answer) in [
@@ -189,6 +195,170 @@ fn suggest_and_suggestion_map_to_their_ops() {
         );
     }
     assert_eq!(op(&["suggestion", "ls"]), Op::SuggestionLs(NoParams));
+}
+
+fn choice(label: &str, actions: &[&str]) -> ChoiceSpec {
+    ChoiceSpec {
+        label: label.into(),
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+/// Each `--do` is an action of the `--choice` before it, by its place on the line; a choice
+/// may have none. Inferred prefixes and `=` forms pair the same way.
+#[test]
+fn suggest_pairs_each_do_with_its_choice() {
+    assert_eq!(
+        op(&[
+            "suggest",
+            "Solder the lantern?",
+            "--task",
+            "7",
+            "--choice",
+            "do that",
+            "--do",
+            "task set 7 --status doing",
+            "--do",
+            "note started",
+            "--choice",
+            "help me buy it",
+            "--choice",
+            "skip it",
+            "--do",
+            "task skip 7",
+        ]),
+        Op::Suggest {
+            text: "Solder the lantern?".into(),
+            actions: vec![],
+            task: Some(7),
+            choices: vec![
+                choice("do that", &["task set 7 --status doing", "note started"]),
+                choice("help me buy it", &[]),
+                choice("skip it", &["task skip 7"]),
+            ],
+        }
+    );
+    assert_eq!(
+        op(&[
+            "suggest",
+            "x",
+            "--cho=a",
+            "--d",
+            "note y",
+            "--choice",
+            "b",
+            "--do=note z",
+        ]),
+        Op::Suggest {
+            text: "x".into(),
+            actions: vec![],
+            task: None,
+            choices: vec![choice("a", &["note y"]), choice("b", &["note z"])],
+        }
+    );
+    // A parse that skipped `from_argv` doesn't know which choice a `--do` is of: it says so
+    // rather than drop the actions.
+    let skipped =
+        Moactl::try_parse_from(["moactl", "suggest", "x", "--choice", "a", "--do", "note y"])
+            .unwrap()
+            .verb
+            .to_op(&ctx())
+            .unwrap_err()
+            .to_string();
+    assert!(skipped.contains("internal error"), "{skipped}");
+}
+
+#[test]
+fn a_do_before_the_first_choice_is_refused() {
+    let no_choice = "a --do before the first --choice belongs to no choice";
+    assert_eq!(
+        err(&["suggest", "x", "--do", "note y", "--choice", "a"]),
+        no_choice
+    );
+    assert_eq!(
+        err(&[
+            "suggest", "x", "--do", "note y", "--choice", "a", "--do", "note z"
+        ]),
+        no_choice
+    );
+}
+
+/// No `--choice`: today's suggestion, with its top-level actions. `--task` alone reaches the
+/// core, which refuses it.
+#[test]
+fn plain_suggest_is_unchanged() {
+    assert_eq!(
+        op(&["suggest", "x", "--do", "note a", "--do", "note b"]),
+        Op::Suggest {
+            text: "x".into(),
+            actions: vec!["note a".into(), "note b".into()],
+            task: None,
+            choices: vec![],
+        }
+    );
+    assert_eq!(
+        op(&["suggest", "x", "--task", "3"]),
+        Op::Suggest {
+            text: "x".into(),
+            actions: vec![],
+            task: Some(3),
+            choices: vec![],
+        }
+    );
+    use clap::CommandFactory;
+    let top = Moactl::command().render_help().to_string();
+    assert!(
+        top.contains(
+            "Each --do is an action of yes, or of the --choice before it; \"not now\" is added"
+        ),
+        "{top}"
+    );
+}
+
+#[test]
+fn suggestion_answer_takes_a_label_or_a_number() {
+    for choice in ["2", "n", "not now", "do that", "Do That"] {
+        assert_eq!(
+            op(&["suggestion", "answer", "4", choice]),
+            Op::SuggestionChoose {
+                id: 4,
+                choice: choice.into()
+            }
+        );
+    }
+    let usage = "moactl suggestion answer ID CHOICE";
+    assert_eq!(err(&["suggestion", "answer", "4"]), usage);
+    assert_eq!(err(&["suggestion", "answer"]), usage);
+    // A choice is only `answer`'s.
+    assert_eq!(
+        err(&["suggestion", "yes", "4", "2"]),
+        "moactl suggestion yes|later|no [ID] | suggestion answer ID CHOICE | suggestion ls"
+    );
+}
+
+/// The console card's buttons send `/suggestion answer ID KEY`; a suggestion can't make a
+/// suggestion, and is told so, not given an internal error.
+#[test]
+fn console_answers_a_card_and_actions_cannot_suggest() {
+    for key in ["1", "9", "n"] {
+        assert_eq!(
+            cmd(None, "suggestion", &["answer", "4", key]),
+            Ok(Op::SuggestionChoose {
+                id: 4,
+                choice: key.into()
+            })
+        );
+    }
+    assert_eq!(
+        cmd(None, "suggestion", &["answer", "4"]).unwrap_err(),
+        "moactl suggestion answer ID CHOICE"
+    );
+    let wl = "a suggestion can run moactl archive, close, group, note, project, send, set, task, term close";
+    assert_eq!(
+        act("suggest", &["x", "--choice", "a", "--do", "note y"]).unwrap_err(),
+        wl
+    );
+    assert_eq!(act("suggestion", &["answer", "4", "1"]).unwrap_err(), wl);
 }
 
 /// A minimal valid command line for each verb.

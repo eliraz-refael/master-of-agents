@@ -85,9 +85,17 @@ pub(crate) fn run(
         }
         Op::Brief(_) => read::brief(state, now),
         Op::Attention(_) => read::attention(state, now),
-        Op::Suggest { text, actions } => suggestions::suggest(state, tx, now, &text, &actions),
+        Op::Suggest {
+            text,
+            actions,
+            task,
+            choices,
+        } => suggestions::suggest(state, tx, now, &text, &actions, task, &choices),
         Op::SuggestionAnswer { id, answer } => {
             suggestions::answer(state, tx, caller, now, id, answer, logs)
+        }
+        Op::SuggestionChoose { id, choice } => {
+            suggestions::choose(state, tx, caller, now, id, &choice, logs)
         }
         Op::SuggestionLs(_) => suggestions::ls(state),
         Op::TermName { target, name } => term::name(state, tx, &target, &name),

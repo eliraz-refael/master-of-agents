@@ -14,7 +14,9 @@ use moa_core::UtcMs;
 use moa_core::central::feed::kind;
 use moa_core::central::wire::PermKind;
 use moa_core::console::{COMMANDS, permission_args};
-use moa_core::model::{SessionId, SuggestionId, SuggestionStatus, YES_DONE, YES_TOLD, YES_WAITING};
+use moa_core::model::{
+    CLOSED_IGNORED, SessionId, SuggestionId, SuggestionStatus, YES_DONE, YES_TOLD, YES_WAITING,
+};
 use moa_core::op::PermAnswer;
 use moa_core::publish::{EventRow, FeedRow, MoaRow};
 use moa_core::state::EventWhat;
@@ -212,25 +214,33 @@ pub struct ConsoleView {
     /// Each row drawn, by id, with its first own line (after a separator or a turn's header
     /// before it): both in order.
     pub starts: Vec<(i64, usize)>,
+    /// The first line of each thing drawn (a row, a run of tool calls, a session's line, a
+    /// command's card, an error), in order: the first Tab takes the first button of the
+    /// newest one in sight with any.
+    pub blocks: Vec<usize>,
 }
 
 impl ConsoleView {
     /// The buttons Tab walks (F26), as indexes into `buttons`: those of the `visible` lines
-    /// in reading order (top to bottom, left to right), then the bar's, left to right.
+    /// in reading order (top to bottom, left to right), then the bar's, left to right; a
+    /// button drawn over several lines once, where it starts.
     pub fn order(&self, visible: Range<usize>) -> Vec<u16> {
         let from = visible.start.min(self.lines.len());
         let to = visible.end.min(self.lines.len()).max(from);
+        let mut seen = BTreeSet::new();
         self.lines[from..to]
             .iter()
             .chain(&self.bar)
             .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
+            .filter(|b| seen.insert(*b))
             .collect()
     }
 
     /// The button Tab (BTab when `back`) goes to from `from` (F26): the next in
     /// [`order`](ConsoleView::order), wrapping at both ends. From none, or one out of sight,
-    /// the newest visible text button (the first on the lowest line with one), else the
-    /// bar's first.
+    /// the newest visible text button: the first in sight of the newest thing drawn (a row,
+    /// a card…, [`blocks`](ConsoleView::blocks)) with one in sight, so a card whose buttons
+    /// wrap gives its first, never its last. Else the bar's first.
     pub fn tab(&self, visible: Range<usize>, from: Option<u16>, back: bool) -> Option<u16> {
         let order = self.order(visible.clone());
         let n = order.len();
@@ -240,10 +250,15 @@ impl ConsoleView {
             None => {
                 let from = visible.start.min(self.lines.len());
                 let to = visible.end.min(self.lines.len()).max(from);
-                let newest = self.lines[from..to]
-                    .iter()
-                    .rev()
-                    .find_map(|l| l.spans.iter().find_map(|s| s.button));
+                let first = |l: &Line| l.spans.iter().find_map(|s| s.button);
+                let newest = (from..to).rev().find(|i| first(&self.lines[*i]).is_some());
+                let newest = newest.and_then(|lowest| {
+                    let block = self.blocks.partition_point(|b| *b <= lowest);
+                    let top = block
+                        .checked_sub(1)
+                        .map_or(from, |i| self.blocks[i].max(from));
+                    self.lines[top..=lowest].iter().find_map(first)
+                });
                 newest.or_else(|| order.first().copied())
             }
         }
@@ -534,12 +549,38 @@ fn suggestion_line(word: &str, id: i64) -> String {
     format!("/suggestion {word} {id}")
 }
 
-/// The suggestion `line` answers, when it is a [`suggestion_line`].
+/// Whether `c` answers a choice card (coach 3): `1`–`9` for its choices in order, `n` for
+/// not now.
+pub fn choice_key(c: char) -> bool {
+    matches!(c, '1'..='9' | 'n')
+}
+
+/// The line a choice card's button, or its key, sends: `/suggestion answer ID KEY`, KEY a
+/// [`choice_key`].
+pub fn choice_line(id: i64, key: char) -> String {
+    format!("/suggestion answer {id} {key}")
+}
+
+/// The choice card `line` answers, when it is a [`choice_line`].
+pub fn choice_answer(line: &str) -> Option<i64> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let ["/suggestion", "answer", id, key] = &words[..] else {
+        return None;
+    };
+    let mut chars = key.chars();
+    let one_key = chars.next().is_some_and(choice_key) && chars.next().is_none();
+    if !one_key {
+        return None;
+    }
+    id.parse().ok()
+}
+
+/// The suggestion `line` answers, when it is a [`suggestion_line`] or a [`choice_line`].
 pub fn suggestion_answer(line: &str) -> Option<i64> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match &words[..] {
         ["/suggestion", "yes" | "later" | "no", id] => id.parse().ok(),
-        _ => None,
+        _ => choice_answer(line),
     }
 }
 
@@ -842,6 +883,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ConsoleUi, up: bool, width: u16) -> Co
         held: Vec::new(),
         last: Last::Nothing,
         starts: Vec::new(),
+        blocks: Vec::new(),
     };
     let entries = entries(data, ui);
     let mut i = 0;
@@ -871,6 +913,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ConsoleUi, up: bool, width: u16) -> Co
         bar,
         buttons: draw.buttons,
         starts: draw.starts,
+        blocks: draw.blocks,
     };
     view.set_focus(ui.focus);
     view
@@ -1000,6 +1043,8 @@ struct Draw<'a> {
     /// Each row drawn, by id, with its first own line: after what [`Draw::enter`] draws
     /// before it, which a page arriving can change (F15).
     starts: Vec<(i64, usize)>,
+    /// [`ConsoleView::blocks`].
+    blocks: Vec<usize>,
 }
 
 impl<'a> Draw<'a> {
@@ -1008,6 +1053,7 @@ impl<'a> Draw<'a> {
             Entry::Row(row) => {
                 self.enter(row);
                 self.starts.push((row.id, self.lines.len()));
+                self.blocks.push(self.lines.len());
                 if row.kind != kind::YOU {
                     let lines = self.row(row, self.room());
                     self.push_row(lines);
@@ -1055,6 +1101,8 @@ impl<'a> Draw<'a> {
 
     /// A session's line, a card or an error, at its place between turns.
     fn other(&mut self, entry: &Entry<'a>) {
+        // Before the blank line above it, which has no button.
+        self.blocks.push(self.lines.len());
         match entry {
             Entry::Row(_) => {}
             Entry::Event(f) => self.session(f),
@@ -1083,6 +1131,7 @@ impl<'a> Draw<'a> {
         self.enter(first);
         let at = self.lines.len();
         self.starts.extend(run.iter().map(|r| (r.id, at)));
+        self.blocks.push(at);
         let hidden = run.len().saturating_sub(TOOLS_SHOWN);
         if hidden > 0 {
             let calls = if hidden == 1 { "call" } else { "calls" };
@@ -1399,12 +1448,16 @@ impl<'a> Draw<'a> {
     }
 
     /// moa's suggestion (D7, D10), as the suggestions topic has it now: answered anywhere,
-    /// it is redrawn. Open or later: `✦ moa suggests` (` · later`), its text as Markdown
-    /// behind the card's gutter, what yes runs (or that it can't run its actions), and
-    /// `[yes] [later] [no]`, with no `[yes]` when it can't. Answered: `✓ yes: <text>`, with
-    /// `but: <result>` unless that is one of [`YES_WENT_WELL`]; `✗ no: <text>`. One the topic
-    /// hasn't got, or whose status this build doesn't know: `✦ suggestion #N: <text>`, the
-    /// row's text. `None` without an id, or without a text from either.
+    /// it is redrawn. Open or later: `✦ moa suggests` (` · #ID TITLE`, its task's, cut to the
+    /// width; ` · later`), its text as Markdown behind the card's gutter, then its buttons. A
+    /// plain card says what yes runs (or that it can't run its actions) over `[yes] [later]
+    /// [no]`, with no `[yes]` when it can't. A choice card (coach 3) has a button per choice,
+    /// `[1 LABEL]` to `[9 LABEL]`, then `[n not now]`; flagged, its choices that run actions
+    /// have none, and a line says so. Answered: `✓ yes: <text>` or `✓ chose LABEL: <text>`,
+    /// with `but: <result>` unless that is one of [`YES_WENT_WELL`]; `✗ no: <text>`; closed,
+    /// `· not now: <text>` or `· replaced: <text>`. One the topic hasn't got, or whose status
+    /// this build doesn't know: `✦ suggestion #N: <text>`, the row's text. `None` without an
+    /// id, or without a text from either.
     fn suggestion(&mut self, row: &FeedRow, room: usize) -> Option<Vec<Line>> {
         let id = row.body.get("id")?.as_i64()?;
         let Some(s) = self.data.suggestions.get(&SuggestionId(id)) else {
@@ -1418,7 +1471,11 @@ impl<'a> Draw<'a> {
             SuggestionStatus::Later => true,
             SuggestionStatus::Accepted => {
                 let ok = |t: &str| Span::new(t, Tone::Ok);
-                let mut lines = hanging(ok("✓ "), vec![ok(&format!("yes: {text}"))], room);
+                let said = match s.chosen.as_deref() {
+                    Some(label) => format!("chose {}: {text}", clean(label)),
+                    None => format!("yes: {text}"),
+                };
+                let mut lines = hanging(ok("✓ "), vec![ok(&said)], room);
                 let result = s.result.as_deref().map(clean);
                 if let Some(but) = result.filter(|r| !YES_WENT_WELL.contains(&r.as_str())) {
                     let but = vec![dim(&format!("but: {but}"))];
@@ -1429,19 +1486,61 @@ impl<'a> Draw<'a> {
             SuggestionStatus::Rejected => {
                 return Some(hanging(dim("✗ "), vec![dim(&format!("no: {text}"))], room));
             }
+            SuggestionStatus::Closed => {
+                let why = if s.result.as_deref() == Some(CLOSED_IGNORED) {
+                    "replaced"
+                } else {
+                    "not now"
+                };
+                return Some(hanging(
+                    dim("· "),
+                    vec![dim(&format!("{why}: {text}"))],
+                    room,
+                ));
+            }
         };
         let brain = |t: &str| Span::new(t, Tone::Brain);
+        let lead = brain("✦ ");
         let mut head = vec![brain("moa suggests")];
+        if let Some(task) = s.task_id {
+            let title = self.data.tasks.get(&task).map(|t| clean(&t.title));
+            let named = title.map_or_else(|| format!("#{task}"), |t| format!("#{task} {t}"));
+            head.extend([dim(" · "), Span::new(named, Tone::Text)]);
+        }
         if later {
             head.push(dim(" · later"));
         }
-        let mut lines = self.carded(brain("✦ "), head, &s.text, room);
+        if s.task_id.is_some() {
+            head = cut_spans(head, room.saturating_sub(width(&lead.text)));
+        }
+        let mut lines = self.carded(lead, head, &s.text, room);
         if room <= width(CARD_GUTTER) {
             return Some(lines);
         }
         let inner = room - width(CARD_GUTTER);
         let mut card = Vec::new();
         let runs = s.actions_invalid.is_none();
+        if !s.choices.is_empty() {
+            if !runs {
+                let why = dim("some choices can't run their actions");
+                card.push(Line::new(cut_spans(vec![why], inner)));
+            }
+            if !self.pressed.contains_key(&id) {
+                // Numbered in the card's order: a choice without a button keeps its number.
+                let numbered = s.choices.iter().zip('1'..='9');
+                let choices = numbered.filter(|(c, _)| runs || c.actions.is_empty());
+                let buttons = choices
+                    .map(|(c, key)| (format!("{key} {}", c.label), key))
+                    .chain([("n not now".to_string(), 'n')])
+                    .map(|(label, key)| Button {
+                        label,
+                        command: choice_line(id, key),
+                    });
+                card.extend(self.wrapped_buttons(buttons, inner));
+            }
+            lines.extend(behind(CARD_GUTTER, card));
+            return Some(lines);
+        }
         if !runs {
             card.push(Line::new(cut_spans(
                 vec![dim("yes can't run its actions")],
@@ -1482,6 +1581,50 @@ impl<'a> Draw<'a> {
             }
         }
         spans
+    }
+
+    /// `buttons` as lines `w` cells wide, a space apart: one that fits a line moves whole to
+    /// the next when it doesn't fit beside the others, and one wider than a line takes lines
+    /// of its own, its label wrapped, never cut (a choice's label can be 40 characters).
+    fn wrapped_buttons(
+        &mut self,
+        buttons: impl IntoIterator<Item = Button>,
+        w: usize,
+    ) -> Vec<Line> {
+        let mut rows: Vec<Vec<Span>> = Vec::new();
+        let mut run: Vec<Span> = Vec::new();
+        for button in buttons {
+            let Some(span) = button_span(&mut self.buttons, button, false) else {
+                continue;
+            };
+            if width(&span.text) <= w {
+                if !run.is_empty() {
+                    run.push(Span::new(" ", Tone::Text));
+                }
+                run.push(span);
+                continue;
+            }
+            if !run.is_empty() {
+                rows.extend(wrap_spans(&std::mem::take(&mut run), w));
+            }
+            let index = span.button;
+            let label = Span {
+                button: None,
+                ..span.clone()
+            };
+            for row in wrap_spans(&[label], w) {
+                let text: String = row.iter().map(|s| s.text.as_str()).collect();
+                rows.push(vec![Span {
+                    text,
+                    button: index,
+                    ..span.clone()
+                }]);
+            }
+        }
+        if !run.is_empty() {
+            rows.extend(wrap_spans(&run, w));
+        }
+        rows.into_iter().map(Line::new).collect()
     }
 
     /// `lead` and `head`, then `text` as Markdown behind the card's gutter, `w` cells wide

@@ -9,9 +9,9 @@ use moa_core::UtcMs;
 use moa_core::config::Form;
 use moa_core::live::DisplayState;
 use moa_core::model::{
-    Activity, ActivityId, ActivityRow, ActivityWho, AgentKind, Group, Lifecycle, Location,
-    Priority, Project, ProjectId, ProjectStatus, Session, SessionId, Suggestion, SuggestionId,
-    SuggestionStatus, Task, TaskId, TaskStatus, Who,
+    Activity, ActivityId, ActivityRow, ActivityWho, AgentKind, Choice, Group, Lifecycle, Location,
+    Priority, Project, ProjectId, ProjectStatus, Session, SessionId, Suggestion, SuggestionAction,
+    SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus, Who,
 };
 use moa_core::panel::View;
 use moa_core::publish::{BrainRow, EventRow, FeedRow, LayoutRow, MoaRow, TermRow};
@@ -285,7 +285,22 @@ fn project() -> impl Strategy<Value = Project> {
         )
 }
 
+/// A suggestion in any status: plain, or with 0 to 10 choices of odd labels (some running
+/// an action; a 10th, which the core refuses, gets no button), for a task or none (some not
+/// in the data), flagged or not, with any label chosen.
 fn suggestion() -> impl Strategy<Value = Suggestion> {
+    let action = SuggestionAction {
+        verb: s("note"),
+        args: vec![s("Kite"), s("x")],
+    };
+    let choice = (text(), any::<bool>()).prop_map(move |(label, acts)| Choice {
+        label,
+        actions: if acts {
+            vec![action.clone()]
+        } else {
+            Vec::new()
+        },
+    });
     (
         text(),
         select(vec![
@@ -293,21 +308,33 @@ fn suggestion() -> impl Strategy<Value = Suggestion> {
             SuggestionStatus::Accepted,
             SuggestionStatus::Rejected,
             SuggestionStatus::Later,
+            SuggestionStatus::Closed,
         ]),
         option::of(text()),
         at(),
+        (
+            option::of((1i64..12).prop_map(TaskId)),
+            prop_oneof![1 => Just(Vec::new()), 2 => vec(choice, 0..=10)],
+            option::of(text()),
+            option::of(text()),
+        ),
     )
-        .prop_map(|(text, status, result, created_at)| Suggestion {
-            id: SuggestionId(0),
-            text,
-            status,
-            actions: Vec::new(),
-            actions_raw: None,
-            actions_invalid: None,
-            result,
-            created_at,
-            resolved_at: None,
-        })
+        .prop_map(
+            |(text, status, result, created_at, (task_id, choices, chosen, invalid))| Suggestion {
+                id: SuggestionId(0),
+                text,
+                status,
+                actions: Vec::new(),
+                actions_raw: None,
+                actions_invalid: invalid,
+                result,
+                created_at,
+                resolved_at: None,
+                task_id,
+                choices,
+                chosen,
+            },
+        )
 }
 
 fn activity_row() -> impl Strategy<Value = ActivityRow> {
@@ -658,6 +685,7 @@ fn feed_body() -> impl Strategy<Value = Value> {
         2 => json_value(),
         2 => permission_body(),
         2 => text().prop_map(|t| json!({ "text": t })),
+        2 => (-1i64..7, text()).prop_map(|(id, t)| json!({ "id": id, "text": t })),
         2 => (text(), prop_oneof![0u64..5, any::<u64>()])
             .prop_map(|(t, n)| json!({ "text": t, "reports": n })),
         2 => (text(), text(), any::<bool>()).prop_map(|(title, command, raw)| {
@@ -687,6 +715,7 @@ fn feed_row() -> impl Strategy<Value = FeedRow> {
         "system",
         "error",
         "permission",
+        "suggestion",
         "nope",
         "",
     ];
@@ -765,7 +794,7 @@ fn moa_row() -> impl Strategy<Value = MoaRow> {
 }
 
 /// The console's data and panel memory: sessions, rows (some paged in, overlapping the
-/// tail), session events, cards and errors.
+/// tail), session events, cards and errors, and the tasks and suggestions cards name.
 fn console_data() -> impl Strategy<Value = (Data, ConsoleUi)> {
     (
         vec(session(), 0..6),
@@ -778,13 +807,35 @@ fn console_data() -> impl Strategy<Value = (Data, ConsoleUi)> {
         option::of(0usize..9),
         option::of(moa_row()),
         text(),
+        (vec(task(), 0..6), vec(suggestion(), 0..6)),
     )
         .prop_map(
-            |(sessions, rows, events, cards, errors, paged, bar, focus, moa, draft)| {
+            |(
+                sessions,
+                rows,
+                events,
+                cards,
+                errors,
+                paged,
+                bar,
+                focus,
+                moa,
+                draft,
+                (tasks, suggestions),
+            )| {
                 let mut data = Data::default();
                 for (n, mut row) in (0u8..).zip(sessions) {
                     row.session.id = session_id(n);
                     data.sessions.insert(row.session.id, row);
+                }
+                // Suggestion cards' rows name ids 1 to 6 (and some not made).
+                for (n, mut t) in (1i64..).zip(tasks) {
+                    t.id = TaskId(n);
+                    data.tasks.insert(t.id, t);
+                }
+                for (n, mut sg) in (1i64..).zip(suggestions) {
+                    sg.id = SuggestionId(n);
+                    data.suggestions.insert(sg.id, sg);
                 }
                 let mut ui = ConsoleUi::default();
                 for (id, mut row) in (1i64..).zip(rows) {
@@ -847,9 +898,34 @@ proptest! {
             let cells: usize = line.spans.iter().map(|s| width(&s.text)).sum();
             prop_assert!(cells <= usize::from(w), "bar over {w}: {:?}", line.text());
         }
-        for b in view.order(0..view.lines.len()) {
-            prop_assert!(usize::from(b) < view.buttons.len());
+        let order = view.order(0..view.lines.len());
+        for b in &order {
+            prop_assert!(usize::from(*b) < view.buttons.len());
         }
+        // Each button the lines draw, wrapped over lines or not: on lines next to each other,
+        // its first cell (`[`) on the first of them, and one Tab stop, in reading order.
+        let mut drawn: std::collections::BTreeMap<u16, Vec<(usize, String)>> = Default::default();
+        for (i, line) in view.lines.iter().enumerate() {
+            for span in &line.spans {
+                if let Some(b) = span.button {
+                    drawn.entry(b).or_default().push((i, span.text.clone()));
+                }
+            }
+        }
+        for (b, pieces) in &drawn {
+            let (first, last) = (pieces[0].0, pieces[pieces.len() - 1].0);
+            let lines: std::collections::BTreeSet<usize> = pieces.iter().map(|p| p.0).collect();
+            prop_assert_eq!(lines.len(), last - first + 1, "button {} on lines {:?}", b, lines);
+            if lines.len() > 1 {
+                prop_assert!(pieces[0].1.starts_with('['), "button {} starts {:?}", b, pieces);
+            }
+            prop_assert_eq!(order.iter().filter(|o| *o == b).count(), 1, "button {} stops", b);
+        }
+        let starts: Vec<usize> = order
+            .iter()
+            .filter_map(|b| drawn.get(b).map(|p| p[0].0))
+            .collect();
+        prop_assert!(starts.is_sorted(), "Tab's stops out of reading order: {:?}", starts);
         // The head line (F23), up or not, with or without new lines below; the input line,
         // its cursor within it.
         for (up, new) in [(true, 0), (false, 0), (true, 3), (true, usize::MAX)] {

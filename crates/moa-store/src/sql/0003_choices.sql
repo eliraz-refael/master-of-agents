@@ -1,0 +1,3 @@
+ALTER TABLE suggestions ADD COLUMN task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL;
+ALTER TABLE suggestions ADD COLUMN choices TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE suggestions ADD COLUMN chosen TEXT;
