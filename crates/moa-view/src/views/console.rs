@@ -214,6 +214,10 @@ pub struct ConsoleView {
     /// Each row drawn, by id, with its first own line (after a separator or a turn's header
     /// before it): both in order.
     pub starts: Vec<(i64, usize)>,
+    /// The first line of each thing drawn (a row, a run of tool calls, a session's line, a
+    /// command's card, an error), in order: the first Tab takes the first button of the
+    /// newest one in sight with any.
+    pub blocks: Vec<usize>,
 }
 
 impl ConsoleView {
@@ -234,8 +238,9 @@ impl ConsoleView {
 
     /// The button Tab (BTab when `back`) goes to from `from` (F26): the next in
     /// [`order`](ConsoleView::order), wrapping at both ends. From none, or one out of sight,
-    /// the newest visible text button (the first on the lowest line with one), else the
-    /// bar's first.
+    /// the newest visible text button: the first in sight of the newest thing drawn (a row,
+    /// a card…, [`blocks`](ConsoleView::blocks)) with one in sight, so a card whose buttons
+    /// wrap gives its first, never its last. Else the bar's first.
     pub fn tab(&self, visible: Range<usize>, from: Option<u16>, back: bool) -> Option<u16> {
         let order = self.order(visible.clone());
         let n = order.len();
@@ -245,10 +250,15 @@ impl ConsoleView {
             None => {
                 let from = visible.start.min(self.lines.len());
                 let to = visible.end.min(self.lines.len()).max(from);
-                let newest = self.lines[from..to]
-                    .iter()
-                    .rev()
-                    .find_map(|l| l.spans.iter().find_map(|s| s.button));
+                let first = |l: &Line| l.spans.iter().find_map(|s| s.button);
+                let newest = (from..to).rev().find(|i| first(&self.lines[*i]).is_some());
+                let newest = newest.and_then(|lowest| {
+                    let block = self.blocks.partition_point(|b| *b <= lowest);
+                    let top = block
+                        .checked_sub(1)
+                        .map_or(from, |i| self.blocks[i].max(from));
+                    self.lines[top..=lowest].iter().find_map(first)
+                });
                 newest.or_else(|| order.first().copied())
             }
         }
@@ -873,6 +883,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ConsoleUi, up: bool, width: u16) -> Co
         held: Vec::new(),
         last: Last::Nothing,
         starts: Vec::new(),
+        blocks: Vec::new(),
     };
     let entries = entries(data, ui);
     let mut i = 0;
@@ -902,6 +913,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ConsoleUi, up: bool, width: u16) -> Co
         bar,
         buttons: draw.buttons,
         starts: draw.starts,
+        blocks: draw.blocks,
     };
     view.set_focus(ui.focus);
     view
@@ -1031,6 +1043,8 @@ struct Draw<'a> {
     /// Each row drawn, by id, with its first own line: after what [`Draw::enter`] draws
     /// before it, which a page arriving can change (F15).
     starts: Vec<(i64, usize)>,
+    /// [`ConsoleView::blocks`].
+    blocks: Vec<usize>,
 }
 
 impl<'a> Draw<'a> {
@@ -1039,6 +1053,7 @@ impl<'a> Draw<'a> {
             Entry::Row(row) => {
                 self.enter(row);
                 self.starts.push((row.id, self.lines.len()));
+                self.blocks.push(self.lines.len());
                 if row.kind != kind::YOU {
                     let lines = self.row(row, self.room());
                     self.push_row(lines);
@@ -1086,6 +1101,8 @@ impl<'a> Draw<'a> {
 
     /// A session's line, a card or an error, at its place between turns.
     fn other(&mut self, entry: &Entry<'a>) {
+        // Before the blank line above it, which has no button.
+        self.blocks.push(self.lines.len());
         match entry {
             Entry::Row(_) => {}
             Entry::Event(f) => self.session(f),
@@ -1114,6 +1131,7 @@ impl<'a> Draw<'a> {
         self.enter(first);
         let at = self.lines.len();
         self.starts.extend(run.iter().map(|r| (r.id, at)));
+        self.blocks.push(at);
         let hidden = run.len().saturating_sub(TOOLS_SHOWN);
         if hidden > 0 {
             let calls = if hidden == 1 { "call" } else { "calls" };

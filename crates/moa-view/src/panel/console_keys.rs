@@ -107,10 +107,10 @@ impl Panel {
     }
 
     /// A key in the console, after Ctrl-c, a question and a prompt have had theirs. Every
-    /// printable key is typed (letters never move the feed), but with the input empty, 1–9
-    /// and n answer a choice card while one of its buttons has the focus (coach 3), and
-    /// otherwise y, a and n answer moa's agent while a request waits; Enter sends the
-    /// draft, or with none presses the focused button; Esc cancels moa's turn while it thinks, else clears
+    /// printable key is typed (letters never move the feed), but with the input empty, y, a
+    /// and n answer moa's agent while a request waits, and else 1–9 and n answer a choice
+    /// card while one of its buttons has the focus (coach 3); Enter sends the draft, or with
+    /// none presses the focused button; Esc cancels moa's turn while it thinks, else clears
     /// the draft; Tab and BTab move the focus while the draft is empty; Up and Down walk the
     /// history; PgUp and PgDn scroll `rows` lines less one, and PgUp at the top asks for a
     /// page of older rows.
@@ -136,6 +136,20 @@ impl Panel {
         if self.palette_key(k) {
             return Vec::new();
         }
+        // A request waiting for moa's agent comes first: y, a and n answer it, even with a
+        // card's button focused.
+        let up = !self.link_down;
+        if let Key::Char(c) = k
+            && !console::asking(data, up).is_empty()
+            && self.console.draft.text.is_empty()
+            && let Some(answer) = console::answer_of(c)
+        {
+            // Every waiting request answered from here already: their answers are on the way.
+            return match console::waiting(data, up, &self.console.answered) {
+                Some(waiting) => self.answer(&waiting, answer, data, ctx.now),
+                None => Vec::new(),
+            };
+        }
         if let Key::Char(c) = k
             && console::choice_key(c)
             && self.console.draft.text.is_empty()
@@ -148,18 +162,6 @@ impl Panel {
                 self.press(line, data, ctx.now)
             } else {
                 Vec::new()
-            };
-        }
-        let up = !self.link_down;
-        if let Key::Char(c) = k
-            && !console::asking(data, up).is_empty()
-            && self.console.draft.text.is_empty()
-            && let Some(answer) = console::answer_of(c)
-        {
-            // Every waiting request answered from here already: their answers are on the way.
-            return match console::waiting(data, up, &self.console.answered) {
-                Some(waiting) => self.answer(&waiting, answer, data, ctx.now),
-                None => Vec::new(),
             };
         }
         let page = isize::try_from(rows.saturating_sub(1).max(1)).unwrap_or(isize::MAX);

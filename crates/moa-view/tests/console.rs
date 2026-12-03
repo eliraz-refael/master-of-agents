@@ -1405,6 +1405,8 @@ fn a_choice_card_draws_a_button_per_choice_and_not_now() {
         insta::assert_snapshot!(format!("choices@{w}"), debug_lines(&view.lines));
     }
     let view = build(&data, &ctx, &ConsoleUi::default(), true, 80);
+    // `[n not now]` wraps onto a line of its own: the first Tab still takes the first choice.
+    assert_eq!(view.tab(0..view.lines.len(), None, false), Some(0));
     let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
     assert!(
         lines.contains(&s("│ ✦ moa suggests · #5 Order copies")),

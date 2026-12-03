@@ -285,9 +285,9 @@ fn project() -> impl Strategy<Value = Project> {
         )
 }
 
-/// A suggestion in any status: plain, or with up to 10 choices of odd labels (some running
-/// an action), for a task or none (some not in the data), flagged or not, with any label
-/// chosen.
+/// A suggestion in any status: plain, or with 0 to 10 choices of odd labels (some running
+/// an action; a 10th, which the core refuses, gets no button), for a task or none (some not
+/// in the data), flagged or not, with any label chosen.
 fn suggestion() -> impl Strategy<Value = Suggestion> {
     let action = SuggestionAction {
         verb: s("note"),
@@ -314,7 +314,7 @@ fn suggestion() -> impl Strategy<Value = Suggestion> {
         at(),
         (
             option::of((1i64..12).prop_map(TaskId)),
-            prop_oneof![1 => Just(Vec::new()), 2 => vec(choice, 0..10)],
+            prop_oneof![1 => Just(Vec::new()), 2 => vec(choice, 0..=10)],
             option::of(text()),
             option::of(text()),
         ),
@@ -902,9 +902,30 @@ proptest! {
         for b in &order {
             prop_assert!(usize::from(*b) < view.buttons.len());
         }
-        // A button wrapped over lines is still one stop.
-        let stops: std::collections::BTreeSet<u16> = order.iter().copied().collect();
-        prop_assert_eq!(stops.len(), order.len());
+        // Each button the lines draw, wrapped over lines or not: on lines next to each other,
+        // its first cell (`[`) on the first of them, and one Tab stop, in reading order.
+        let mut drawn: std::collections::BTreeMap<u16, Vec<(usize, String)>> = Default::default();
+        for (i, line) in view.lines.iter().enumerate() {
+            for span in &line.spans {
+                if let Some(b) = span.button {
+                    drawn.entry(b).or_default().push((i, span.text.clone()));
+                }
+            }
+        }
+        for (b, pieces) in &drawn {
+            let (first, last) = (pieces[0].0, pieces[pieces.len() - 1].0);
+            let lines: std::collections::BTreeSet<usize> = pieces.iter().map(|p| p.0).collect();
+            prop_assert_eq!(lines.len(), last - first + 1, "button {} on lines {:?}", b, lines);
+            if lines.len() > 1 {
+                prop_assert!(pieces[0].1.starts_with('['), "button {} starts {:?}", b, pieces);
+            }
+            prop_assert_eq!(order.iter().filter(|o| *o == b).count(), 1, "button {} stops", b);
+        }
+        let starts: Vec<usize> = order
+            .iter()
+            .filter_map(|b| drawn.get(b).map(|p| p[0].0))
+            .collect();
+        prop_assert!(starts.is_sorted(), "Tab's stops out of reading order: {:?}", starts);
         // The head line (F23), up or not, with or without new lines below; the input line,
         // its cursor within it.
         for (up, new) in [(true, 0), (false, 0), (true, 3), (true, usize::MAX)] {

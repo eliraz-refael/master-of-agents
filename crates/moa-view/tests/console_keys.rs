@@ -1415,6 +1415,11 @@ fn the_card_buttons_answer() {
 
 /// The console with a choice card, #12 for task #5, its three choices, after `rows`.
 fn choosing(rows: Vec<FeedRow>) -> C {
+    choosing_at(rows, SIZE)
+}
+
+/// [`choosing`] on a screen of `size`.
+fn choosing_at(rows: Vec<FeedRow>, size: Size) -> C {
     use moa_core::model::{Choice, Suggestion, SuggestionId, SuggestionStatus, TaskId};
     let text = "Kite's copies are due: order them now?";
     let card = FeedRow {
@@ -1424,7 +1429,7 @@ fn choosing(rows: Vec<FeedRow>) -> C {
     };
     let mut all = rows;
     all.push(card);
-    let mut c = C::new(all, SIZE);
+    let mut c = C::new(all, size);
     let choice = |label: &str| Choice {
         label: label.into(),
         actions: Vec::new(),
@@ -1478,17 +1483,53 @@ fn tab_then_a_digit_answers_the_focused_card() {
     assert!(!choice_buttons(&mut c), "pressed: {:#?}", c.body());
 }
 
-/// Coach 3: with one of the card's buttons focused, n is not now, even while a permission
-/// request waits for y, a or n.
+/// Coach 3: with one of the card's buttons focused, n is not now.
 #[test]
 fn n_with_a_card_focused_is_not_now() {
+    let mut c = choosing(Vec::new());
+    c.key(Key::Tab);
+    assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
+    let outs = c.key(Key::Char('n'));
+    let (_, op) = c.send(outs);
+    assert_eq!(op, answer("n"));
+}
+
+/// Coach 3: a request waiting for moa's agent comes first: with a card's button focused, n
+/// answers the request, not the card; a digit still answers the card.
+#[test]
+fn a_waiting_request_takes_n_before_a_focused_card() {
     let mut c = choosing(vec![asking(2, "Write note.txt", &ALL)]);
     c.asking(&[2]);
     c.key(Key::Tab);
     assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
     let outs = c.key(Key::Char('n'));
     let (_, op) = c.send(outs);
-    assert_eq!(op, answer("n"));
+    assert_eq!(
+        op,
+        Op::ConsoleCommand {
+            line: "/permission 2 no".into()
+        }
+    );
+    // The focus stays on the card: a digit answers it.
+    assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
+    let outs = c.key(Key::Char('2'));
+    let (_, op) = c.send(outs);
+    assert_eq!(op, answer("2"));
+}
+
+/// Coach 3: when a card's buttons wrap onto more lines, the first Tab still takes its first
+/// choice, never the `[n not now]` on its last line: Tab then Enter chooses 1.
+#[test]
+fn tab_lands_on_the_first_choice_when_the_buttons_wrap() {
+    let mut c = choosing_at(Vec::new(), Size { w: 40, h: 16 });
+    let body = c.body();
+    let rows = body.iter().filter(|l| l.contains('[')).count();
+    assert!(rows > 1, "the buttons wrap: {body:#?}");
+    c.key(Key::Tab);
+    assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
+    let outs = c.key(Key::Enter);
+    let (_, op) = c.send(outs);
+    assert_eq!(op, answer("1"));
 }
 
 /// Coach 3: with no button focused, a digit or n is typed: a message may start with either.

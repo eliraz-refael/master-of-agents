@@ -9,11 +9,11 @@ use moa_core::panel::View;
 use moa_core::publish::Topic;
 use moa_view::ctx::Ctx;
 use moa_view::data::Data;
-use moa_view::fixture::{lantern, session};
+use moa_view::fixture::{choice_rows, lantern, session};
 use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::line::{Item, Line, Tone, debug_lines};
-use moa_view::panel::{Out, Panel};
+use moa_view::panel::{CHOICES_IN_CONSOLE, Out, Panel};
 use moa_view::text;
 use moa_view::views::{self, ViewUi};
 
@@ -444,6 +444,45 @@ fn y_and_n_answer_a_suggestion() {
     assert!(t.char('y').is_empty());
     let mut t = T::on(View::Today, Item::Task(TaskId(1)));
     assert!(t.char('y').is_empty());
+}
+
+/// Coach 3: in the today view a card with choices says so before its text; `n` is its not
+/// now, and `y` sends nothing and says to choose in the console. A plain card is listed and
+/// answered as before.
+#[test]
+fn y_and_n_on_a_choice_card() {
+    let (mut data, ctx) = lantern();
+    choice_rows(&mut data);
+    let lines = texts(&today(&data, &ctx, 80));
+    assert!(
+        lines.contains(
+            &"? #21 (choices) Kite's copies are due **Thu 3 Dec**: order them now?".to_string()
+        ),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"? #1 Archive 3 ended sessions?".to_string()),
+        "{lines:#?}"
+    );
+    let mut panel = Panel::new(View::Today);
+    panel.screen(&data, &ctx, SIZE);
+    assert!(panel.select(&Item::Suggestion(SuggestionId(21))));
+    let mut t = T { panel, data, ctx };
+    assert!(t.char('y').is_empty());
+    assert_eq!(t.footer(), CHOICES_IN_CONSOLE);
+    assert_eq!(
+        t.footer(),
+        "this card has choices: answer it in the console"
+    );
+    assert_eq!(
+        t.char('n'),
+        send(Op::SuggestionChoose {
+            id: 21,
+            choice: "n".into()
+        })
+    );
+    assert!(t.panel.select(&Item::Suggestion(SuggestionId(1))));
+    assert_eq!(t.char('y'), answer(1, Answer::Yes));
 }
 
 #[test]
