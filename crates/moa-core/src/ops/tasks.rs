@@ -530,7 +530,7 @@ pub(crate) fn show(state: &State, now: &Now, id: TaskId) -> Result<Done, OpError
         .project_id
         .and_then(|p| state.projects.get(&p))
         .map(|p| p.name.as_str());
-    let stalled = stalled_days(t, now);
+    let stalled = stalled_days(t, state.last_movement(t), now);
     let mut head = vec![format!("#{} {}", t.id, t.title), t.status.to_string()];
     head.extend(project.map(str::to_string));
     head.extend(t.who.map(|w| format!("on {w}")));

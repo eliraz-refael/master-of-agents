@@ -18,6 +18,7 @@ pub mod due;
 pub mod feed;
 pub mod idle;
 pub mod launch;
+pub mod look;
 pub mod opening;
 pub mod prompt;
 pub mod reports;
@@ -42,7 +43,7 @@ use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, Publish};
 use crate::model::{
-    AskId, FeedEntry, MoaThread, Suggestion, SuggestionId, Task, Terminal, ThreadKind,
+    AskId, FeedEntry, MoaThread, Suggestion, SuggestionId, Task, TaskId, Terminal, ThreadKind,
 };
 use crate::op::{ConnId, Done, OpError, PermAnswer, ReqId};
 use crate::panel::View;
@@ -855,18 +856,22 @@ struct Carried {
     idle_told: Option<idle::IdleMark>,
     /// It opens the day.
     opens: bool,
+    /// The items its look block tells ([`look::told`] records them in the same commit).
+    looked: look::Looked,
 }
 
 /// What prompt `p` carries, other than an ask's ([`Carried`]). What waits goes with it (D1), in
 /// this order: the day's opening, on the brief's prompt or yours while it is due
 /// ([`opening`]); your yeses ([`State::yeses`], [`carry::yes_text`]); the session reports
 /// queued now ([`reports::batch`]); then, on a wake-up or a prompt that opens the day, what's
-/// due ([`due`]) and the idle terminals ([`idle`]: a wake-up's since the last told, the
-/// opening's all of them); and your text after them. An automatic prompt's text is those
-/// blocks, and it reads the reports only while `/auto` is on. The same commit marks each
-/// delivered: a report deleted, a yes told, a due task told today, the day opened. `None` for
-/// an automatic prompt other than the opening that finds no report or yes left to carry:
-/// what's due and the idle terminals never go alone (U18).
+/// due ([`due`]); the items due a look ([`look`], on every one); the idle terminals, on a
+/// wake-up or the opening ([`idle`]: a wake-up's since the last told, the opening's all of
+/// them); and your text after them. A task in the look block leaves the due block. An
+/// automatic prompt's text is those blocks, and it reads the reports only while `/auto` is
+/// on. The same commit marks each delivered: a report deleted, a yes told, a due task told
+/// today, the day opened; [`prompt`] records the looks ([`Carried::looked`]). `None` for an
+/// automatic prompt other than the opening that finds no report or yes left to carry: what's
+/// due, the looks and the idle terminals never go alone (U18).
 fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     let automatic = p.source != Source::You;
     let opens = opening::due_today(state, now) && matches!(p.source, Source::Brief | Source::You);
@@ -874,11 +879,20 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     let opening_block = opens.then(|| opening::OPENING.to_string());
     let yeses: Vec<&Suggestion> = state.yeses().collect();
     let yes_block = (!yeses.is_empty()).then(|| carry::yes_text(&yeses));
+    // The items due a look. A task among them, or one told in a look earlier today, stays
+    // out of today's due block, so it isn't raised twice.
+    let looked = look::look_now(state, now);
+    let mut skip: Vec<TaskId> = Vec::new();
+    if wake || opens {
+        skip.extend(look::shown_today(state, now));
+        skip.extend(&looked.tasks);
+    }
     let due: Vec<&Task> = match wake || opens {
-        true => due::due_now(state, now),
+        true => due::due_except(state, now, &skip),
         false => Vec::new(),
     };
-    let due_block = (!due.is_empty()).then(|| due::block(state, now, &due));
+    let due_block = (!due.is_empty()).then(|| due::block_except(state, now, &due, &skip));
+    let look_block = (!looked.is_empty()).then(|| look::block(state, now, &looked));
     // The idle terminals not told yet, or every one when the day opens; the mark moves past
     // them once this commits.
     let idle: Vec<&Terminal> = match (wake, opens) {
@@ -889,11 +903,17 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     let idle_block = (!idle.is_empty()).then(|| idle::block(state, now, &idle));
     let idle_told = idle.last().map(|t| idle::mark(state, t));
     // The reports' room is what the other blocks leave of the prompt.
-    let used: usize = [&opening_block, &yes_block, &due_block, &idle_block]
-        .into_iter()
-        .flatten()
-        .map(|b| b.chars().count() + PART_GAP.len())
-        .sum();
+    let used: usize = [
+        &opening_block,
+        &yes_block,
+        &due_block,
+        &look_block,
+        &idle_block,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|b| b.chars().count() + PART_GAP.len())
+    .sum();
     let reports = match automatic && !channel::auto_on(state) {
         true => Vec::new(),
         false => reports::batch(state, now, state.config().moa.wake_batch, used),
@@ -908,6 +928,7 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     changes.extend(due::told(now, &due));
     changes.extend(opens.then(|| opening::told(now)));
     let nags = due.len();
+    let looks = looked.len();
     // The blocks before your text, in D1's order; an automatic prompt is only them.
     let mut blocks: Vec<String> = opening_block.into_iter().chain(yes_block).collect();
     if n > 0 {
@@ -917,6 +938,7 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
         });
     }
     blocks.extend(due_block);
+    blocks.extend(look_block);
     blocks.extend(idle_block);
     let carried = blocks.join(PART_GAP);
     let mut body = serde_json::Map::new();
@@ -934,6 +956,9 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     if nags > 0 {
         body.insert("nags".into(), nags.into());
     }
+    if looks > 0 {
+        body.insert("looks".into(), looks.into());
+    }
     if opens {
         body.insert("opening".into(), true.into());
     }
@@ -945,6 +970,7 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
         reports: n,
         idle_told,
         opens,
+        looked,
     })
 }
 
@@ -965,6 +991,7 @@ fn asked(state: &State, now: &Now, id: AskId) -> Option<Carried> {
         reports: 0,
         idle_told: None,
         opens: false,
+        looked: look::Looked::default(),
     })
 }
 
@@ -1019,6 +1046,7 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
     you.automatic = automatic;
     changes.push(Change::Feed(you));
     changes.extend(carried.changes);
+    changes.extend(look::told(state, &mut tx, now, &carried.looked));
     if let Err(e) = tx.commit(state, changes) {
         // Refused writes hold the next wake until they end; any other refusal would come
         // again at once.

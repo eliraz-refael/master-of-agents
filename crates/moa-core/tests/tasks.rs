@@ -1477,6 +1477,35 @@ fn stalled_shows_only_on_an_open_task_on_no_one_else() {
     assert_eq!(first(&mut st, 10), "#10 Ship · done · Lantern · on you");
 }
 
+#[test]
+fn an_agents_session_seen_lately_keeps_its_task_from_stalling() {
+    let b = TypicalBrain::new();
+    let now = b.now();
+    let dimmer = b.state().resolve(h(S1_WORKING)).unwrap();
+    // An agent's task on the "dimmer" session, moved 17 days ago, with the session last seen
+    // `seen` days ago.
+    let stalled = |seen: i64| {
+        let mut snapshot = b.snapshot();
+        let session = snapshot.sessions.iter_mut().find(|s| s.id == dimmer);
+        session.unwrap().last_seen_at = Some(ago(&now, seen).wall);
+        let mut st = State::new(BrainName::default_brain(), b.config());
+        handle_checked(&mut st, Input::Startup(Box::new(snapshot)), now.clone());
+        ok(
+            &mut st,
+            Op::TaskAdd(TaskAdd {
+                who: s("agent"),
+                session: s("dimmer"),
+                ..task_add("Lantern", "Solder")
+            }),
+            &ago(&now, 17),
+        );
+        show(&mut st, 6, &now).data["stalled_days"].clone()
+    };
+    assert_eq!(stalled(2), serde_json::Value::Null);
+    // A session quiet longer than the task leaves it stalled from its own move.
+    assert_eq!(stalled(20), 17);
+}
+
 // ---------- notes ----------
 
 fn note_op(text: &str, project: Option<&str>, kind: Option<&str>) -> Op {

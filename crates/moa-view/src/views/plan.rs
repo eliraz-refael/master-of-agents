@@ -12,7 +12,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use moa_core::live::DisplayState;
 use moa_core::model::{Priority, ProjectId, ProjectStatus, Task, TaskId, TaskStatus, Who};
-use moa_core::stalled::stalled_days;
+use moa_core::stalled::{self, stalled_days};
 use moa_core::time::start_of_next_day;
 use moa_core::{Now, UtcMs};
 
@@ -129,6 +129,28 @@ fn is_open(t: &Task) -> bool {
     t.status.is_open() && t.status != TaskStatus::Idea
 }
 
+/// Every task's steps, by parent: built once a frame, not once a task.
+type Steps<'a> = BTreeMap<TaskId, Vec<&'a Task>>;
+
+fn steps_by_parent(data: &Data) -> Steps<'_> {
+    let mut steps = Steps::new();
+    for s in data.tasks.values() {
+        if let Some(parent) = s.parent_id {
+            steps.entry(parent).or_default().push(s);
+        }
+    }
+    steps
+}
+
+/// When `t` last moved, counting its steps and its agent's session, as the core's
+/// `State::last_movement` does.
+fn last_movement(t: &Task, steps: &Steps, data: &Data) -> UtcMs {
+    let steps = steps.get(&t.id).map_or(&[][..], Vec::as_slice);
+    stalled::last_movement(t, steps, |id| {
+        data.sessions.get(&id).and_then(|r| r.session.last_seen_at)
+    })
+}
+
 /// One project's share of the picture.
 #[derive(Default)]
 struct Share<'a> {
@@ -142,10 +164,13 @@ type Stuck = (Reverse<i64>, Kind, u8);
 
 impl Share<'_> {
     /// Its most stuck open task's [`Stuck`], if any is stalled.
-    fn stuck(&self, now: &Now) -> Option<Stuck> {
+    fn stuck(&self, steps: &Steps, data: &Data, now: &Now) -> Option<Stuck> {
         self.tasks
             .iter()
-            .filter_map(|t| Some((Reverse(stalled_days(t, now)?), kind(t), prio(t))))
+            .filter_map(|t| {
+                let days = stalled_days(t, last_movement(t, steps, data), now)?;
+                Some((Reverse(days), kind(t), prio(t)))
+            })
             .min()
     }
 
@@ -235,9 +260,10 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     };
     // Needs you first (`rank` leads with it), then the most stuck, the projects with nothing
     // stalled after every one with something; then today's order, then the name.
+    let steps = steps_by_parent(data);
     let mut order: Vec<(Group, &Share, Option<Stuck>)> = by
         .iter()
-        .map(|(group, g)| (*group, g, g.stuck(&now)))
+        .map(|(group, g)| (*group, g, g.stuck(&steps, data, &now)))
         .collect();
     order.sort_by_cached_key(|(group, g, stuck)| {
         (

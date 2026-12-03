@@ -1,0 +1,10 @@
+---
+source: crates/moa-core/tests/central_look.rs
+expression: block
+---
+Look again (see "Help the user start"; set each one's next look):
+- task #12 "Buy the domain" · website · on you · stalled 17d · due 11-12 · blocks #13 "Set up DNS", #14 "HTTPS" · put off 1× in a row
+  steps: #20 "Compare registrars" (todo)
+  history: 11-01 shown; 11-01 carded #4; 11-03 not_now; 11-08 shown; 11-08 carded #5
+- task #31 "Write the launch post" · book · an agent's · look was 11-14 · stalled 10d
+- task #40 "Sort the photos" · stalled 8d

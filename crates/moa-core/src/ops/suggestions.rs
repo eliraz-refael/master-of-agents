@@ -261,6 +261,43 @@ fn buttons(choices: &[Choice]) -> String {
     all.join(", ")
 }
 
+/// Closes task `task`'s open cards (open or later) as `ignored`, each with an `ignored`
+/// history row whose detail is `#ID`: when a new card replaces one, and when the task's next
+/// look comes ([`central::look`]). The ids it closes, and the changes, for the caller to
+/// commit. A row this build loaded with a default is never written back.
+pub(crate) fn close_open_cards(
+    state: &State,
+    tx: &mut Tx,
+    now: &Now,
+    task: TaskId,
+) -> (Vec<SuggestionId>, Vec<Change>) {
+    let open: Vec<Suggestion> = state
+        .suggestions()
+        .filter(|s| s.task_id == Some(task) && waiting(s))
+        .filter(|s| !state.suggestion_unknown(s.id))
+        .cloned()
+        .collect();
+    let mut closed = Vec::new();
+    let mut changes = Vec::new();
+    for mut old in open {
+        old.status = SuggestionStatus::Closed;
+        old.result = Some(CLOSED_IGNORED.to_string());
+        old.resolved_at = Some(now.wall);
+        let detail = Some(format!("#{}", old.id));
+        closed.push(old.id);
+        changes.push(Change::Suggestion(old));
+        changes.push(history_row(
+            state,
+            tx,
+            now,
+            task,
+            HistoryKind::Ignored,
+            detail,
+        ));
+    }
+    (closed, changes)
+}
+
 /// `actions` checked against the moactl grammar now, so a bad one fails for moa, not later
 /// for the user.
 fn checked(state: &State, actions: &[String]) -> Result<Vec<SuggestionAction>, OpError> {
@@ -299,33 +336,10 @@ fn made(
     {
         return Err(dup.id);
     }
-    let mut changes = Vec::new();
-    let mut replaced = Vec::new();
-    if let Some(task) = offer.task {
-        // A row this build loaded with a default is never written back.
-        let open: Vec<Suggestion> = state
-            .suggestions()
-            .filter(|s| s.task_id == Some(task) && waiting(s))
-            .filter(|s| !state.suggestion_unknown(s.id))
-            .cloned()
-            .collect();
-        for mut old in open {
-            old.status = SuggestionStatus::Closed;
-            old.result = Some(CLOSED_IGNORED.to_string());
-            old.resolved_at = Some(now.wall);
-            let detail = Some(format!("#{}", old.id));
-            replaced.push(old.id);
-            changes.push(Change::Suggestion(old));
-            changes.push(history_row(
-                state,
-                tx,
-                now,
-                task,
-                HistoryKind::Ignored,
-                detail,
-            ));
-        }
-    }
+    let (replaced, mut changes) = match offer.task {
+        Some(task) => close_open_cards(state, tx, now, task),
+        None => (Vec::new(), Vec::new()),
+    };
     let id = SuggestionId(tx.next_id(state, Table::Suggestion));
     let row = Suggestion {
         id,
