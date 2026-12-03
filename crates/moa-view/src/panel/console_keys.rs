@@ -107,9 +107,10 @@ impl Panel {
     }
 
     /// A key in the console, after Ctrl-c, a question and a prompt have had theirs. Every
-    /// printable key is typed (letters never move the feed), but y, a and n answer moa's
-    /// agent while a request waits and the input is empty; Enter sends the draft, or with
-    /// none presses the focused button; Esc cancels moa's turn while it thinks, else clears
+    /// printable key is typed (letters never move the feed), but with the input empty, 1–9
+    /// and n answer a choice card while one of its buttons has the focus (coach 3), and
+    /// otherwise y, a and n answer moa's agent while a request waits; Enter sends the
+    /// draft, or with none presses the focused button; Esc cancels moa's turn while it thinks, else clears
     /// the draft; Tab and BTab move the focus while the draft is empty; Up and Down walk the
     /// history; PgUp and PgDn scroll `rows` lines less one, and PgUp at the top asks for a
     /// page of older rows.
@@ -134,6 +135,20 @@ impl Panel {
         }
         if self.palette_key(k) {
             return Vec::new();
+        }
+        if let Key::Char(c) = k
+            && console::choice_key(c)
+            && self.console.draft.text.is_empty()
+            && let Some(id) = self.focused_choice_card()
+        {
+            // Only the keys of the card's buttons: a choice that can't run has none.
+            let line = console::choice_line(id, c);
+            let offered = self.built.buttons.iter().any(|b| b.command == line);
+            return if offered {
+                self.press(line, data, ctx.now)
+            } else {
+                Vec::new()
+            };
         }
         let up = !self.link_down;
         if let Key::Char(c) = k
@@ -219,6 +234,14 @@ impl Panel {
             _ => return false,
         }
         true
+    }
+
+    /// The choice card whose button has the focus, by id. Its buttons are drawn only while it
+    /// waits for an answer and none was pressed here, so a card answered meanwhile has none.
+    fn focused_choice_card(&self) -> Option<i64> {
+        let focus = self.console.focus?;
+        let button = self.built.buttons.get(usize::from(focus))?;
+        console::choice_answer(&button.command)
     }
 
     /// Focuses button `focus` of the last build, or none.

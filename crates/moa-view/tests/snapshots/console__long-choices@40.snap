@@ -1,0 +1,15 @@
+---
+source: crates/moa-view/tests/console.rs
+expression: debug_lines(&view.lines)
+---
+[brain*]◆ moa  19:00
+[dim]│ [text]A few things.
+[dim]│ [brain]✦ [brain]moa suggests [dim]· [text]#5 Order copies
+[dim]│ [dim]┊ [text]Order Kite's copies
+[dim]│ [dim]┊ [work#0][1 do that]
+[dim]│ [dim]┊ [work#1][2 ask the printer for a quote on
+[dim]│ [dim]┊ [work#1]200 books]
+[dim]│ [dim]┊ [work#2][3
+[dim]│ [dim]┊ [work#2]設計レビュー設計レビュー設計レビュー
+[dim]│ [dim]┊ [work#2]]
+[dim]│ [dim]┊ [work#3][4 x][text] [work#4][n not now]

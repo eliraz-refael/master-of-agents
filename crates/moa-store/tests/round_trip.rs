@@ -455,7 +455,7 @@ fn closed_exports_as_rejected_and_drops_choices() {
     for c in ["task_id", "choices", "chosen"] {
         assert!(!columns.iter().any(|x| x == c), "suggestions has {c}");
     }
-    // Nothing else in the brain changed on the way.
+    // No row leaves with a status the spike doesn't know: only its four are exported.
     let statuses: i64 = out
         .query_row(
             "SELECT count(*) FROM suggestions WHERE status NOT IN ('open', 'accepted', 'rejected', 'later')",

@@ -888,3 +888,73 @@ pub fn coach_rows(data: &mut Data) {
     ]);
     data.upsert(Topic::Tasks, rows);
 }
+
+/// moa's coach cards with choices, added to the Lantern fixture as the daemon publishes them:
+/// a turn of today's thread that asks about Kite's copies, then three cards. #21 is open, for
+/// task #5 (`Order copies`), with three choices (`do that` runs a `note`); #22, for task #4,
+/// was answered `pick the blue one`, and it went as planned; #23, for task #1, was closed
+/// `not now`.
+pub fn choice_rows(data: &mut Data) {
+    let at = |h: i8, m: i8| local(date(2026, 11, 13), h, m);
+    let text = |t: &str| json!({ "text": t });
+    let card = |id: i64, row: i64, m: i8, t: &str| {
+        let body = json!({ "id": id, "text": t });
+        feed(row, THREAD_TODAY, at(9, m), "suggestion", body, None)
+    };
+    let (copies, cover, login) = (
+        "Kite's copies are due **Thu 3 Dec**: order them now?",
+        "Pick Kite's cover today?",
+        "Fix the login loop first thing?",
+    );
+    let rows = vec![
+        feed(
+            31,
+            THREAD_TODAY,
+            at(9, 55),
+            "you",
+            text("What's next for Kite?"),
+            None,
+        ),
+        feed(
+            32,
+            THREAD_TODAY,
+            at(9, 56),
+            "moa",
+            text("A few things."),
+            None,
+        ),
+        card(21, 33, 57, copies),
+        card(22, 34, 58, cover),
+        card(23, 35, 59, login),
+    ];
+    data.upsert(Topic::Feed, rows);
+    let choice = |label: &str, actions: Value| json!({ "label": label, "actions": actions });
+    let note = json!([{ "verb": "note", "args": ["Kite", "copies ordered"] }]);
+    let made = |id: i64, task: i64, t: &str, status: &str, m: i8| {
+        json!({
+            "key": id.to_string(), "id": id, "text": t, "status": status, "actions": [],
+            "actions_raw": null, "actions_invalid": null, "result": null,
+            "created_at": at(9, m), "resolved_at": null, "task_id": task,
+            "choices": [], "chosen": null,
+        })
+    };
+    let mut open = made(21, 5, copies, "open", 57);
+    open["choices"] = json!([
+        choice("do that", note),
+        choice("help me buy it", json!([])),
+        choice("something else in this project", json!([])),
+    ]);
+    let mut chose = made(22, 4, cover, "accepted", 58);
+    chose["choices"] = json!([
+        choice("pick the blue one", json!([])),
+        choice("wait for the proofs", json!([])),
+    ]);
+    chose["chosen"] = json!("pick the blue one");
+    chose["result"] = json!("told moa");
+    chose["resolved_at"] = json!(at(9, 59));
+    let mut closed = made(23, 1, login, "closed", 59);
+    closed["choices"] = json!([choice("do that", json!([]))]);
+    closed["result"] = json!("not now");
+    closed["resolved_at"] = json!(at(10, 0));
+    data.upsert(Topic::Suggestions, vec![open, chose, closed]);
+}

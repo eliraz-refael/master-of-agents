@@ -1412,3 +1412,158 @@ fn the_card_buttons_answer() {
         "{body:#?}"
     );
 }
+
+/// The console with a choice card, #12 for task #5, its three choices, after `rows`.
+fn choosing(rows: Vec<FeedRow>) -> C {
+    use moa_core::model::{Choice, Suggestion, SuggestionId, SuggestionStatus, TaskId};
+    let text = "Kite's copies are due: order them now?";
+    let card = FeedRow {
+        kind: "suggestion".into(),
+        body: json!({ "id": 12, "text": text }),
+        ..row(50, "suggestion", "")
+    };
+    let mut all = rows;
+    all.push(card);
+    let mut c = C::new(all, SIZE);
+    let choice = |label: &str| Choice {
+        label: label.into(),
+        actions: Vec::new(),
+    };
+    c.data.suggestions.insert(
+        SuggestionId(12),
+        Suggestion {
+            id: SuggestionId(12),
+            text: text.into(),
+            status: SuggestionStatus::Open,
+            actions: Vec::new(),
+            actions_raw: None,
+            actions_invalid: None,
+            result: None,
+            created_at: UtcMs(1_000),
+            resolved_at: None,
+            task_id: Some(TaskId(5)),
+            choices: vec![choice("do that"), choice("help me buy it"), choice("wait")],
+            chosen: None,
+        },
+    );
+    c.data.touch();
+    c
+}
+
+fn answer(key: &str) -> Op {
+    Op::ConsoleCommand {
+        line: format!("/suggestion answer 12 {key}"),
+    }
+}
+
+/// Whether the card draws its buttons.
+fn choice_buttons(c: &mut C) -> bool {
+    c.body().iter().any(|l| l.contains("[n not now]"))
+}
+
+/// Coach 3: Tab lands on the card's first button; then a digit answers the card with that
+/// choice, whichever of its buttons has the focus. A digit past its choices sends nothing.
+#[test]
+fn tab_then_a_digit_answers_the_focused_card() {
+    let mut c = choosing(Vec::new());
+    c.key(Key::Tab);
+    assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
+    assert!(c.key(Key::Char('7')).is_empty(), "no seventh choice");
+    assert_eq!(c.input(), "› ask moa, or / for commands", "nothing typed");
+    c.key(Key::Tab);
+    assert_eq!(c.focused(), Some(("[2 help me buy it]".to_string(), false)));
+    let outs = c.key(Key::Char('3'));
+    let (_, op) = c.send(outs);
+    assert_eq!(op, answer("3"));
+    assert!(!choice_buttons(&mut c), "pressed: {:#?}", c.body());
+}
+
+/// Coach 3: with one of the card's buttons focused, n is not now, even while a permission
+/// request waits for y, a or n.
+#[test]
+fn n_with_a_card_focused_is_not_now() {
+    let mut c = choosing(vec![asking(2, "Write note.txt", &ALL)]);
+    c.asking(&[2]);
+    c.key(Key::Tab);
+    assert_eq!(c.focused(), Some(("[1 do that]".to_string(), false)));
+    let outs = c.key(Key::Char('n'));
+    let (_, op) = c.send(outs);
+    assert_eq!(op, answer("n"));
+}
+
+/// Coach 3: with no button focused, a digit or n is typed: a message may start with either.
+/// The same with a plain card's or the bar's button focused.
+#[test]
+fn a_digit_without_focus_is_typed() {
+    let mut c = choosing(Vec::new());
+    assert!(c.typed("2 more").is_empty());
+    assert_eq!(c.input(), "› 2 more");
+    c.key(Key::Esc);
+    assert!(c.typed("n").is_empty());
+    assert_eq!(c.input(), "› n");
+    c.key(Key::Esc);
+    c.bar(&["/brief"]);
+    c.key(Key::Tab);
+    c.key(Key::BackTab);
+    assert_eq!(c.focused(), Some(("[/brief]".to_string(), true)));
+    assert!(c.key(Key::Char('1')).is_empty());
+    assert_eq!(c.input(), "› 1");
+}
+
+/// Review focus 5: once a card is pressed, its buttons go until the topic shows the answer,
+/// so a second key sends nothing; nor does a key on a card answered elsewhere meanwhile.
+#[test]
+fn a_key_on_a_pressed_card_sends_nothing() {
+    use moa_core::model::{SuggestionId, SuggestionStatus};
+    let mut c = choosing(Vec::new());
+    c.key(Key::Tab);
+    let outs = c.key(Key::Char('1'));
+    let (tag, op) = c.send(outs);
+    assert_eq!(op, answer("1"));
+    assert!(c.key(Key::Char('2')).is_empty());
+    assert!(c.key(Key::Char('n')).is_empty());
+    // Refused: the buttons come back, and the card can be answered again.
+    c.reply(tag, Err("suggestion #12 is already closed".into()));
+    c.key(Key::Esc);
+    assert!(choice_buttons(&mut c));
+    c.key(Key::Tab);
+    assert!(c.focused().is_some());
+    // Answered in another panel meanwhile: the focus goes with the buttons.
+    let s = c.data.suggestions.get_mut(&SuggestionId(12)).unwrap();
+    s.status = SuggestionStatus::Closed;
+    s.result = Some("not now".into());
+    c.data.touch();
+    assert!(c.key(Key::Char('2')).is_empty());
+    assert!(!choice_buttons(&mut c));
+}
+
+/// Coach 3: a click on a choice's button sends its line; its reply makes no card, as a
+/// plain card's yes doesn't.
+#[test]
+fn a_click_on_a_choice_sends_its_line() {
+    let mut c = choosing(Vec::new());
+    let screen = c.screen();
+    let (y, line) = screen
+        .body
+        .iter()
+        .enumerate()
+        .find(|(_, (l, _))| l.text().contains("[2 help me buy it]"))
+        .map(|(y, (l, _))| (y, l.text()))
+        .expect("the card's buttons are drawn");
+    let col = line[..line.find("[2 help").unwrap()].chars().count();
+    let b = screen.geometry.body;
+    let at = Mouse::Click {
+        x: b.x + u16::try_from(col).unwrap(),
+        y: b.y + u16::try_from(y).unwrap(),
+    };
+    let handled = c.panel.mouse(at, &c.data, &c.ctx, SIZE);
+    let (tag, op) = c.send(handled.out);
+    assert_eq!(op, answer("2"));
+    c.reply(tag, Ok(done("chose help me buy it")));
+    let body = c.body();
+    assert!(
+        !body.iter().any(|l| l.contains("▸ /suggestion")),
+        "{body:#?}"
+    );
+    assert!(!choice_buttons(&mut c), "{body:#?}");
+}

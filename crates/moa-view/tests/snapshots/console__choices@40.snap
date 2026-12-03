@@ -1,0 +1,17 @@
+---
+source: crates/moa-view/tests/console.rs
+expression: debug_lines(&view.lines)
+---
+[you]› [you]What's next for Kite?
+[brain*]◆ moa  09:56
+[dim]│ [text]A few things.
+[dim]│ [brain]✦ [brain]moa suggests [dim]· [text]#5 Order copies
+[dim]│ [dim]┊ [text]Kite's copies are due [text*]Thu 3 Dec[text]:
+[dim]│ [dim]┊ [text]order them now?  ‹more›
+[dim]│ [dim]┊ [work#0][1 do that][text] [work#1][2 help me buy it]
+[dim]│ [dim]┊ [work#2][3 something else in this project]
+[dim]│ [dim]┊ [work#3][n not now]
+[dim]│ [ok]✓ [ok]chose pick the blue one: Pick Kite's
+[dim]│ [text]  [ok]cover today?  ‹more›
+[dim]│ [dim]· [dim]not now: Fix the login loop first
+[dim]│ [text]  [dim]thing?  ‹more›
