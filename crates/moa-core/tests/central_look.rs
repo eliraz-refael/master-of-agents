@@ -16,13 +16,14 @@ use jiff::ToSpan;
 use moa_core::UtcMs;
 use moa_core::central::look::{self, HEADING, LOOK_DAILY, LOOK_MAX, LOOKED_KEY, Looked};
 use moa_core::central::opening::BRIEFED_KEY;
+use moa_core::central::wire::AcpCmd;
 use moa_core::change::Change;
 use moa_core::effect::{Effect, Input, RefuseWrites, handle_checked};
 use moa_core::model::{
     CLOSED_IGNORED, HistoryKind, Priority, ProjectId, ProjectStatus, SuggestionId,
     SuggestionStatus, TaskBlock, TaskId, TaskStatus, Who,
 };
-use moa_core::op::{Op, TaskSet};
+use moa_core::op::{ConnId, Op, ReqId, TaskSet};
 use moa_core::state::{CallerInfo, Snapshot, State};
 use moa_core::time::start_of_next_day;
 use moa_testkit::brain::TypicalBrain;
@@ -378,6 +379,102 @@ fn looks_never_wake_moa() {
     let saved: Vec<Change> = changes(&fx).into_iter().cloned().collect();
     assert!(shown(&saved).is_empty(), "{saved:?}");
     assert_eq!(look::look_now(&w.st, &at(UtcMs(ms))).len(), 3);
+}
+
+/// U18, at the prompt itself: a wake-up under way whose report it may no longer carry
+/// (`/auto` turned off while moa's agent starts) reaches its commit with looks and something
+/// due, and no report or yes. It saves and sends nothing; the looks and what's due wait.
+#[test]
+fn a_wake_with_only_looks_and_due_sends_nothing() {
+    let mut w = world(|b, snap| {
+        look_rows(b, snap);
+        let today = b.now().local_day;
+        snap.tasks
+            .push(task(60, "Merge PR #3", TaskStatus::Todo, today, Some(0)));
+    });
+    let ms = w.t(MIN);
+    w.report(ms);
+    let wake = ms + 45 * SEC;
+    let fx = fire(&mut w.st, wake);
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Acp(AcpCmd::Start { .. }))),
+        "the wake starts moa's agent: {fx:?}"
+    );
+    let off = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(900),
+        caller: CallerInfo::default(),
+        op: Op::ConsoleCommand {
+            line: "/auto off".into(),
+        },
+    };
+    handle_checked(&mut w.st, off, at(UtcMs(wake + SEC)));
+    let fx = play(&mut w.st, wake + 2 * SEC, fx);
+    assert!(prompts_sent(&fx).is_empty(), "{fx:?}");
+    let saved: Vec<Change> = changes(&fx).into_iter().cloned().collect();
+    assert!(shown(&saved).is_empty(), "{saved:?}");
+    assert!(nags(&saved).is_empty(), "{saved:?}");
+    assert!(
+        common::central::feed_rows(&fx)
+            .iter()
+            .all(|r| r.kind != "you"),
+        "{fx:?}"
+    );
+    assert_eq!(w.st.reports().count(), 1);
+    let now = at(UtcMs(wake + 2 * SEC));
+    assert_eq!(look::look_now(&w.st, &now).len(), 3);
+    assert!(!w.st.nagged(TaskId(60), w.today(), w.today()));
+}
+
+/// Ruling on review: a task told in a look stays out of that day's due block all day, so it
+/// isn't raised twice; the next day's due block names it again when the look doesn't.
+#[test]
+fn a_look_task_stays_out_of_the_due_block_all_day() {
+    let mut w = world(|b, snap| {
+        let today = b.now().local_day;
+        let mut kite = stale(b, 1, "Reply to Kite", 10);
+        kite.due = Some(today.checked_add((-2).days()).unwrap());
+        let merge = task(4, "Merge PR #3", TaskStatus::Todo, today, Some(0));
+        with_tasks(snap, vec![kite, merge]);
+    });
+    let today = w.today();
+    let kite_due = today.checked_add((-2).days()).unwrap();
+    // Wake 1: #1 in the look block, #4 in the due block.
+    let fx = w.wake(w.t(MIN));
+    assert_eq!(shown(you_commit(&fx)), [1]);
+    assert_eq!(nags(you_commit(&fx)), [nag(4, today, today)]);
+    // Wake 2, the same day: #1 is shown today, so not due again; nothing nags it.
+    let fx = w.wake(w.t(10 * MIN));
+    let text = sent(&fx);
+    assert!(!text.contains("Reply to Kite"), "{text}");
+    assert!(!text.contains("Due by tomorrow"), "{text}");
+    assert!(nags(you_commit(&fx)).is_empty());
+    assert!(!w.st.nagged(TaskId(1), kite_due, today));
+    // moa gives #1 its next look; the next day's due block names it again.
+    let op = Op::TaskSet(TaskSet {
+        id: 1,
+        look: Some(today.checked_add(5.days()).unwrap().to_string()),
+        ..TaskSet::default()
+    });
+    w.op_from(w.t(12 * MIN), CallerInfo::default(), op);
+    let tomorrow = start_of_next_day(today, &common::tz()).0 + HOUR;
+    let fx = w.wake(tomorrow);
+    let text = sent(&fx);
+    assert!(!text.contains(HEADING), "{text}");
+    assert!(
+        text.ends_with(
+            "Due by tomorrow (end your reply with these lines as they are):\n\
+             ⏰ 3 days overdue: Reply to Kite\n\
+             ⏰ 1 day overdue: Merge PR #3"
+        ),
+        "{text}"
+    );
+    let next = today.tomorrow().unwrap();
+    assert_eq!(
+        nags(you_commit(&fx)),
+        [nag(1, kite_due, next), nag(4, today, next)]
+    );
 }
 
 /// Review focus 3: a task due and stalled goes in the look block only, and gets no nag; the

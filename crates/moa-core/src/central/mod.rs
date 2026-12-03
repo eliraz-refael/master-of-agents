@@ -43,7 +43,7 @@ use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, Publish};
 use crate::model::{
-    AskId, FeedEntry, MoaThread, Suggestion, SuggestionId, Task, Terminal, ThreadKind,
+    AskId, FeedEntry, MoaThread, Suggestion, SuggestionId, Task, TaskId, Terminal, ThreadKind,
 };
 use crate::op::{ConnId, Done, OpError, PermAnswer, ReqId};
 use crate::panel::View;
@@ -879,13 +879,19 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     let opening_block = opens.then(|| opening::OPENING.to_string());
     let yeses: Vec<&Suggestion> = state.yeses().collect();
     let yes_block = (!yeses.is_empty()).then(|| carry::yes_text(&yeses));
-    // The items due a look; a task among them leaves the due block.
+    // The items due a look. A task among them, or one told in a look earlier today, stays
+    // out of today's due block, so it isn't raised twice.
     let looked = look::look_now(state, now);
+    let mut skip: Vec<TaskId> = Vec::new();
+    if wake || opens {
+        skip.extend(look::shown_today(state, now));
+        skip.extend(&looked.tasks);
+    }
     let due: Vec<&Task> = match wake || opens {
-        true => due::due_except(state, now, &looked.tasks),
+        true => due::due_except(state, now, &skip),
         false => Vec::new(),
     };
-    let due_block = (!due.is_empty()).then(|| due::block_except(state, now, &due, &looked.tasks));
+    let due_block = (!due.is_empty()).then(|| due::block_except(state, now, &due, &skip));
     let look_block = (!looked.is_empty()).then(|| look::block(state, now, &looked));
     // The idle terminals not told yet, or every one when the day opens; the mark moves past
     // them once this commits.

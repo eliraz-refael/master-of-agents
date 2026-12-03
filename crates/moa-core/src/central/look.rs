@@ -125,8 +125,9 @@ fn priority_rank(t: &Task) -> u8 {
         .map_or(u8::MAX, |i| i as u8)
 }
 
-/// The tasks with a `shown` row on `now`'s local day.
-fn shown_today(state: &State, now: &Now) -> BTreeSet<TaskId> {
+/// The tasks with a `shown` row on `now`'s local day: told in a look today, they stay out of
+/// today's due block too ([`super::due::due_except`]).
+pub(crate) fn shown_today(state: &State, now: &Now) -> BTreeSet<TaskId> {
     state
         .history()
         .filter(|e| e.kind == HistoryKind::Shown && local_day(e.at, &now.tz) == now.local_day)
