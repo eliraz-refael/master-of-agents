@@ -208,15 +208,13 @@ fn task_line(state: &State, now: &Now, t: &Task) -> String {
         None => parts.extend(stalled.map(|n| format!("stalled {n}d"))),
     }
     parts.extend(t.due.map(|d| format!("due {}", short(d))));
+    // Only the open tasks it blocks: a `task_blocks` row outlives the task it names.
     let blocks: Vec<String> = state
         .blocks_of(t.id)
         .iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|id| match state.tasks.get(id) {
-            Some(b) => format!("#{id} {}", quoted(&b.title)),
-            None => format!("#{id}"),
-        })
+        .filter_map(|id| state.tasks.get(id))
+        .filter(|b| b.status.is_open())
+        .map(|b| format!("#{} {}", b.id, quoted(&b.title)))
         .collect();
     if !blocks.is_empty() {
         parts.push(format!("blocks {}", blocks.join(", ")));
@@ -249,12 +247,14 @@ fn project_line(state: &State, p: &Project) -> String {
     parts.join(" · ")
 }
 
-/// `on you`, `an agent's` or nothing.
+/// `on you`, `an agent's`, `on someone else` or nothing: moa needs the last to tell a task
+/// honestly waiting on someone else, which gets no card.
 fn who_text(who: Option<Who>) -> Option<&'static str> {
     match who {
         Some(Who::You) => Some("on you"),
         Some(Who::Agent) => Some("an agent's"),
-        _ => None,
+        Some(Who::Other) => Some("on someone else"),
+        None => None,
     }
 }
 

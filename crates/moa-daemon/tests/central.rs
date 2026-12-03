@@ -576,7 +576,8 @@ async fn whats_due_is_told_once() {
         updated_at: UtcMs(1),
         done_at: None,
         parent_id: None,
-        moved_at: UtcMs(1),
+        // Moved just now: a stalled task would go in the look block, not the due block.
+        moved_at: UtcMs(ago(0)),
         look_at: None,
     })]);
     // Wake-up `n`: session `n`'s report, 3 min after the last one's, goes once it settles
