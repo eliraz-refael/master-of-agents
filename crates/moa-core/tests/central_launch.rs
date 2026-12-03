@@ -336,11 +336,32 @@ fn a_constitution_file_replaces_the_embedded_one() {
 
 #[test]
 fn the_embedded_constitution_is_short_and_anonymous() {
-    assert!(CONSTITUTION.len() <= 10_240, "{} bytes", CONSTITUTION.len());
+    assert!(CONSTITUTION.len() <= 12_288, "{} bytes", CONSTITUTION.len());
     for word in ["/Users/", "/home/", "@", ".claude-"] {
         assert!(!CONSTITUTION.contains(word), "it holds {word}");
     }
     assert!(CONSTITUTION.starts_with("# You are moa"));
+}
+
+/// The look block points moa at the section that says what to do with it, by its title.
+#[test]
+fn the_constitution_coaches_from_the_look_block() {
+    assert!(CONSTITUTION.contains("## Help the user start"));
+    assert!(moa_core::central::look::HEADING.contains("\"Help the user start\""));
+    for verb in [
+        "--look",
+        "--blocks",
+        "--under",
+        "task skip",
+        "--choice",
+        "--task",
+        "send",
+        "--hint",
+        "--status paused",
+        "project rename",
+    ] {
+        assert!(CONSTITUTION.contains(verb), "{verb}");
+    }
 }
 
 /// `note` saves any kind it's given, so moa is told the ones the brief reads back, and the

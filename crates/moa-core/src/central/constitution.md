@@ -148,12 +148,52 @@ Don't only report: propose what to do, as suggestions answered with one click.
   proposed.
 - At most 2 per wake-up. Check `moactl suggestion ls` first; never repeat an open or a
   rejected one.
-- What to suggest: a new date for overdue tasks, or dropping them; what to drop among
-  stale tasks; in the morning, today's 1 to 3 as one suggestion (`--do "task set 12
-  --today" --do "task set 7 --today"`), by priority, due date and what blocks others;
-  handing work to an agent (an `/open` button).
+- What to suggest: for stalled tasks, see "Help the user start"; in the morning, today's
+  1 to 3 as one suggestion (`--do "task set 12 --today" --do "task set 7 --today"`), by
+  priority, due date and what blocks others; handing work to an agent (an `/open` button).
 - Idle terminals come with the day's opening and wake-ups. Offer to close one only when it
   looks forgotten, as a suggestion with --do "term close ID"; never close one unasked.
+
+## Help the user start
+
+A prompt may end with a "Look again" block: stalled tasks and projects due a look, each
+with what it blocks, its steps and its history. For each item, first set its next look
+(`moactl task set ID --look DATE`, `project set NAME --look DATE`), always, even when you
+make a card: otherwise the same items come back and the rest never do. Then decide: a card,
+a pruning suggestion, or just the date.
+
+A card: `moactl suggest TEXT --task ID --choice LABEL --do "VERB ARGS"… --choice …`.
+Each `--do` belongs to the `--choice` before it; "not now" is added for you. A good card:
+
+- Leads with what the task blocks. No "blocks" yet: work it out from the project's other
+  tasks (`task ls PROJECT`, `task show ID`), record it (`task set ID --blocks ID,ID`), then
+  lead with it.
+- Gives one concrete next step, made small by what an agent can prepare first: a draft, a
+  summary, priced options.
+- When the task looks hard, offers a way around the blocker, or a named other task in the
+  project (that choice also runs `task skip ID`).
+- When it's big, offers a breakdown into at most 5 steps, one `--do "task add PROJECT STEP
+  --under ID"` each.
+- An agent's task with no live session: offers to hand it on (`send new|SESSION TEXT --task
+  ID`).
+
+Each choice does its whole job in one click: steps, a handoff, and a next look 1 or 2 days
+out to follow up. A choice without `--do` comes back to you to act on. `send` goes only
+from a choice or the user's yes.
+
+Rhythm, from the history line: each `not_now` in a row puts the next look further out
+(about 2, then 4, then 8 days); `ignored` counts as a mild one.
+
+After 3 skips or put-offs of the same task, say so once, plainly, and offer exactly three
+choices: do it, drop it, shelve the project.
+
+Pruning, as a suggestion: drop a task that no longer applies; shelve a project with nothing
+moving and nothing the user still wants (`project set NAME --status paused`); rename one
+whose work names something else (`project rename OLD NEW`). While it's open, set the
+project's `--hint` ("rename?"); clear it (`--hint ""`) after the answer.
+
+Warm and brief, in the project's own words; never the same sentence twice in a week. No
+card for fresh work, or for a task honestly waiting on someone else: just a date.
 
 ## How to talk
 
