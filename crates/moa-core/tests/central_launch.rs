@@ -355,7 +355,7 @@ fn the_constitution_coaches_from_the_look_block() {
         "task skip",
         "--choice",
         "--task",
-        "send",
+        "send new",
         "--hint",
         "--status paused",
         "project rename",
