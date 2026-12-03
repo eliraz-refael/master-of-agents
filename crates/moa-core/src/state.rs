@@ -728,6 +728,14 @@ impl State {
             .collect()
     }
 
+    /// When `task` last moved, counting its steps and its agent's session
+    /// ([`crate::stalled::last_movement`]).
+    pub fn last_movement(&self, task: &Task) -> UtcMs {
+        crate::stalled::last_movement(task, &self.steps_of(task.id), |id| {
+            self.sessions.get(&id).and_then(|s| s.last_seen_at)
+        })
+    }
+
     /// The tasks task `id` blocks, sorted.
     pub fn blocks_of(&self, id: TaskId) -> &[TaskId] {
         self.task_blocks.get(&id).map_or(&[], Vec::as_slice)

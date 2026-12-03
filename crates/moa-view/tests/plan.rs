@@ -468,6 +468,30 @@ fn the_spinner_shows_for_any_working_session_in_the_project() {
 }
 
 #[test]
+fn an_agents_session_seen_lately_keeps_its_project_from_stalling() {
+    // Harbor's only task is an agent's, moved 11 days ago, on Harbor's idle `Dev server`.
+    let (mut data, ctx) = coached();
+    reshape_task(&mut data, 12, |row| {
+        row["who"] = serde_json::json!("agent");
+        row["session_id"] = serde_json::json!(session(5));
+        row["moved_at"] = serde_json::json!(local(&ctx, date(2026, 11, 2), 9, 0));
+    });
+    let harbor = |data: &mut Data, seen: UtcMs| {
+        reshape_session(data, 5, |row| row["last_seen_at"] = serde_json::json!(seen));
+        line_with(&plan(data, &ctx, 80), "Harbor").text()
+    };
+    // Its session seen yesterday: not stalled.
+    let yesterday = local(&ctx, date(2026, 11, 12), 15, 0);
+    assert_eq!(harbor(&mut data, yesterday), "▸ Harbor           1 agent");
+    // Seen no later than the task moved: stalled from its own move.
+    let before = local(&ctx, date(2026, 11, 1), 9, 0);
+    assert_eq!(
+        harbor(&mut data, before),
+        "▸ Harbor           1 agent · 11d stalled"
+    );
+}
+
+#[test]
 fn expanded_shows_tasks_with_steps_under_their_parent() {
     let (data, ctx) = coached();
     let lines = plan_with(&data, &ctx, &[Group::Project(ProjectId(2))], 80);
