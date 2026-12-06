@@ -1660,6 +1660,24 @@ fn copied_text_is_the_rows_as_drawn() {
         ..ConsoleView::default()
     };
     assert_eq!(copied_text(&view, 0..3), "see https://example.com/x now");
+
+    // A wrapped row of a quote repeats the quote's `│ `: it joins the row above without it.
+    let view = ConsoleView {
+        lines: vec![
+            Line::new(vec![
+                gutter("│ "),
+                gutter("│ "),
+                Span::new("quoted", Tone::Text),
+            ]),
+            Line::wrapped(vec![
+                gutter("│ "),
+                gutter("│ "),
+                Span::new("on", Tone::Text),
+            ]),
+        ],
+        ..ConsoleView::default()
+    };
+    assert_eq!(copied_text(&view, 0..2), "│ quoted on");
 }
 
 /// A real build's rows copy with no gutter or frame characters and no trailing spaces.

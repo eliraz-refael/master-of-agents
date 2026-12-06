@@ -5,6 +5,7 @@
 use std::fmt::Display;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,6 +19,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// How long, past a program's exit, its stdin's writer and stderr's reader have to finish,
 /// however little of its deadline is left.
 const GRACE: Duration = Duration::from_millis(100);
+
+/// Held while a copy runs its programs: copies go one after another, so the last one asked
+/// for is the one left in tmux's buffer and the clipboard.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The programs a copy goes to: tmux's buffer (`-w` also hands it to the terminal's
 /// clipboard), and `pbcopy` on macOS.
@@ -48,6 +53,7 @@ fn copy_by(
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
     thread::spawn(move || {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut first = None;
         let mut any = false;
         for command in &commands {

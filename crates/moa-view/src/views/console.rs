@@ -844,7 +844,11 @@ pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
                 if !line.broken {
                     above.push(' ');
                 }
-                above.push_str(text.trim_start());
+                // A wrapped line repeats its block's prefix (a quote's `│ `, a list's
+                // indent), which the line above already has.
+                let lead = spans.iter().take_while(|s| prefix(s)).count();
+                let rest: String = spans[lead..].iter().map(|s| s.text.as_str()).collect();
+                above.push_str(rest.trim());
             }
             _ if line.more => out.push(text.trim_start().to_string()),
             _ => out.push(text.to_string()),
@@ -852,6 +856,13 @@ pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
         joins = true;
     }
     out.join("\n")
+}
+
+/// Whether `span` is part of a markdown block's prefix: spaces, or a quote's dim `│` marks.
+fn prefix(span: &Span) -> bool {
+    span.button.is_none()
+        && (span.text.trim().is_empty()
+            || (span.tone == Tone::Dim && span.text.chars().all(|c| c == '│' || c == ' ')))
 }
 
 /// `line`'s spans after the turn's gutter and a card's, as [`behind`] puts them in front.
