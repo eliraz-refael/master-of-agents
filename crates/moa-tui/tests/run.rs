@@ -264,6 +264,14 @@ fn keys_and_mouse_map() {
         None
     );
     assert_eq!(
+        mouse_of(mouse(MouseEventKind::Drag(MouseButton::Middle), 6, 2)),
+        Some(Mouse::Move { x: 6, y: 2 })
+    );
+    assert_eq!(
+        mouse_of(mouse(MouseEventKind::Up(MouseButton::Middle), 5, 4)),
+        None
+    );
+    assert_eq!(
         mouse_of(mouse(MouseEventKind::Down(MouseButton::Right), 5, 4)),
         None
     );
