@@ -60,6 +60,7 @@ pub const COMMANDS: &[Command] = &[
     shown("account", "[NAME]: switch moa to another of your accounts"),
     shown("suggestions", "moa's open suggestions"),
     shown("setup", "track your accounts' sessions (later)"),
+    shown("copy", "[N]: copy moa's last reply (or the Nth from last)"),
     shown("help", "these commands"),
     shown("quit", "close the console"),
     Command {
@@ -193,6 +194,8 @@ fn parse_with(line: &str, cwd: Option<&Path>, deps: &Deps, button: bool) -> Resu
         }
         // The console closes its own panel; a `/quit` sent here has nothing to close.
         "quit" => Err("/quit is the console's own: it closes the console's panel".into()),
+        // The console copies on its own machine; the daemon has nothing to copy to.
+        "copy" => Err("/copy runs in the console".into()),
         n if LATER.contains(&n) => Err(format!("/{n} comes in a later version of moa")),
         _ => {
             let Some(grammar) = deps.parse_command else {
@@ -320,6 +323,26 @@ mod tests {
         ] {
             assert_eq!(parse(line, None, &deps), usage, "{line}");
         }
+    }
+
+    /// `/copy` is the console panel's own: one that reaches the daemon is refused, whatever
+    /// follows it; `/help` and the palette list it.
+    #[test]
+    fn copy_runs_in_the_console() {
+        let deps = Deps::default();
+        for line in ["/copy", "/copy 2"] {
+            assert_eq!(
+                parse(line, None, &deps),
+                Err("/copy runs in the console".to_string()),
+                "{line}"
+            );
+        }
+        let copy = COMMANDS.iter().find(|c| c.name == "copy").expect("listed");
+        assert!(!copy.hidden);
+        assert_eq!(
+            copy.help,
+            "[N]: copy moa's last reply (or the Nth from last)"
+        );
     }
 
     /// A grammar that answers with the verb, its words and the folder it was given.

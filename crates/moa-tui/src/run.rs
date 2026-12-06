@@ -36,8 +36,10 @@ use moa_view::panel::{Mouse, Out, Panel, Screen};
 use moa_view::text;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep, interval_at, sleep, sleep_until};
 
+use crate::clipboard;
 use crate::draw::draw;
 use crate::theme::{self, Theme};
 
@@ -276,13 +278,16 @@ pub fn key_of(ev: KeyEvent) -> Option<Key> {
     })
 }
 
-/// A mouse event as a panel reads it: a move or a drag is `Move`, a left press `Click`, the
-/// wheel `Wheel*`; the rest (releases, other buttons) is `None`.
+/// A mouse event as a panel reads it: a left press is `Click`, a left drag `Drag` and its
+/// release `Release`; a move or another button's drag is `Move`, the wheel `Wheel*`; the rest
+/// (other buttons' presses and releases) is `None`.
 pub fn mouse_of(ev: MouseEvent) -> Option<Mouse> {
     let (x, y) = (ev.column, ev.row);
     Some(match ev.kind {
-        MouseEventKind::Moved | MouseEventKind::Drag(_) => Mouse::Move { x, y },
         MouseEventKind::Down(MouseButton::Left) => Mouse::Click { x, y },
+        MouseEventKind::Drag(MouseButton::Left) => Mouse::Drag { x, y },
+        MouseEventKind::Up(MouseButton::Left) => Mouse::Release { x, y },
+        MouseEventKind::Moved | MouseEventKind::Drag(_) => Mouse::Move { x, y },
         MouseEventKind::ScrollUp => Mouse::WheelUp,
         MouseEventKind::ScrollDown => Mouse::WheelDown,
         _ => return None,
@@ -486,6 +491,8 @@ enum Wake {
     Deadline,
     /// A signal that stops the panel, by name.
     Signal(&'static str),
+    /// A copy ended: how it went.
+    Copied(Result<(), String>),
 }
 
 /// What the connection has for the loop; never ready while it has nothing to say.
@@ -507,13 +514,14 @@ async fn link_wake(link: &mut Link) -> Wake {
 }
 
 /// The next wake: input, the connection, the tick (only while it exists), the deadline
-/// (only while there is one) and a signal, in no fixed order.
+/// (only while there is one), a signal and a copy's end, in no fixed order.
 async fn next_wake(
     input: &mut Input,
     link: &mut Link,
     tick: Option<&mut Interval>,
     deadline: Option<&mut Pin<Box<Sleep>>>,
     signals: &mut Signals,
+    copies: &mut UnboundedReceiver<Result<(), String>>,
 ) -> Wake {
     let tick = async {
         match tick {
@@ -535,6 +543,7 @@ async fn next_wake(
         () = tick => Wake::Tick,
         () = deadline => Wake::Deadline,
         name = signals.recv() => Wake::Signal(name),
+        Some(copied) = copies.recv() => Wake::Copied(copied),
     }
 }
 
@@ -592,6 +601,9 @@ struct Loop {
     /// Starts a program in the panel's place ([`follow::start_in_place`]); returns only why
     /// it couldn't.
     exec: fn(&Path, &Followed) -> io::Error,
+    /// Where a copy, on its own thread, says how it went; the loop wakes for it.
+    copied: UnboundedSender<Result<(), String>>,
+    copies: UnboundedReceiver<Result<(), String>>,
 }
 
 impl Drop for Loop {
@@ -610,6 +622,7 @@ impl Drop for Loop {
 impl Loop {
     fn new(opts: PanelOptions, theme: Theme, size: Size) -> Loop {
         let panel = Panel::new(opts.view.unwrap_or(View::Picture));
+        let (copied, copies) = unbounded_channel();
         let mut lp = Loop {
             opts,
             theme,
@@ -630,6 +643,8 @@ impl Loop {
             tick: None,
             deadline: None,
             exec: follow::start_in_place,
+            copied,
+            copies,
         };
         // moa tags a panel it places as it starts it (L7), so a placed panel is moa's
         // before its row says so; a panel started by hand isn't, and a popup never is,
@@ -776,6 +791,18 @@ impl Loop {
                         self.panel.note(line.as_deref().unwrap_or(CONNECTING));
                     }
                 },
+                // Off the loop: its end comes back as a wake.
+                Out::Copy(text) => {
+                    let commands = clipboard::commands(cfg!(target_os = "macos"));
+                    let commands = commands
+                        .into_iter()
+                        .map(|c| c.into_iter().map(String::from).collect())
+                        .collect();
+                    let copied = self.copied.clone();
+                    clipboard::copy(text, commands, move |r| {
+                        let _ = copied.send(r);
+                    });
+                }
             }
         }
         false
@@ -823,6 +850,12 @@ impl Loop {
             Wake::Signal(name) => {
                 self.log(&format!("stopped by {name}"));
                 return Turn::Quit;
+            }
+            // The panel said `copied` as it asked; only a failure has more to say.
+            Wake::Copied(Ok(())) => false,
+            Wake::Copied(Err(why)) => {
+                self.panel.note(&format!("couldn't copy: {why}"));
+                true
             }
         };
         Turn::Go(redraw)
@@ -1374,6 +1407,7 @@ async fn drive(
             lp.tick.as_mut(),
             lp.deadline.as_mut(),
             signals,
+            &mut lp.copies,
         )
         .await;
         // When tmux kills the tab, the terminal closes and its SIGHUP comes at the same
@@ -2114,6 +2148,20 @@ mod tests {
             let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
             assert_eq!(footer, down);
         }
+    }
+
+    /// A copy runs off the loop and comes back as a wake: one that failed says why in the
+    /// footer; one that worked changes nothing (the panel said `copied` as it asked).
+    #[tokio::test]
+    async fn a_copy_that_failed_says_why_in_the_footer() {
+        let (data, ctx) = moa_view::fixture::lantern();
+        let mut lp = looped(Some(View::Tree), false);
+        lp.data = data;
+        assert!(matches!(lp.turn(Wake::Copied(Ok(()))), Turn::Go(false)));
+        let failed = Wake::Copied(Err("tmux: exit status: 1".into()));
+        assert!(matches!(lp.turn(failed), Turn::Go(true)));
+        let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
+        assert_eq!(footer, "couldn't copy: tmux: exit status: 1");
     }
 
     /// L14: a terminal that closes, or can't be read, ends the panel cleanly with one plain

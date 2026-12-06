@@ -641,6 +641,24 @@ fn motion_along_one_row_doesnt_redraw() {
 }
 
 #[test]
+fn outside_the_console_a_drag_is_a_move_and_a_release_does_nothing() {
+    let mut t = T::new();
+    let before = t.panel.selected().cloned();
+    let handled = t.mouse(Mouse::Drag {
+        x: 10,
+        y: RELEASE_ROW,
+    });
+    assert!(handled.redraw && handled.out.is_empty());
+    assert!(t.marks().contains(&Mark::Hovered));
+    let handled = t.mouse(Mouse::Release {
+        x: 10,
+        y: RELEASE_ROW,
+    });
+    assert!(!handled.redraw && handled.out.is_empty());
+    assert_eq!(t.panel.selected().cloned(), before);
+}
+
+#[test]
 fn a_click_acts_on_the_row_under_the_pointer() {
     let mut t = T::new();
     t.mouse(Mouse::Move {

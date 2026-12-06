@@ -156,6 +156,9 @@ pub struct Line {
     pub item: Option<Item>,
     /// A wrapped line of the item above: it scrolls and clicks with it.
     pub more: bool,
+    /// A wrapped line that carries on a word the line above broke off mid-word (one wider
+    /// than the line): a copy joins the two with nothing between.
+    pub broken: bool,
     /// Drawn against the right edge, when it fits.
     pub chip: Option<Span>,
     /// It holds a spinner, a blink or a flash: the panel ticks while it is visible (V10).
@@ -171,6 +174,7 @@ impl Line {
             spans,
             item: None,
             more: false,
+            broken: false,
             chip: None,
             animated: false,
             changes_at: None,

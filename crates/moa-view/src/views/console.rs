@@ -8,7 +8,7 @@
 //! daemon sends.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use moa_core::UtcMs;
 use moa_core::central::feed::kind;
@@ -107,6 +107,33 @@ pub struct ConsoleUi {
     /// The suggestions answered by their card's button, by id, with the status and answer
     /// time the topic showed then: until it shows another, the card draws no buttons (D7).
     pub pressed: BTreeMap<i64, (SuggestionStatus, Option<UtcMs>)>,
+    /// The rows a drag over the feed marks, until the next click, key or wheel.
+    pub selection: Option<Selection>,
+}
+
+/// A drag over the feed's rows: from the row pressed to the row the pointer is on, as body
+/// rows on screen, so rows that arrive meanwhile don't move it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Selection {
+    /// The body row the button went down on.
+    pub from: usize,
+    /// The body row the pointer is on, or was on when the button came up.
+    pub to: usize,
+    /// The pointer has left the row it went down on: the rows are marked.
+    pub dragged: bool,
+    /// The button is still down.
+    pub held: bool,
+    /// The feed's top line when the button came up: once the feed scrolls from it, the
+    /// marking goes.
+    pub top: usize,
+}
+
+impl Selection {
+    /// The body rows it marks, top first; none until the pointer has left `from`.
+    pub fn rows(&self) -> Option<RangeInclusive<usize>> {
+        self.dragged
+            .then(|| self.from.min(self.to)..=self.from.max(self.to))
+    }
 }
 
 impl Default for ConsoleUi {
@@ -135,6 +162,7 @@ impl Default for ConsoleUi {
             palette_rows: 0,
             answered: BTreeSet::new(),
             pressed: BTreeMap::new(),
+            selection: None,
         }
     }
 }
@@ -787,6 +815,90 @@ pub fn palette_lines(p: &Palette, pick: usize, rows: usize, width: u16) -> Vec<L
             Line::new(cut_spans(spans, w))
         })
         .collect()
+}
+
+/// The text of `view`'s lines `rows` (those past the end left out), as copied: each line's
+/// text without the turn's gutter or a card's and without trailing spaces, joined by
+/// newlines; a wrapped line joins the one above it with one space instead (with nothing when
+/// it carries on a word broken mid-word), and a line of buttons only is left out.
+pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
+    let end = rows.end.min(view.lines.len());
+    let start = rows.start.min(end);
+    let mut out: Vec<String> = Vec::new();
+    // Whether the line above was copied: a wrapped line joins only that one.
+    let mut joins = false;
+    for line in &view.lines[start..end] {
+        let spans = unguttered(line);
+        let mut drawn = spans
+            .iter()
+            .filter(|s| !s.text.trim().is_empty())
+            .peekable();
+        if drawn.peek().is_some() && drawn.all(|s| s.button.is_some()) {
+            joins = false;
+            continue;
+        }
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let text = text.trim_end();
+        match out.last_mut() {
+            Some(above) if line.more && joins => {
+                if !line.broken {
+                    above.push(' ');
+                }
+                // A wrapped line repeats its block's prefix (a quote's `│ `, a list's
+                // indent), which the line above already has.
+                let lead = spans.iter().take_while(|s| prefix(s)).count();
+                let rest: String = spans[lead..].iter().map(|s| s.text.as_str()).collect();
+                above.push_str(rest.trim());
+            }
+            _ if line.more => out.push(text.trim_start().to_string()),
+            _ => out.push(text.to_string()),
+        }
+        joins = true;
+    }
+    out.join("\n")
+}
+
+/// Whether `span` is part of a markdown block's prefix: spaces, or a quote's dim `│` marks.
+fn prefix(span: &Span) -> bool {
+    span.button.is_none()
+        && (span.text.trim().is_empty()
+            || (span.tone == Tone::Dim && span.text.chars().all(|c| c == '│' || c == ' ')))
+}
+
+/// `line`'s spans after the turn's gutter and a card's, as [`behind`] puts them in front.
+fn unguttered(line: &Line) -> &[Span] {
+    let mut spans = line.spans.as_slice();
+    for gutter in [GUTTER, CARD_GUTTER] {
+        if let Some((first, rest)) = spans.split_first()
+            && first.tone == Tone::Dim
+            && first.button.is_none()
+            && first.text.trim_end() == gutter.trim_end()
+        {
+            spans = rest;
+        }
+    }
+    spans
+}
+
+/// moa's `n`th reply from the last (1 is the last) in the topic's rows, as moa wrote it. A
+/// reply is the text of every `moa` row of one turn (the rows after a `you` row, or from the
+/// first, up to the next `you` row), joined by a blank line as the turn's own reply joins
+/// them; the rows between (tool calls, notes) are left out. A turn with no text is no reply.
+pub fn reply_text(data: &Data, n: usize) -> Option<String> {
+    let mut turns: Vec<Vec<&str>> = vec![Vec::new()];
+    for row in data.feed.values() {
+        if row.kind == kind::YOU {
+            turns.push(Vec::new());
+        } else if row.kind == kind::MOA
+            && let Some(text) = row.body.get("text").and_then(Value::as_str)
+            && !text.is_empty()
+            && let Some(turn) = turns.last_mut()
+        {
+            turn.push(text);
+        }
+    }
+    let mut replies = turns.iter().rev().filter(|t| !t.is_empty());
+    Some(replies.nth(n.checked_sub(1)?)?.join("\n\n"))
 }
 
 /// The button drawn at cell `col` of `line`, if any.
@@ -1772,12 +1884,15 @@ fn hanging(lead: Span, spans: Vec<Span>, w: usize) -> Vec<Line> {
     text::hang(&[lead], &spans, w - lead_w)
         .into_iter()
         .enumerate()
-        .map(|(i, (mut front, line))| {
+        .map(|(i, (mut front, line, broken))| {
             front.extend(line);
             if i == 0 {
                 Line::new(front)
             } else {
-                Line::wrapped(front)
+                Line {
+                    broken,
+                    ..Line::wrapped(front)
+                }
             }
         })
         .collect()

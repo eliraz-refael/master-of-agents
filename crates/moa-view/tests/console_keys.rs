@@ -12,7 +12,7 @@ use moa_view::fixture::lantern;
 use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::line::Line;
-use moa_view::panel::{CONSOLE_MANAGED, Mouse, Out, PAGE, Panel, STILL_WAITING, Screen};
+use moa_view::panel::{CONSOLE_MANAGED, Mark, Mouse, Out, PAGE, Panel, STILL_WAITING, Screen};
 use serde_json::json;
 
 /// 9 lines of feed between the head line and the input line.
@@ -1607,4 +1607,296 @@ fn a_click_on_a_choice_sends_its_line() {
         "{body:#?}"
     );
     assert!(!choice_buttons(&mut c), "{body:#?}");
+}
+
+// ---------- copying: a drag over rows, and /copy ----------
+
+/// moa's reply with `lines`, one row each (Markdown hard breaks).
+fn reply(id: i64, lines: &[&str]) -> FeedRow {
+    row(id, "moa", &lines.join("\\\n"))
+}
+
+impl C {
+    fn mouse(&mut self, m: Mouse) -> Vec<Out> {
+        self.panel.mouse(m, &self.data, &self.ctx, self.size).out
+    }
+
+    /// The screen cell where `needle` starts in the feed.
+    fn cell(&mut self, needle: &str) -> (u16, u16) {
+        let screen = self.screen();
+        let (y, line) = screen
+            .body
+            .iter()
+            .enumerate()
+            .find(|(_, (l, _))| l.text().contains(needle))
+            .map(|(y, (l, _))| (y, l.text()))
+            .unwrap_or_else(|| panic!("{needle} isn't drawn"));
+        let col = line[..line.find(needle).unwrap()].chars().count();
+        let b = screen.geometry.body;
+        (
+            b.x + u16::try_from(col).unwrap(),
+            b.y + u16::try_from(y).unwrap(),
+        )
+    }
+
+    /// A press on `from`'s row, a drag over each of `over`'s rows, and the release on the
+    /// last: what all of it emitted.
+    fn drag(&mut self, from: &str, over: &[&str]) -> Vec<Out> {
+        let (x, y) = self.cell(from);
+        let mut outs = self.mouse(Mouse::Click { x, y });
+        let mut at = (x, y);
+        for to in over {
+            at = self.cell(to);
+            outs.extend(self.mouse(Mouse::Drag { x: at.0, y: at.1 }));
+        }
+        outs.extend(self.mouse(Mouse::Release { x: at.0, y: at.1 }));
+        outs
+    }
+
+    /// The feed's marked rows, as text.
+    fn marked(&mut self) -> Vec<String> {
+        let screen = self.screen();
+        screen
+            .body
+            .iter()
+            .filter(|(_, m)| *m == Mark::Selected)
+            .map(|(l, _)| text(l))
+            .collect()
+    }
+}
+
+/// A press, a drag and a release over three rows mark them and copy their text, once; the
+/// footer says how many lines went. Back onto the first row, one line goes.
+#[test]
+fn a_drag_copies_the_rows_it_marks() {
+    let mut c = C::new(vec![reply(1, &["row1", "row2", "row3"])], SIZE);
+    let outs = c.drag("row1", &["row2", "row3"]);
+    assert_eq!(outs, vec![Out::Copy("row1\nrow2\nrow3".into())]);
+    assert_eq!(c.footer(), "copied 3 lines");
+    assert_eq!(c.marked(), ["│ row1", "│ row2", "│ row3"]);
+
+    let outs = c.drag("row1", &["row2", "row1"]);
+    assert_eq!(outs, vec![Out::Copy("row1".into())]);
+    assert_eq!(c.footer(), "copied 1 line");
+    assert_eq!(c.marked(), ["│ row1"]);
+}
+
+/// A press and a release on one row, with no drag, is a plain click: nothing is copied or
+/// marked.
+#[test]
+fn a_click_without_a_drag_copies_nothing() {
+    let mut c = C::new(vec![reply(1, &["row1", "row2", "row3"])], SIZE);
+    assert!(c.drag("row2", &[]).is_empty());
+    assert!(c.marked().is_empty());
+    assert!(!c.footer().starts_with("copied"));
+}
+
+/// A press on a button presses it, as before, and the drag after it selects nothing.
+#[test]
+fn a_press_on_a_button_selects_nothing() {
+    let mut c = C::new(vec![reply(1, &["go `/brief` now", "row2", "row3"])], SIZE);
+    let outs = c.drag("[/brief]", &["row2", "row3"]);
+    let pressed = Op::ConsoleCommand {
+        line: "/brief".into(),
+    };
+    assert_eq!(outs, vec![Out::Send(pressed)]);
+    assert!(c.marked().is_empty());
+}
+
+/// A drag up copies the same text as the same rows dragged down.
+#[test]
+fn an_upward_drag_copies_the_same_rows() {
+    let mut c = C::new(vec![reply(1, &["row1", "row2", "row3"])], SIZE);
+    let outs = c.drag("row3", &["row2", "row1"]);
+    assert_eq!(outs, vec![Out::Copy("row1\nrow2\nrow3".into())]);
+    assert_eq!(c.marked(), ["│ row1", "│ row2", "│ row3"]);
+}
+
+/// A long line's wrapped rows join it with one space, never a newline.
+#[test]
+fn a_wrapped_row_joins_with_one_space() {
+    let long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima \
+                mike november oscar";
+    let mut c = C::new(vec![reply(1, &["row1", long, "row3"])], SIZE);
+    let (_, alpha) = c.cell("alpha");
+    let (_, oscar) = c.cell("oscar");
+    assert!(oscar > alpha, "the line wraps");
+    let outs = c.drag("row1", &["row3"]);
+    assert_eq!(outs, vec![Out::Copy(format!("row1\n{long}\nrow3"))]);
+    assert_eq!(c.footer(), "copied 3 lines");
+}
+
+/// A row of buttons only is left out of the copy, though it is marked.
+#[test]
+fn a_row_of_buttons_is_left_out() {
+    let mut c = C::new(vec![reply(1, &["row1", "`/brief` `/ls`", "row3"])], SIZE);
+    let outs = c.drag("row1", &["[/brief]", "row3"]);
+    assert_eq!(outs, vec![Out::Copy("row1\nrow3".into())]);
+    assert_eq!(c.footer(), "copied 2 lines");
+    assert_eq!(c.marked().len(), 3);
+}
+
+/// The marking stays after the copy, until a key, a click or the wheel.
+#[test]
+fn a_key_a_click_or_the_wheel_clears_the_marking() {
+    let mut c = C::new(vec![reply(1, &["row1", "row2", "row3"])], SIZE);
+    c.drag("row1", &["row3"]);
+    assert_eq!(c.marked().len(), 3);
+    c.key(Key::Right);
+    assert!(c.marked().is_empty(), "a key");
+
+    c.drag("row1", &["row3"]);
+    let (x, y) = c.cell("row2");
+    assert!(c.mouse(Mouse::Click { x, y }).is_empty());
+    assert!(c.marked().is_empty(), "a click");
+    assert!(c.mouse(Mouse::Release { x, y }).is_empty());
+
+    c.drag("row1", &["row3"]);
+    c.mouse(Mouse::WheelUp);
+    assert!(c.marked().is_empty(), "the wheel");
+}
+
+/// The selection is held by row on screen: rows that arrive during the drag move the text
+/// under it, and the copy is what is marked when the button comes up. Rows that go leave
+/// nothing to copy, and nothing panics.
+#[test]
+fn a_selection_is_held_by_screen_row() {
+    let mut c = C::new(notes(1..=12), SIZE);
+    let (x, from) = c.cell("row 11");
+    let (_, to) = c.cell("row 12");
+    c.mouse(Mouse::Click { x, y: from });
+    c.mouse(Mouse::Drag { x, y: to });
+    c.add(notes(13..=14));
+    let outs = c.mouse(Mouse::Release { x, y: to });
+    assert_eq!(outs, vec![Out::Copy("· row 13\n· row 14".into())]);
+    assert_eq!(c.marked(), ["│ · row 13", "│ · row 14"]);
+
+    c.mouse(Mouse::Click { x, y: from });
+    c.mouse(Mouse::Drag { x, y: to });
+    c.data.feed.clear();
+    c.data.touch();
+    assert!(c.mouse(Mouse::Release { x, y: to }).is_empty());
+    assert!(c.marked().is_empty());
+}
+
+/// `/copy` copies moa's last reply as moa wrote it, Markdown and all, and sends nothing;
+/// `/copy 2` the one before. With no such reply, nothing is copied.
+#[test]
+fn copy_copies_moas_reply() {
+    let first = "just **one**";
+    let last = "two `/brief`\n\n- a";
+    let rows = vec![
+        row(1, "you", "hi"),
+        row(2, "moa", first),
+        row(3, "you", "again"),
+        row(4, "moa", last),
+        row(5, "system", "a note"),
+    ];
+    let mut c = C::new(rows, SIZE);
+    c.typed("/copy");
+    assert_eq!(c.key(Key::Enter), vec![Out::Copy(last.into())]);
+    assert_eq!(c.footer(), "copied moa's reply (3 lines)");
+    assert_eq!(c.input(), "› ask moa, or / for commands");
+
+    c.typed("/copy 2");
+    assert_eq!(c.key(Key::Enter), vec![Out::Copy(first.into())]);
+    assert_eq!(c.footer(), "copied moa's reply (1 line)");
+
+    c.typed("/copy 3");
+    assert!(c.key(Key::Enter).is_empty());
+    assert_eq!(c.footer(), "no reply to copy");
+
+    let mut c = C::new(Vec::new(), SIZE);
+    c.typed("/copy");
+    assert!(c.key(Key::Enter).is_empty());
+    assert_eq!(c.footer(), "no reply to copy");
+}
+
+/// While a request waits for y, a or n, `/copy` is typed, not an answer; Enter runs it here.
+#[test]
+fn copy_while_a_request_waits() {
+    let mut c = C::new(
+        vec![
+            row(1, "moa", "the reply"),
+            asking(2, "Write note.txt", &ALL),
+        ],
+        SIZE,
+    );
+    c.asking(&[2]);
+    assert!(c.typed("/copy").is_empty());
+    assert_eq!(c.input(), "› /copy");
+    assert_eq!(c.key(Key::Enter), vec![Out::Copy("the reply".into())]);
+}
+
+/// A word wider than the line, broken mid-word to wrap, copies whole: no space where it
+/// broke.
+#[test]
+fn a_broken_word_copies_whole() {
+    let url = "https://example.com/a/very/long/path/that/goes/on/and/on/past/the/edge/of/the/\
+               console/feed/index.html";
+    let mut c = C::new(vec![reply(1, &["row1", url, "row3"])], SIZE);
+    let (_, start) = c.cell("https://");
+    let (_, end) = c.cell("index.html");
+    assert!(end > start, "the word breaks");
+    let outs = c.drag("row1", &["row3"]);
+    assert_eq!(outs, vec![Out::Copy(format!("row1\n{url}\nrow3"))]);
+    assert_eq!(c.footer(), "copied 3 lines");
+}
+
+/// A drag over rows with no text copies nothing and leaves no marking, not even one that
+/// rows arriving later would light up.
+#[test]
+fn a_drag_that_copies_nothing_leaves_no_marking() {
+    let mut c = C::new(vec![reply(1, &["row1"])], SIZE);
+    let b = c.screen().geometry.body;
+    let (x, y) = (b.x + 4, b.y + b.h - 3);
+    assert!(c.mouse(Mouse::Click { x, y }).is_empty());
+    assert!(c.mouse(Mouse::Drag { x, y: y + 2 }).is_empty());
+    assert!(c.mouse(Mouse::Release { x, y: y + 2 }).is_empty());
+    assert!(c.marked().is_empty());
+    c.add(notes(2..=12));
+    assert!(c.marked().is_empty());
+}
+
+/// Once the button is up, the marking goes when the feed scrolls, rows arriving at its
+/// bottom included.
+#[test]
+fn the_marking_goes_when_the_feed_scrolls() {
+    let mut c = C::new(notes(1..=12), SIZE);
+    let outs = c.drag("row 11", &["row 12"]);
+    assert_eq!(outs, vec![Out::Copy("· row 11\n· row 12".into())]);
+    assert_eq!(c.marked().len(), 2);
+    c.add(notes(13..=14));
+    assert!(c.marked().is_empty());
+}
+
+/// One turn of moa's writes several rows (a text, a tool call, more text): `/copy` takes all
+/// its text, joined as the turn's reply joins it; `/copy 2` the turn before. A turn whose
+/// text is empty is no reply.
+#[test]
+fn copy_takes_a_whole_turns_reply() {
+    let rows = vec![
+        row(1, "you", "look"),
+        row(2, "moa", "Looking."),
+        row(3, "tool", "ls"),
+        row(4, "moa", "Found it."),
+        row(5, "you", "and?"),
+        row(6, "moa", "a"),
+        row(7, "tool", "ls"),
+        row(8, "moa", "b"),
+    ];
+    let mut c = C::new(rows, SIZE);
+    c.typed("/copy");
+    assert_eq!(c.key(Key::Enter), vec![Out::Copy("a\n\nb".into())]);
+    assert_eq!(c.footer(), "copied moa's reply (3 lines)");
+    c.typed("/copy 2");
+    assert_eq!(
+        c.key(Key::Enter),
+        vec![Out::Copy("Looking.\n\nFound it.".into())]
+    );
+
+    let mut c = C::new(vec![row(1, "you", "hi"), row(2, "moa", "")], SIZE);
+    c.typed("/copy");
+    assert!(c.key(Key::Enter).is_empty());
+    assert_eq!(c.footer(), "no reply to copy");
 }
