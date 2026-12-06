@@ -227,14 +227,17 @@ mod tests {
     fn a_hung_program_times_out() {
         let short = Duration::from_millis(300);
         let started = std::time::Instant::now();
-        let err = copied_by("text", vec![sh("sleep 30")], short).unwrap_err();
+        let err = copied_by("text", vec![sh("exec sleep 30")], short).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let dir = dir();
         let file = dir.path().join("copied");
-        let commands = vec![sh("sleep 30"), keep_in(&file)];
-        assert_eq!(copied_by("text", commands, short), Ok(()));
+        let commands = vec![sh("exec sleep 30"), keep_in(&file)];
+        assert_eq!(
+            copied_by("text", commands, Duration::from_millis(1500)),
+            Ok(())
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "text");
     }
 
@@ -243,7 +246,8 @@ mod tests {
     #[test]
     fn a_program_that_stops_reading_times_out() {
         let text = "x".repeat(1 << 20);
-        let err = copied_by(&text, vec![sh("sleep 30")], Duration::from_millis(300)).unwrap_err();
+        let err =
+            copied_by(&text, vec![sh("exec sleep 30")], Duration::from_millis(300)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
     }
 
