@@ -8,7 +8,7 @@
 //! daemon sends.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use moa_core::UtcMs;
 use moa_core::central::feed::kind;
@@ -107,6 +107,30 @@ pub struct ConsoleUi {
     /// The suggestions answered by their card's button, by id, with the status and answer
     /// time the topic showed then: until it shows another, the card draws no buttons (D7).
     pub pressed: BTreeMap<i64, (SuggestionStatus, Option<UtcMs>)>,
+    /// The rows a drag over the feed marks, until the next click, key or wheel.
+    pub selection: Option<Selection>,
+}
+
+/// A drag over the feed's rows: from the row pressed to the row the pointer is on, as body
+/// rows on screen, so rows that arrive meanwhile don't move it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Selection {
+    /// The body row the button went down on.
+    pub from: usize,
+    /// The body row the pointer is on, or was on when the button came up.
+    pub to: usize,
+    /// The pointer has left the row it went down on: the rows are marked.
+    pub dragged: bool,
+    /// The button is still down.
+    pub held: bool,
+}
+
+impl Selection {
+    /// The body rows it marks, top first; none until the pointer has left `from`.
+    pub fn rows(&self) -> Option<RangeInclusive<usize>> {
+        self.dragged
+            .then(|| self.from.min(self.to)..=self.from.max(self.to))
+    }
 }
 
 impl Default for ConsoleUi {
@@ -135,6 +159,7 @@ impl Default for ConsoleUi {
             palette_rows: 0,
             answered: BTreeSet::new(),
             pressed: BTreeMap::new(),
+            selection: None,
         }
     }
 }
@@ -787,6 +812,63 @@ pub fn palette_lines(p: &Palette, pick: usize, rows: usize, width: u16) -> Vec<L
             Line::new(cut_spans(spans, w))
         })
         .collect()
+}
+
+/// The text of `view`'s lines `rows` (those past the end left out), as copied: each line's
+/// text without the turn's gutter or a card's and without trailing spaces, joined by
+/// newlines; a wrapped line joins the one above it with one space instead, and a line of
+/// buttons only is left out.
+pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
+    let end = rows.end.min(view.lines.len());
+    let start = rows.start.min(end);
+    let mut out: Vec<String> = Vec::new();
+    // Whether the line above was copied: a wrapped line joins only that one.
+    let mut joins = false;
+    for line in &view.lines[start..end] {
+        let spans = unguttered(line);
+        let mut drawn = spans
+            .iter()
+            .filter(|s| !s.text.trim().is_empty())
+            .peekable();
+        if drawn.peek().is_some() && drawn.all(|s| s.button.is_some()) {
+            joins = false;
+            continue;
+        }
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let text = text.trim_end();
+        match out.last_mut() {
+            Some(above) if line.more && joins => {
+                above.push(' ');
+                above.push_str(text.trim_start());
+            }
+            _ if line.more => out.push(text.trim_start().to_string()),
+            _ => out.push(text.to_string()),
+        }
+        joins = true;
+    }
+    out.join("\n")
+}
+
+/// `line`'s spans after the turn's gutter and a card's, as [`behind`] puts them in front.
+fn unguttered(line: &Line) -> &[Span] {
+    let mut spans = line.spans.as_slice();
+    for gutter in [GUTTER, CARD_GUTTER] {
+        if let Some((first, rest)) = spans.split_first()
+            && first.tone == Tone::Dim
+            && first.button.is_none()
+            && first.text.trim_end() == gutter.trim_end()
+        {
+            spans = rest;
+        }
+    }
+    spans
+}
+
+/// moa's `n`th reply from the last (1 is the last) in the topic's rows, as moa wrote it.
+pub fn reply_text(data: &Data, n: usize) -> Option<String> {
+    let mut replies = data.feed.values().rev().filter(|r| r.kind == kind::MOA);
+    let row = replies.nth(n.checked_sub(1)?)?;
+    Some(row.body.get("text")?.as_str()?.to_string())
 }
 
 /// The button drawn at cell `col` of `line`, if any.

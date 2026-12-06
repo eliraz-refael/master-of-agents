@@ -1,0 +1,13 @@
+---
+source: crates/moa-view/tests/console.rs
+expression: debug_screen(&screen)
+---
+head: [dim]○ off · type to start moa
+  [you]› [you]what's left?
+  [brain*]◆ moa  19:00
+> [dim]│ [text]The [text*]release notes [text]draft
+> [dim]│ [text]needs one more pass,
+> [dim]│ [text]then [work#0][/brief][text] has the rest.
+  [dim]│ [text]Nothing else waits.
+input: [you]› [dim]ask moa, or / for commands
+footer: [warn]copied 3 lines

@@ -2,6 +2,8 @@
 //! buttons, scrolling and paging back; what comes back for what it sent; and the parts of its
 //! screen (B9).
 
+use std::ops::{Range, RangeInclusive};
+
 use moa_core::UtcMs;
 use moa_core::central::NOT_OFFERED;
 use moa_core::model::SuggestionId;
@@ -14,10 +16,10 @@ use super::{Mark, Out, Panel, build_width};
 use crate::ctx::Ctx;
 use crate::data::Data;
 use crate::editor::Editor;
-use crate::geometry::Geometry;
+use crate::geometry::{Geometry, Rect};
 use crate::keys::Key;
 use crate::line::Line;
-use crate::views::console::{self, Answered, Asked, Card, Waiting};
+use crate::views::console::{self, Answered, Asked, Card, Selection, Waiting};
 
 /// The same error text is drawn in the console at most once in this many milliseconds (B10).
 pub const ERROR_AGAIN_MS: i64 = 30_000;
@@ -42,9 +44,40 @@ pub(super) struct Parts {
     pub bar: Vec<Line>,
 }
 
+/// What `/copy` says when there is no reply to copy.
+const NO_REPLY: &str = "no reply to copy";
+
 /// Whether `line` is `/quit`, which the console does itself and never sends (F10).
 fn quits(line: &str) -> bool {
     line.split_whitespace().next() == Some("/quit")
+}
+
+/// The reply `/copy [N]` asks for, counted as [`console::reply_text`] counts (`/copy` is
+/// 1); 0, which is none, for an N that isn't one. `None` when `line` isn't `/copy`, which the
+/// console does itself and never sends.
+fn copies(line: &str) -> Option<usize> {
+    let mut words = line.split_whitespace();
+    (words.next() == Some("/copy")).then(|| match (words.next(), words.next()) {
+        (None, _) => 1,
+        (Some(n), None) => n.parse().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// `N lines`, or `1 line`.
+fn lines(n: usize) -> String {
+    if n == 1 {
+        "1 line".into()
+    } else {
+        format!("{n} lines")
+    }
+}
+
+/// The body row at screen row `y`, the rows above and below it taken as its first and last.
+/// `None` for a body with no rows.
+fn body_row(body: Rect, y: u16) -> Option<usize> {
+    let last = body.h.checked_sub(1)?;
+    Some(usize::from(y.saturating_sub(body.y).min(last)))
 }
 
 fn thinking(data: &Data) -> bool {
@@ -289,6 +322,9 @@ impl Panel {
                 vec![Out::Quit]
             };
         }
+        if let Some(n) = copies(&line) {
+            return self.copy_reply(line, n, typed, data, now);
+        }
         let ui = &mut self.console;
         let typing = |a: &Asked| match a {
             Asked::Prompt { typed, .. }
@@ -343,6 +379,102 @@ impl Panel {
         };
         ui.asked = Some(asked);
         vec![Out::Send(op)]
+    }
+
+    /// `/copy`, typed or pressed as `line`: moa's `n`th reply from the last, copied as moa
+    /// wrote it; a typed one is accepted as a sent line is. With no such reply, the footer
+    /// says so and the draft stays.
+    fn copy_reply(
+        &mut self,
+        line: String,
+        n: usize,
+        typed: bool,
+        data: &Data,
+        now: UtcMs,
+    ) -> Vec<Out> {
+        let Some(text) = console::reply_text(data, n) else {
+            return self.say(NO_REPLY);
+        };
+        if typed {
+            self.accepted(line, now);
+        }
+        self.say(&format!(
+            "copied moa's reply ({})",
+            lines(text.lines().count())
+        ));
+        vec![Out::Copy(text)]
+    }
+
+    /// The console's marking goes. Whether there was one drawn.
+    pub(super) fn console_unmark(&mut self) -> bool {
+        let marked = self.console.selection.take();
+        marked.is_some_and(|s| s.dragged)
+    }
+
+    /// A press off the buttons at (`x`, `y`): on the console's feed, a drag may start there.
+    pub(super) fn console_press(&mut self, body: Rect, x: u16, y: u16) {
+        if self.view != View::Console || !body.contains(x, y) {
+            return;
+        }
+        let row = usize::from(y - body.y);
+        self.console.selection = Some(Selection {
+            from: row,
+            to: row,
+            dragged: false,
+            held: true,
+        });
+    }
+
+    /// The pointer dragged to screen row `y`: a drag begun on the feed reaches the body row
+    /// there (its first or last, off the body). Whether its marking changed.
+    pub(super) fn console_drag(&mut self, body: Rect, y: u16) -> bool {
+        let Some(row) = body_row(body, y) else {
+            return false;
+        };
+        let Some(s) = self.console.selection.as_mut().filter(|s| s.held) else {
+            return false;
+        };
+        let was = *s;
+        s.to = row;
+        s.dragged |= row != s.from;
+        *s != was
+    }
+
+    /// The button came up at screen row `y`: a drag that left its row copies the rows it
+    /// marks, which stay marked; a press with no drag is a plain click, and nothing more.
+    /// What to send, and whether the screen changed.
+    pub(super) fn console_release(&mut self, body: Rect, y: u16) -> (Vec<Out>, bool) {
+        let moved = self.console_drag(body, y);
+        let Some(s) = self.console.selection.as_mut().filter(|s| s.held) else {
+            return (Vec::new(), moved);
+        };
+        s.held = false;
+        let Some(rows) = s.rows() else {
+            self.console.selection = None;
+            return (Vec::new(), moved);
+        };
+        let text = console::copied_text(&self.built, self.marked_lines(rows));
+        if text.is_empty() {
+            return (Vec::new(), true);
+        }
+        self.say(&format!("copied {}", lines(text.split('\n').count())));
+        (vec![Out::Copy(text)], true)
+    }
+
+    /// The lines of the last build drawn on body rows `rows`: none for the `↑ N more` row,
+    /// nor for rows below the last line.
+    fn marked_lines(&self, rows: RangeInclusive<usize>) -> Range<usize> {
+        let w = self.window;
+        let more = usize::from(w.more > 0);
+        let end = w.end.min(self.built.lines.len());
+        let line = |row: usize| (w.top + row.saturating_sub(more)).min(end);
+        line(*rows.start())..line(rows.end() + 1)
+    }
+
+    /// The lines the console's marking covers: none without one.
+    fn marked(&self) -> Range<usize> {
+        let rows = self.console.selection.and_then(|s| s.rows());
+        rows.map_or(0..0, |r| self.marked_lines(r))
     }
 
     /// `console.page` for the rows before the oldest loaded: one at a time, and none once a
@@ -507,7 +639,15 @@ impl Panel {
             body.push((console::more(w.more, width), Mark::Plain));
         }
         let shown = self.built.lines.get(w.top..w.end).unwrap_or_default();
-        body.extend(shown.iter().map(|l| (l.clone(), Mark::Plain)));
+        let marked = self.marked();
+        body.extend(shown.iter().zip(w.top..).map(|(l, i)| {
+            let mark = if marked.contains(&i) {
+                Mark::Selected
+            } else {
+                Mark::Plain
+            };
+            (l.clone(), mark)
+        }));
         let head = g.head.filter(|r| r.h > 0).map(|_| {
             let answered = &self.console.answered;
             console::head(data, ctx, !self.link_down, answered, w.new, width)

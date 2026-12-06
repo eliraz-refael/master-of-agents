@@ -14,9 +14,13 @@ use moa_view::data::Data;
 use moa_view::fixture::{
     THREAD_TODAY, choice_rows, console_rows, lantern, permission_rows, session,
 };
-use moa_view::line::{Line, Tone, debug_lines};
+use moa_view::geometry::Size;
+use moa_view::line::{Line, Span, Tone, debug_lines};
+use moa_view::panel::{Mouse, Out, Panel, debug_screen};
 use moa_view::text::width;
-use moa_view::views::console::{Card, ConsoleUi, ConsoleView, build, button_at};
+use moa_view::views::console::{
+    Card, ConsoleUi, ConsoleView, build, button_at, copied_text, reply_text,
+};
 use moa_view::views::{self, ViewUi};
 use serde_json::{Value, json};
 
@@ -1584,4 +1588,137 @@ fn long_labels_wrap_between_buttons_at_40_columns() {
         }
         assert_eq!(view.order(0..view.lines.len()), [0, 1, 2, 3, 4], "at {w}");
     }
+}
+
+// ---------- copying ----------
+
+/// A row of `kind` saying `text`.
+fn said(id: i64, kind: &str, text: &str) -> FeedRow {
+    row(id, kind, json!({ "text": text }), None)
+}
+
+fn gutter(text: &str) -> Span {
+    Span::new(text, Tone::Dim)
+}
+
+/// The copy is the rows as drawn, without the turn's and the cards' gutters, trailing spaces
+/// trimmed; a wrapped row joins the row above with one space, and a row of buttons only is
+/// left out. Rows past the end are no rows.
+#[test]
+fn copied_text_is_the_rows_as_drawn() {
+    let mut button = Span::new("[/brief]", Tone::Ask);
+    button.button = Some(0);
+    let view = ConsoleView {
+        lines: vec![
+            Line::new(vec![Span::bold("◆ moa  09:41", Tone::Brain)]),
+            Line::new(vec![gutter("│ "), Span::new("row1   ", Tone::Text)]),
+            Line::new(vec![gutter("│")]),
+            Line::new(vec![
+                gutter("│ "),
+                gutter("┊ "),
+                Span::new("  indented, in a card  ", Tone::Text),
+            ]),
+            Line::wrapped(vec![
+                gutter("│ "),
+                gutter("┊ "),
+                Span::new("    and its wrapped end ", Tone::Text),
+            ]),
+            Line::new(vec![
+                gutter("│ "),
+                button.clone(),
+                Span::new(" ", Tone::Text),
+            ]),
+            Line::new(vec![
+                gutter("│ "),
+                Span::new("go ", Tone::Text),
+                button,
+                Span::new(" now", Tone::Text),
+            ]),
+            Line::new(vec![gutter("│ "), gutter("│ a │ b │")]),
+        ],
+        ..ConsoleView::default()
+    };
+    assert_eq!(
+        copied_text(&view, 0..view.lines.len()),
+        "◆ moa  09:41\nrow1\n\n  indented, in a card and its wrapped end\ngo [/brief] now\n│ a │ b │"
+    );
+    // A wrapped row the selection starts on is a line of its own.
+    assert_eq!(copied_text(&view, 4..6), "and its wrapped end");
+    assert_eq!(copied_text(&view, 5..6), "");
+    assert_eq!(copied_text(&view, 6..100), "go [/brief] now\n│ a │ b │");
+    assert_eq!(copied_text(&view, 50..100), "");
+}
+
+/// A real build's rows copy with no gutter or frame characters and no trailing spaces.
+#[test]
+fn copied_text_of_a_build_has_no_frame() {
+    let (data, ctx) = day();
+    for w in [40, 80] {
+        let view = build(&data, &ctx, &ui(&ctx), true, w);
+        let text = copied_text(&view, 0..view.lines.len());
+        for line in text.lines() {
+            assert!(!line.starts_with('│') && !line.starts_with('┊'), "{line:?}");
+            assert_eq!(line, line.trim_end(), "at {w}");
+        }
+        assert!(
+            text.contains("Kite finished the release notes draft."),
+            "{text}"
+        );
+    }
+}
+
+/// `reply_text`: moa's Nth reply from the last, as moa wrote it; none past the oldest.
+#[test]
+fn reply_text_counts_from_the_last() {
+    let mut data = Data::default();
+    for r in [
+        said(1, "moa", "first **one**"),
+        said(2, "you", "and?"),
+        said(3, "moa", "second"),
+        said(4, "system", "a note"),
+    ] {
+        data.feed.insert(r.id, r);
+    }
+    data.touch();
+    assert_eq!(reply_text(&data, 1).as_deref(), Some("second"));
+    assert_eq!(reply_text(&data, 2).as_deref(), Some("first **one**"));
+    assert_eq!(reply_text(&data, 3), None);
+    assert_eq!(reply_text(&data, 0), None);
+    assert_eq!(reply_text(&Data::default(), 1), None);
+}
+
+/// Three rows marked by a drag, at 40.
+#[test]
+fn a_marked_selection() {
+    let (mut data, ctx) = lantern();
+    let text = "The **release notes** draft\\\nneeds one more pass,\\\nthen `/brief` has the \
+                rest.\\\nNothing else waits.";
+    for r in [said(1, "you", "what's left?"), said(2, "moa", text)] {
+        data.feed.insert(r.id, r);
+    }
+    data.touch();
+    let size = Size { w: 40, h: 16 };
+    let mut panel = Panel::new(View::Console);
+    let screen = panel.screen(&data, &ctx, size);
+    let b = screen.geometry.body;
+    let at = |needle: &str| {
+        let y = screen
+            .body
+            .iter()
+            .position(|(l, _)| l.text().contains(needle))
+            .expect(needle);
+        b.y + u16::try_from(y).unwrap()
+    };
+    let (from, to) = (at("release"), at("then"));
+    panel.mouse(Mouse::Click { x: 4, y: from }, &data, &ctx, size);
+    panel.mouse(Mouse::Drag { x: 4, y: to }, &data, &ctx, size);
+    let handled = panel.mouse(Mouse::Release { x: 4, y: to }, &data, &ctx, size);
+    assert_eq!(
+        handled.out,
+        [Out::Copy(
+            "The release notes draft\nneeds one more pass,\nthen [/brief] has the rest.".into()
+        )]
+    );
+    let screen = panel.screen(&data, &ctx, size);
+    insta::assert_snapshot!("selected@40", debug_screen(&screen));
 }

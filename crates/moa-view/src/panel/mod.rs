@@ -511,13 +511,14 @@ impl Panel {
         g
     }
 
-    /// A key press. It clears the hover and the last message; Ctrl-c is
+    /// A key press. It clears the hover, the console's marking and the last message; Ctrl-c is
     /// [`interrupt`](Panel::interrupt) from anywhere, and a prompt or a question takes any
     /// other key first.
     pub fn key(&mut self, k: Key, data: &Data, ctx: &Ctx, size: Size) -> Vec<Out> {
         let g = self.refresh(data, ctx, size);
         self.hover = None;
         self.message = None;
+        self.console_unmark();
         if k == Key::Ctrl('c') {
             return self.interrupt().into_iter().collect();
         }
@@ -567,10 +568,15 @@ impl Panel {
         let g = self.refresh(data, ctx, size);
         let was = self.hover.clone();
         let mut out = Vec::new();
+        // A click takes the console's marking away before anything else.
+        let unmarked = matches!(m, Mouse::Click { .. }) && self.console_unmark();
         match m {
             Mouse::Move { x, y } | Mouse::Drag { x, y } => {
                 self.pointer = Some((x, y));
                 self.hover = self.item_at(g.body, x, y);
+                if matches!(m, Mouse::Drag { .. }) && self.console_drag(g.body, y) {
+                    return Handled { out, redraw: true };
+                }
             }
             Mouse::Click { x, y } => {
                 self.pointer = Some((x, y));
@@ -580,13 +586,18 @@ impl Panel {
                         return Handled { out, redraw: true };
                     }
                     if self.prompt.is_some() {
-                        return Handled { out, redraw: false };
+                        return Handled {
+                            out,
+                            redraw: unmarked,
+                        };
                     }
                     // A click on a button presses it.
                     self.message = None;
                     let out = self.press(command, data, ctx.now);
                     return Handled { out, redraw: true };
                 }
+                // Off the buttons, a press on the console's feed may start a drag.
+                self.console_press(g.body, x, y);
                 let hit = self.row_at(g.body, x, y);
                 self.hover = hit.and_then(|i| self.lines[i].item.clone());
                 if let Some(i) = hit {
@@ -605,8 +616,13 @@ impl Panel {
                     }
                 }
             }
+            Mouse::Release { y, .. } if self.view == View::Console => {
+                let (out, redraw) = self.console_release(g.body, y);
+                return Handled { out, redraw };
+            }
             Mouse::Release { .. } => {}
             Mouse::WheelUp | Mouse::WheelDown if self.view == View::Console => {
+                self.console_unmark();
                 let by = isize::try_from(WHEEL).unwrap_or(isize::MAX);
                 let by = if m == Mouse::WheelDown { by } else { -by };
                 self.console_scroll(usize::from(g.body.h), by);
@@ -621,7 +637,7 @@ impl Panel {
         }
         Handled {
             out,
-            redraw: was != self.hover,
+            redraw: unmarked || was != self.hover,
         }
     }
 
