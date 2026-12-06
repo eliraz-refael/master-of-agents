@@ -1827,3 +1827,76 @@ fn copy_while_a_request_waits() {
     assert_eq!(c.input(), "› /copy");
     assert_eq!(c.key(Key::Enter), vec![Out::Copy("the reply".into())]);
 }
+
+/// A word wider than the line, broken mid-word to wrap, copies whole: no space where it
+/// broke.
+#[test]
+fn a_broken_word_copies_whole() {
+    let url = "https://example.com/a/very/long/path/that/goes/on/and/on/past/the/edge/of/the/\
+               console/feed/index.html";
+    let mut c = C::new(vec![reply(1, &["row1", url, "row3"])], SIZE);
+    let (_, start) = c.cell("https://");
+    let (_, end) = c.cell("index.html");
+    assert!(end > start, "the word breaks");
+    let outs = c.drag("row1", &["row3"]);
+    assert_eq!(outs, vec![Out::Copy(format!("row1\n{url}\nrow3"))]);
+    assert_eq!(c.footer(), "copied 3 lines");
+}
+
+/// A drag over rows with no text copies nothing and leaves no marking, not even one that
+/// rows arriving later would light up.
+#[test]
+fn a_drag_that_copies_nothing_leaves_no_marking() {
+    let mut c = C::new(vec![reply(1, &["row1"])], SIZE);
+    let b = c.screen().geometry.body;
+    let (x, y) = (b.x + 4, b.y + b.h - 3);
+    assert!(c.mouse(Mouse::Click { x, y }).is_empty());
+    assert!(c.mouse(Mouse::Drag { x, y: y + 2 }).is_empty());
+    assert!(c.mouse(Mouse::Release { x, y: y + 2 }).is_empty());
+    assert!(c.marked().is_empty());
+    c.add(notes(2..=12));
+    assert!(c.marked().is_empty());
+}
+
+/// Once the button is up, the marking goes when the feed scrolls, rows arriving at its
+/// bottom included.
+#[test]
+fn the_marking_goes_when_the_feed_scrolls() {
+    let mut c = C::new(notes(1..=12), SIZE);
+    let outs = c.drag("row 11", &["row 12"]);
+    assert_eq!(outs, vec![Out::Copy("· row 11\n· row 12".into())]);
+    assert_eq!(c.marked().len(), 2);
+    c.add(notes(13..=14));
+    assert!(c.marked().is_empty());
+}
+
+/// One turn of moa's writes several rows (a text, a tool call, more text): `/copy` takes all
+/// its text, joined as the turn's reply joins it; `/copy 2` the turn before. A turn whose
+/// text is empty is no reply.
+#[test]
+fn copy_takes_a_whole_turns_reply() {
+    let rows = vec![
+        row(1, "you", "look"),
+        row(2, "moa", "Looking."),
+        row(3, "tool", "ls"),
+        row(4, "moa", "Found it."),
+        row(5, "you", "and?"),
+        row(6, "moa", "a"),
+        row(7, "tool", "ls"),
+        row(8, "moa", "b"),
+    ];
+    let mut c = C::new(rows, SIZE);
+    c.typed("/copy");
+    assert_eq!(c.key(Key::Enter), vec![Out::Copy("a\n\nb".into())]);
+    assert_eq!(c.footer(), "copied moa's reply (3 lines)");
+    c.typed("/copy 2");
+    assert_eq!(
+        c.key(Key::Enter),
+        vec![Out::Copy("Looking.\n\nFound it.".into())]
+    );
+
+    let mut c = C::new(vec![row(1, "you", "hi"), row(2, "moa", "")], SIZE);
+    c.typed("/copy");
+    assert!(c.key(Key::Enter).is_empty());
+    assert_eq!(c.footer(), "no reply to copy");
+}

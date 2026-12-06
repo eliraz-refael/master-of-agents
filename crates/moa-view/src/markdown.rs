@@ -428,8 +428,12 @@ impl Render<'_> {
         let indent = [Span::new(" ".repeat(lead_width), Tone::Text)];
         let mut front = lead;
         for run in runs {
-            for (i, (lead, spans)) in text::hang(front, &run, room).into_iter().enumerate() {
+            for (i, (lead, spans, broken)) in text::hang(front, &run, room).into_iter().enumerate()
+            {
                 self.line(lead, spans, i > 0);
+                if let Some(line) = self.lines.last_mut() {
+                    line.broken = broken;
+                }
             }
             front = &indent;
         }

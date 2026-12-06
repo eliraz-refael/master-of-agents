@@ -563,7 +563,9 @@ impl Panel {
     }
 
     /// A mouse event (V11): a move or a drag marks the row under the pointer, a click selects
-    /// it and acts as Enter, the wheel scrolls three lines; a release does nothing.
+    /// it and acts as Enter, the wheel scrolls three lines; a release does nothing. In the
+    /// console, a click on a button presses it; a drag from a press off the buttons marks
+    /// the feed's rows and the release copies them; a click, a key or the wheel unmarks.
     pub fn mouse(&mut self, m: Mouse, data: &Data, ctx: &Ctx, size: Size) -> Handled {
         let g = self.refresh(data, ctx, size);
         let was = self.hover.clone();

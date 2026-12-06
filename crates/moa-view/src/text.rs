@@ -258,12 +258,14 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
     }
 }
 
-/// A word of styled text for [`wrap_spans`]: its spans, its width, and the spaces after it.
+/// A word of styled text for [`wrap_spans`]: its spans, its width, and the spaces after it;
+/// `split` when it is a piece of a wider word that goes on in the next piece.
 #[derive(Debug, Default)]
 struct Word {
     spans: Vec<Span>,
     width: usize,
     space: usize,
+    split: bool,
 }
 
 impl Word {
@@ -287,7 +289,10 @@ impl Word {
         for span in &self.spans {
             if span.button.is_some() {
                 if piece.width + width(&span.text) > w && !piece.spans.is_empty() {
-                    out.push(std::mem::take(&mut piece));
+                    out.push(Word {
+                        split: true,
+                        ..std::mem::take(&mut piece)
+                    });
                 }
                 piece.push(span.clone());
                 continue;
@@ -298,7 +303,10 @@ impl Word {
                     continue;
                 }
                 if piece.width + gw > w {
-                    out.push(std::mem::take(&mut piece));
+                    out.push(Word {
+                        split: true,
+                        ..std::mem::take(&mut piece)
+                    });
                 }
                 piece.push(span.with_text(g));
             }
@@ -378,49 +386,63 @@ fn words(spans: &[Span], w: usize) -> Vec<Word> {
 /// measures by char, splits only at ASCII spaces, and gives `\n` no meaning: its spans come
 /// cleaned, one paragraph run at a time. Only the first-fit choice of breaks is shared.
 pub fn wrap_spans(spans: &[Span], w: usize) -> Vec<Vec<Span>> {
+    wrap_rows(spans, w)
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// [`wrap_spans`]'s rows, each with whether it carries on a word the row above broke off
+/// mid-word.
+pub fn wrap_rows(spans: &[Span], w: usize) -> Vec<(Vec<Span>, bool)> {
     let w = w.max(1);
     let words: Vec<Word> = words(spans, w)
         .into_iter()
         .flat_map(|word| word.broken(w))
         .collect();
-    let mut lines: Vec<Vec<Span>> = textwrap::wrap_algorithms::wrap_first_fit(&words, &[w as f64])
-        .into_iter()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let mut out = Word::default();
-            for (i, word) in line.iter().enumerate() {
-                for span in &word.spans {
-                    out.push(span.clone());
+    let mut broken = false;
+    let mut lines: Vec<(Vec<Span>, bool)> =
+        textwrap::wrap_algorithms::wrap_first_fit(&words, &[w as f64])
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let mut out = Word::default();
+                for (i, word) in line.iter().enumerate() {
+                    for span in &word.spans {
+                        out.push(span.clone());
+                    }
+                    if i + 1 < line.len() && word.space > 0 {
+                        let Some(last) = out.spans.last() else {
+                            continue;
+                        };
+                        let space = " ".repeat(word.space);
+                        out.push(if last.button.is_some() {
+                            Span::new(space, Tone::Text)
+                        } else {
+                            last.with_text(space)
+                        });
+                    }
                 }
-                if i + 1 < line.len() && word.space > 0 {
-                    let Some(last) = out.spans.last() else {
-                        continue;
-                    };
-                    let space = " ".repeat(word.space);
-                    out.push(if last.button.is_some() {
-                        Span::new(space, Tone::Text)
-                    } else {
-                        last.with_text(space)
-                    });
-                }
-            }
-            out.spans
-        })
-        .collect();
+                let carries = broken;
+                broken = line.last().is_some_and(|word| word.split);
+                (out.spans, carries)
+            })
+            .collect();
     if lines.is_empty() {
-        lines.push(Vec::new());
+        lines.push((Vec::new(), false));
     }
     lines
 }
 
 /// `spans` wrapped to `room` cells as [`wrap_spans`] wraps them, each line with what goes in
-/// front of it: `lead` on the first, as many spaces on the rest (a hanging indent).
-pub fn hang(lead: &[Span], spans: &[Span], room: usize) -> Vec<(Vec<Span>, Vec<Span>)> {
+/// front of it (`lead` on the first, as many spaces on the rest: a hanging indent) and
+/// whether it carries on a word the line above broke off mid-word ([`wrap_rows`]).
+pub fn hang(lead: &[Span], spans: &[Span], room: usize) -> Vec<(Vec<Span>, Vec<Span>, bool)> {
     let indent = vec![Span::new(" ".repeat(spans_width(lead)), Tone::Text)];
-    wrap_spans(spans, room)
+    wrap_rows(spans, room)
         .into_iter()
         .enumerate()
-        .map(|(i, line)| {
+        .map(|(i, (line, broken))| {
             (
                 if i == 0 {
                     lead.to_vec()
@@ -428,6 +450,7 @@ pub fn hang(lead: &[Span], spans: &[Span], room: usize) -> Vec<(Vec<Span>, Vec<S
                     indent.clone()
                 },
                 line,
+                broken,
             )
         })
         .collect()

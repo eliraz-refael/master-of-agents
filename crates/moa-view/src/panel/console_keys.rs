@@ -122,6 +122,13 @@ impl Panel {
         }
         ui.focused = focus.and_then(|b| built.focused(b));
         self.window = ui.window(&built, usize::from(g.body.h));
+        // A marking left after its copy goes once the feed scrolls, as by new rows below.
+        if ui
+            .selection
+            .is_some_and(|s| !s.held && s.top != self.window.top)
+        {
+            ui.selection = None;
+        }
         self.built = built;
         self.keep_focus_in_sight();
         g
@@ -422,6 +429,7 @@ impl Panel {
             to: row,
             dragged: false,
             held: true,
+            top: self.window.top,
         });
     }
 
@@ -441,20 +449,23 @@ impl Panel {
     }
 
     /// The button came up at screen row `y`: a drag that left its row copies the rows it
-    /// marks, which stay marked; a press with no drag is a plain click, and nothing more.
-    /// What to send, and whether the screen changed.
+    /// marks, which stay marked; a press with no drag is a plain click, and nothing more, and
+    /// a drag over rows with nothing to copy leaves no marking. What to send, and whether
+    /// the screen changed.
     pub(super) fn console_release(&mut self, body: Rect, y: u16) -> (Vec<Out>, bool) {
         let moved = self.console_drag(body, y);
         let Some(s) = self.console.selection.as_mut().filter(|s| s.held) else {
             return (Vec::new(), moved);
         };
         s.held = false;
+        s.top = self.window.top;
         let Some(rows) = s.rows() else {
             self.console.selection = None;
             return (Vec::new(), moved);
         };
         let text = console::copied_text(&self.built, self.marked_lines(rows));
         if text.is_empty() {
+            self.console.selection = None;
             return (Vec::new(), true);
         }
         self.say(&format!("copied {}", lines(text.split('\n').count())));
@@ -465,10 +476,17 @@ impl Panel {
     /// nor for rows below the last line.
     fn marked_lines(&self, rows: RangeInclusive<usize>) -> Range<usize> {
         let w = self.window;
-        let more = usize::from(w.more > 0);
         let end = w.end.min(self.built.lines.len());
-        let line = |row: usize| (w.top + row.saturating_sub(more)).min(end);
+        let line = |row: usize| self.line_on(row).unwrap_or(w.top).min(end);
         line(*rows.start())..line(rows.end() + 1)
+    }
+
+    /// The index in the last build of the line on body row `row`, counted from the
+    /// window's top (past its end for a row below the last line); `None` for the
+    /// `↑ N more` row.
+    fn line_on(&self, row: usize) -> Option<usize> {
+        let more = usize::from(self.window.more > 0);
+        Some(self.window.top + row.checked_sub(more)?)
     }
 
     /// The lines the console's marking covers: none without one.
@@ -684,9 +702,7 @@ impl Panel {
         }
         let w = self.window;
         let (line, part) = if g.body.contains(x, y) {
-            let row = usize::from(y - g.body.y);
-            let more = usize::from(w.more > 0);
-            let i = (w.top + row).checked_sub(more).filter(|_| row >= more)?;
+            let i = self.line_on(usize::from(y - g.body.y))?;
             (self.built.lines.get(..w.end)?.get(i)?, g.body)
         } else {
             let bar = g.bar.filter(|r| r.contains(x, y))?;

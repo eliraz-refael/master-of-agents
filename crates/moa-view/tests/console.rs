@@ -1647,6 +1647,19 @@ fn copied_text_is_the_rows_as_drawn() {
     assert_eq!(copied_text(&view, 5..6), "");
     assert_eq!(copied_text(&view, 6..100), "go [/brief] now\n│ a │ b │");
     assert_eq!(copied_text(&view, 50..100), "");
+
+    // A row that carries on a word broken at the end of the row above joins it with nothing.
+    let mut rest = Line::wrapped(vec![gutter("│ "), Span::new("example.com/x ", Tone::Text)]);
+    rest.broken = true;
+    let view = ConsoleView {
+        lines: vec![
+            Line::new(vec![gutter("│ "), Span::new("see https://", Tone::Text)]),
+            rest,
+            Line::wrapped(vec![gutter("│ "), Span::new("now", Tone::Text)]),
+        ],
+        ..ConsoleView::default()
+    };
+    assert_eq!(copied_text(&view, 0..3), "see https://example.com/x now");
 }
 
 /// A real build's rows copy with no gutter or frame characters and no trailing spaces.
@@ -1685,6 +1698,19 @@ fn reply_text_counts_from_the_last() {
     assert_eq!(reply_text(&data, 3), None);
     assert_eq!(reply_text(&data, 0), None);
     assert_eq!(reply_text(&Data::default(), 1), None);
+
+    // A turn's reply is all its moa rows, whatever lies between them.
+    for r in [
+        said(5, "tool", "ls"),
+        said(6, "moa", "third"),
+        said(7, "you", "next"),
+        said(8, "moa", ""),
+    ] {
+        data.feed.insert(r.id, r);
+    }
+    data.touch();
+    assert_eq!(reply_text(&data, 1).as_deref(), Some("second\n\nthird"));
+    assert_eq!(reply_text(&data, 2).as_deref(), Some("first **one**"));
 }
 
 /// Three rows marked by a drag, at 40.

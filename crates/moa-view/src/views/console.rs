@@ -123,6 +123,9 @@ pub struct Selection {
     pub dragged: bool,
     /// The button is still down.
     pub held: bool,
+    /// The feed's top line when the button came up: once the feed scrolls from it, the
+    /// marking goes.
+    pub top: usize,
 }
 
 impl Selection {
@@ -816,8 +819,8 @@ pub fn palette_lines(p: &Palette, pick: usize, rows: usize, width: u16) -> Vec<L
 
 /// The text of `view`'s lines `rows` (those past the end left out), as copied: each line's
 /// text without the turn's gutter or a card's and without trailing spaces, joined by
-/// newlines; a wrapped line joins the one above it with one space instead, and a line of
-/// buttons only is left out.
+/// newlines; a wrapped line joins the one above it with one space instead (with nothing when
+/// it carries on a word broken mid-word), and a line of buttons only is left out.
 pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
     let end = rows.end.min(view.lines.len());
     let start = rows.start.min(end);
@@ -838,7 +841,9 @@ pub fn copied_text(view: &ConsoleView, rows: Range<usize>) -> String {
         let text = text.trim_end();
         match out.last_mut() {
             Some(above) if line.more && joins => {
-                above.push(' ');
+                if !line.broken {
+                    above.push(' ');
+                }
                 above.push_str(text.trim_start());
             }
             _ if line.more => out.push(text.trim_start().to_string()),
@@ -864,11 +869,25 @@ fn unguttered(line: &Line) -> &[Span] {
     spans
 }
 
-/// moa's `n`th reply from the last (1 is the last) in the topic's rows, as moa wrote it.
+/// moa's `n`th reply from the last (1 is the last) in the topic's rows, as moa wrote it. A
+/// reply is the text of every `moa` row of one turn (the rows after a `you` row, or from the
+/// first, up to the next `you` row), joined by a blank line as the turn's own reply joins
+/// them; the rows between (tool calls, notes) are left out. A turn with no text is no reply.
 pub fn reply_text(data: &Data, n: usize) -> Option<String> {
-    let mut replies = data.feed.values().rev().filter(|r| r.kind == kind::MOA);
-    let row = replies.nth(n.checked_sub(1)?)?;
-    Some(row.body.get("text")?.as_str()?.to_string())
+    let mut turns: Vec<Vec<&str>> = vec![Vec::new()];
+    for row in data.feed.values() {
+        if row.kind == kind::YOU {
+            turns.push(Vec::new());
+        } else if row.kind == kind::MOA
+            && let Some(text) = row.body.get("text").and_then(Value::as_str)
+            && !text.is_empty()
+            && let Some(turn) = turns.last_mut()
+        {
+            turn.push(text);
+        }
+    }
+    let mut replies = turns.iter().rev().filter(|t| !t.is_empty());
+    Some(replies.nth(n.checked_sub(1)?)?.join("\n\n"))
 }
 
 /// The button drawn at cell `col` of `line`, if any.
@@ -1854,12 +1873,15 @@ fn hanging(lead: Span, spans: Vec<Span>, w: usize) -> Vec<Line> {
     text::hang(&[lead], &spans, w - lead_w)
         .into_iter()
         .enumerate()
-        .map(|(i, (mut front, line))| {
+        .map(|(i, (mut front, line, broken))| {
             front.extend(line);
             if i == 0 {
                 Line::new(front)
             } else {
-                Line::wrapped(front)
+                Line {
+                    broken,
+                    ..Line::wrapped(front)
+                }
             }
         })
         .collect()
