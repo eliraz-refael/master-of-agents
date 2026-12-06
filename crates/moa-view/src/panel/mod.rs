@@ -41,13 +41,18 @@ pub enum Out {
     /// The picker is done: it picked, or Esc, Ctrl-c or Ctrl-g closed it (S7). Help is done:
     /// `q`, Esc or Ctrl-c closed it (S10).
     Close,
+    /// Put this text where the user pastes from: tmux's buffer and the clipboard.
+    Copy(String),
 }
 
-/// A mouse event, in screen cells.
+/// A mouse event, in screen cells. A drag is a move with the left button held; a release,
+/// the left button let go.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mouse {
     Move { x: u16, y: u16 },
     Click { x: u16, y: u16 },
+    Drag { x: u16, y: u16 },
+    Release { x: u16, y: u16 },
     WheelUp,
     WheelDown,
 }
@@ -556,14 +561,14 @@ impl Panel {
         out
     }
 
-    /// A mouse event (V11): a move marks the row under the pointer, a click selects it and
-    /// acts as Enter, the wheel scrolls three lines.
+    /// A mouse event (V11): a move or a drag marks the row under the pointer, a click selects
+    /// it and acts as Enter, the wheel scrolls three lines; a release does nothing.
     pub fn mouse(&mut self, m: Mouse, data: &Data, ctx: &Ctx, size: Size) -> Handled {
         let g = self.refresh(data, ctx, size);
         let was = self.hover.clone();
         let mut out = Vec::new();
         match m {
-            Mouse::Move { x, y } => {
+            Mouse::Move { x, y } | Mouse::Drag { x, y } => {
                 self.pointer = Some((x, y));
                 self.hover = self.item_at(g.body, x, y);
             }
@@ -600,6 +605,7 @@ impl Panel {
                     }
                 }
             }
+            Mouse::Release { .. } => {}
             Mouse::WheelUp | Mouse::WheelDown if self.view == View::Console => {
                 let by = isize::try_from(WHEEL).unwrap_or(isize::MAX);
                 let by = if m == Mouse::WheelDown { by } else { -by };

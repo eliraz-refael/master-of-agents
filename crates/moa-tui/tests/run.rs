@@ -238,8 +238,13 @@ fn keys_and_mouse_map() {
         mouse_of(mouse(MouseEventKind::Moved, 5, 4)),
         Some(Mouse::Move { x: 5, y: 4 })
     );
+    // A left drag and its release are the panel's; another button's drag is a move.
     assert_eq!(
         mouse_of(mouse(MouseEventKind::Drag(left), 6, 2)),
+        Some(Mouse::Drag { x: 6, y: 2 })
+    );
+    assert_eq!(
+        mouse_of(mouse(MouseEventKind::Drag(MouseButton::Right), 6, 2)),
         Some(Mouse::Move { x: 6, y: 2 })
     );
     assert_eq!(
@@ -250,7 +255,14 @@ fn keys_and_mouse_map() {
         mouse_of(mouse(MouseEventKind::ScrollDown, 0, 0)),
         Some(Mouse::WheelDown)
     );
-    assert_eq!(mouse_of(mouse(MouseEventKind::Up(left), 5, 4)), None);
+    assert_eq!(
+        mouse_of(mouse(MouseEventKind::Up(left), 5, 4)),
+        Some(Mouse::Release { x: 5, y: 4 })
+    );
+    assert_eq!(
+        mouse_of(mouse(MouseEventKind::Up(MouseButton::Right), 5, 4)),
+        None
+    );
     assert_eq!(
         mouse_of(mouse(MouseEventKind::Down(MouseButton::Right), 5, 4)),
         None
