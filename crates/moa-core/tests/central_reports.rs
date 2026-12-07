@@ -18,6 +18,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use moa_core::central::carry::YES_MAX;
 use moa_core::central::channel::{AUTO_KEY, auto_on};
+use moa_core::central::opening::BRIEFED_KEY;
 use moa_core::central::reports::{EARLIER_MAX, LAST_MAX, TURNS_KEPT};
 use moa_core::central::wire::{AcpCmd, AcpIn, Opened, PermKind, PermOption, ThreadHow, Update};
 use moa_core::central::{PROMPT_MAX, Phase, unread};
@@ -37,6 +38,7 @@ use moa_core::publish::Topic;
 use moa_core::state::{Deps, LoadNote, Snapshot, State};
 use moa_core::time::{HOUR, start_of_next_day};
 use moa_core::tmux::ids::ClientName;
+use moa_core::tmux::notify::Notification;
 use moa_core::{Now, UtcMs};
 use moa_testkit::brain::TypicalBrain;
 use proptest::prelude::*;
@@ -1226,11 +1228,16 @@ const LOOKING_AT_KITE: &str =
     "The user is looking at: Kite (session a1b2c301). Leave those out of your reply.";
 
 /// moa's agent at its default settings, with the first `n` of [`TITLES`] (session `k` bound
-/// to pane `%<k+2>`, alone in window `@<k+2>`) and `tasks`. The link comes up at `T0`, the
-/// cockpit in window `@1` (pane `%1`), and a user looks at session `looking`'s window, or
-/// at the cockpit's for `None`.
-fn moa_watched(n: usize, looking: Option<usize>, tasks: Vec<Task>) -> State {
-    let mut snapshot = moa_snapshot(&TITLES[..n], vec![]);
+/// to pane `%<k+2>`, alone in window `@<k+2>`), `tasks` and `meta`. The link comes up at
+/// `T0`, the cockpit in window `@1` (pane `%1`), and a user looks at session `looking`'s
+/// window, or at the cockpit's for `None`.
+fn moa_watched(
+    n: usize,
+    looking: Option<usize>,
+    tasks: Vec<Task>,
+    meta: Vec<(String, String)>,
+) -> State {
+    let mut snapshot = moa_snapshot(&TITLES[..n], meta);
     snapshot.pane_bindings = (0..n)
         .map(|k| PaneBinding {
             session_id: sid_of(k),
@@ -1289,7 +1296,7 @@ fn woken(st: &mut State, ms: i64) -> String {
 /// asks moa to leave them out. It still counts: Lantern's news is out of sight.
 #[test]
 fn a_wake_names_what_the_user_is_looking_at() {
-    let mut st = moa_watched(2, Some(1), vec![]);
+    let mut st = moa_watched(2, Some(1), vec![], vec![]);
     finished(&mut st, 0, T, "Merged PR #3");
     let text = woken(&mut st, T);
     let end = format!(
@@ -1301,7 +1308,7 @@ fn a_wake_names_what_the_user_is_looking_at() {
 
 #[test]
 fn nothing_in_sight_names_nothing() {
-    let mut st = moa_watched(2, None, vec![]);
+    let mut st = moa_watched(2, None, vec![], vec![]);
     finished(&mut st, 0, T, "Merged PR #3");
     finished(&mut st, 1, T + SEC, "Kite is deployed.");
     let text = woken(&mut st, T + SEC);
@@ -1309,26 +1316,49 @@ fn nothing_in_sight_names_nothing() {
     assert!(text.ends_with("in your instructions)."), "{text}");
 }
 
-/// Your prompt carries the same line after its reports.
+/// Only a wake-up names them: your prompt may ask about the session you look at ("what did
+/// Kite just do?"), and moa answers it.
 #[test]
-fn your_prompt_names_what_the_user_is_looking_at() {
-    let mut st = moa_watched(2, Some(1), vec![]);
-    finished(&mut st, 0, T, "Merged PR #3");
-    let fx = prompt_at(&mut st, at(T + SEC), 1, "hi", false);
+fn your_prompt_doesnt_name_what_the_user_is_looking_at() {
+    let mut st = moa_watched(2, Some(1), vec![], vec![]);
+    finished(&mut st, 1, T, "Kite is deployed.");
+    let fx = prompt_at(&mut st, at(T + SEC), 1, "What did Kite just do?", false);
     let fx = play(&mut st, T + SEC, fx);
     let body = body_of(you_row(&fx));
     let carried = body["carried"].as_str().unwrap();
-    assert!(
-        carried.ends_with(&format!("\n\n{LOOKING_AT_KITE}")),
-        "{carried}"
+    assert!(carried.contains("### Kite · "), "{carried}");
+    assert!(!carried.contains("The user is looking at"), "{carried}");
+    assert!(st.central().turn.as_ref().unwrap().counts);
+}
+
+/// Nor does the day's opening, which is unchanged, even with reports in it.
+#[test]
+fn the_opening_doesnt_name_what_the_user_is_looking_at() {
+    let yesterday = at(T0).local_day.yesterday().unwrap().to_string();
+    let meta = vec![(BRIEFED_KEY.to_string(), yesterday)];
+    let mut st = moa_watched(2, Some(1), vec![], meta);
+    finished(&mut st, 1, T, "Kite is deployed.");
+    // The user attaches: the brief goes, carrying Kite's report.
+    let attach = Notification::Message("moa:hook client-attached /dev/ttys1".into());
+    let fx = handle_checked(
+        &mut st,
+        Input::Tmux(TmuxIn::Notification(attach)),
+        at(T + SEC),
     );
+    let text = sent(&play(&mut st, T + SEC, fx));
+    assert!(
+        text.starts_with("(moa · the user is here for the first time today"),
+        "{text}"
+    );
+    assert!(text.contains("### Kite · "), "{text}");
+    assert!(!text.contains("The user is looking at"), "{text}");
 }
 
 /// A wake-up that carries only Kite's report while a user looks at Kite still runs, but its
 /// reply isn't unread.
 #[test]
 fn a_wake_only_about_what_the_user_sees_doesnt_count() {
-    let mut st = moa_watched(2, Some(1), vec![]);
+    let mut st = moa_watched(2, Some(1), vec![], vec![]);
     finished(&mut st, 1, T, "Kite is deployed.");
     let text = woken(&mut st, T);
     assert!(text.contains("### Kite · "), "{text}");
@@ -1344,7 +1374,7 @@ fn a_wake_only_about_what_the_user_sees_doesnt_count() {
 fn a_wake_that_carries_more_still_counts() {
     let today = at(T).local_day;
     let due = common::world::task(1, "Merge PR #3", TaskStatus::Todo, today, Some(0));
-    let mut st = moa_watched(2, Some(1), vec![due]);
+    let mut st = moa_watched(2, Some(1), vec![due], vec![]);
     finished(&mut st, 1, T, "Kite is deployed.");
     let text = woken(&mut st, T);
     assert!(text.contains("Due by tomorrow"), "{text}");

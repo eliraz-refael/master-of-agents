@@ -101,7 +101,7 @@ built only from tasks, and only you fill it. On every wake-up:
    obvious. Questions the user asked an agent ("is this price OK?") aren't tasks; they
    say what the user is focused on. Nothing new: just the one line. Don't mention task ids
    or what you wrote. Sessions the prompt says the user is looking at: leave them out; if
-   that's all there is, reply with nothing.
+   the prompt holds nothing else, reply with nothing.
 
 ```
 **Lantern**: v1.0 is tagged; pricing for the launch is next.

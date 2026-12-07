@@ -947,13 +947,20 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     };
     let idle_block = (!idle.is_empty()).then(|| idle::block(state, now, &idle));
     let idle_told = idle.last().map(|t| idle::mark(state, t));
-    // The reports' room is what the other blocks leave of the prompt.
+    // A wake-up's reports end with the sessions a user is looking at.
+    let looking = if wake {
+        reports::looking_at(state)
+    } else {
+        None
+    };
+    // The reports' room is what the other blocks, and that line, leave of the prompt.
     let used: usize = [
         &opening_block,
         &yes_block,
         &due_block,
         &look_block,
         &idle_block,
+        &looking,
     ]
     .into_iter()
     .flatten()
@@ -977,9 +984,13 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     // The blocks before your text, in D1's order; an automatic prompt is only them.
     let mut blocks: Vec<String> = opening_block.into_iter().chain(yes_block).collect();
     if n > 0 {
-        blocks.push(match automatic {
+        let text = match automatic {
             true => reports::wake_text(state, now, &reports),
             false => reports::prefix_text(state, now, &reports),
+        };
+        blocks.push(match &looking {
+            Some(line) => format!("{text}\n\n{line}"),
+            None => text,
         });
     }
     blocks.extend(due_block);

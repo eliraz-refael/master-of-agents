@@ -124,9 +124,9 @@ const HEADING_FIELD_MAX: usize = 80;
 const FRAME: usize = 200;
 
 /// What one prompt carries: the queued reports in line, until `sessions` sessions, each
-/// with every report of its own, and while their text, the [`looking_at`] line and the
-/// `used` characters already in the prompt stay within [`PROMPT_MAX`]. The first session
-/// always goes; the rest wait for the next prompt.
+/// with every report of its own, and while their text and the `used` characters already
+/// in the prompt stay within [`PROMPT_MAX`]. The first session always goes; the rest wait
+/// for the next prompt.
 pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> Vec<&'a Report> {
     // The sessions in line, each with its reports.
     let mut line: Vec<(SessionId, Vec<&Report>)> = Vec::new();
@@ -138,8 +138,7 @@ pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> V
     }
     // A session's reports go together, in its place in line.
     let mut chosen: Vec<&Report> = Vec::new();
-    let looking = looking_at(state).map_or(0, |l| l.chars().count() + 2);
-    let mut size = FRAME.saturating_add(looking).saturating_add(used);
+    let mut size = FRAME.saturating_add(used);
     for (_, reports) in line.into_iter().take(sessions) {
         // Each section, and the blank line before it.
         let more: usize = reports
@@ -155,33 +154,31 @@ pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> V
     chosen
 }
 
-/// A wake-up's prompt: `reports`, and what moa does with them; then the sessions a user is
-/// looking at ([`looking_at`]).
+/// An automatic prompt's reports: `reports`, and what moa does with them. A wake-up's end
+/// with the [`looking_at`] line after them.
 pub fn wake_text(state: &State, now: &Now, reports: &[&Report]) -> String {
-    let text = format!(
+    format!(
         "(moa · a wake-up, not typed by the user) {} session report(s) since your last look:\n\n\
          {}\n\nUpdate the big picture (see \"Wake-ups\" in your instructions).",
         reports.len(),
         sections(state, now, reports)
-    );
-    looking_after(state, text)
+    )
 }
 
-/// What goes before your prompt's text: `reports`, then the sessions a user is looking at
-/// ([`looking_at`]).
+/// What goes before your prompt's text: `reports`.
 pub fn prefix_text(state: &State, now: &Now, reports: &[&Report]) -> String {
-    let text = format!(
+    format!(
         "(moa · {} session report(s) since your last look, sent with the user's message)\n\n{}",
         reports.len(),
         sections(state, now, reports)
-    );
-    looking_after(state, text)
+    )
 }
 
-/// The line that names the sessions a user is looking at, in or out of the reports, for moa
-/// to leave out of its reply: they're in front of the user already. `None` while a user
-/// looks at none.
-fn looking_at(state: &State) -> Option<String> {
+/// The line a wake-up's reports end with: the sessions a user is looking at, in or out of
+/// the reports, for moa to leave out of its reply, as they're in front of the user already.
+/// `None` while a user looks at none. Only a wake-up has it: your prompt asks about what
+/// you look at, and the day's opening is unchanged.
+pub(crate) fn looking_at(state: &State) -> Option<String> {
     let seen: Vec<String> = visible_sessions(state)
         .into_iter()
         .map(|id| {
@@ -195,14 +192,6 @@ fn looking_at(state: &State) -> Option<String> {
             seen.join(", ")
         )
     })
-}
-
-/// `text`, then the [`looking_at`] line after a blank one, if there is one.
-fn looking_after(state: &State, text: String) -> String {
-    match looking_at(state) {
-        Some(line) => format!("{text}\n\n{line}"),
-        None => text,
-    }
 }
 
 /// Session `id`'s title as moa sees it, or its handle when it has no row.
