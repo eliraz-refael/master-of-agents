@@ -55,6 +55,8 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     // A restart held for its old agent's vacate opens its new tab, or is refused (R24).
     let released = ops::launch::released(state, &now);
     fold_in(&mut fx, released);
+    // Whatever this input moved or opened, a console a user can now see reads moa's replies.
+    read_into(state, &now, &mut fx);
     // Whatever this input changed, a session it left due and eligible goes to sleep (R19).
     sleep::run(state, &now, sleep_fired, &mut fx);
     // So does a terminal's kill or timeout, once moa may act on its tab (T8).
@@ -906,6 +908,20 @@ pub(crate) fn mark_seen_into(state: &mut State, now: &Now, fx: &mut Vec<Effect>)
     }
     let more = post_commit(state, tx);
     fold_in(fx, more);
+}
+
+/// While a user can see a console, moa's unread replies are read: the count goes to 0, and
+/// what that changed is added to `fx` ([`fold_in`]). A refused commit leaves it for the next
+/// input.
+fn read_into(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    if central::unread(state) == 0 || !central::console_visible(state) {
+        return;
+    }
+    let mut tx = Tx::new(now);
+    if central::set_unread(state, &mut tx, 0).is_ok() {
+        let more = post_commit(state, tx);
+        fold_in(fx, more);
+    }
 }
 
 /// Runs `terminals::touched` and adds what it changed to `fx` ([`fold_in`]).

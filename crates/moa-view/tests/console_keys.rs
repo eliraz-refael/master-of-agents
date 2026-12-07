@@ -72,6 +72,7 @@ impl C {
             queued: 0,
             asking: Vec::new(),
             auto: true,
+            unread: 0,
         });
         data.touch();
         let mut c = C {

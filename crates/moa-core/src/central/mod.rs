@@ -133,6 +133,8 @@ pub struct Turn {
     pub waiter: Option<Waiter>,
     /// Why moa's agent went away during the turn. Its end may still come after.
     pub exited: Option<String>,
+    /// Its reply counts as unread when it ends with nobody looking at a console.
+    pub counts: bool,
 }
 
 /// A permission request of moa's agent that waits for your answer, by its `feed` row's id.
@@ -214,9 +216,9 @@ pub struct Moa {
 }
 
 impl Moa {
-    /// The `state` row of the `feed` topic: `queued` reports wait, and `auto` says whether
-    /// wake-ups read them.
-    pub fn row(&self, queued: u32, auto: bool) -> MoaRow {
+    /// The `state` row of the `feed` topic: `queued` reports wait, `auto` says whether
+    /// wake-ups read them, and `unread` of moa's replies nobody has seen.
+    pub fn row(&self, queued: u32, auto: bool, unread: u32) -> MoaRow {
         let (phase, why) = match &self.phase {
             Phase::Off => ("off", None),
             Phase::Starting => ("starting", None),
@@ -231,6 +233,7 @@ impl Moa {
             queued,
             asking: self.asking.keys().copied().collect(),
             auto,
+            unread,
         }
     }
 
@@ -482,6 +485,38 @@ pub fn start_new(state: &mut State, conn: ConnId, req: ReqId) -> Vec<Effect> {
 /// Whether a console is attached: some registered panel shows [`View::Console`].
 pub fn console_attached(state: &State) -> bool {
     state.panels.values().any(|p| p.view == View::Console)
+}
+
+/// Whether a user can see a console: a [`View::Console`] panel in a pane a user client can
+/// see ([`crate::tmux::topology::Topology::visible`]), or a popup's (`once`), which is on
+/// screen while it is open.
+pub fn console_visible(state: &State) -> bool {
+    let consoles = || state.panels.values().filter(|p| p.view == View::Console);
+    if consoles().any(|p| p.once) {
+        return true;
+    }
+    let visible = state.tmux().topology.visible();
+    consoles().any(|p| p.pane.is_some_and(|pane| visible.contains(&pane)))
+}
+
+/// The `meta` key of moa's unread replies: their count, in decimal. Absent when there are
+/// none.
+pub const UNREAD_KEY: &str = "moa.unread";
+
+/// How many of moa's replies ended while no console a user could see was on screen, and
+/// haven't been on screen since.
+pub fn unread(state: &State) -> u32 {
+    state
+        .meta(UNREAD_KEY)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Saves `n` as the unread count, in `tx`.
+pub(crate) fn set_unread(state: &mut State, tx: &mut Tx, n: u32) -> Result<(), OpError> {
+    let key = UNREAD_KEY.to_string();
+    let value = (n > 0).then(|| n.to_string());
+    tx.commit(state, vec![Change::Meta { key, value }])
 }
 
 /// What moa's agent said, from the run the core listens to; any other run's is dropped.
@@ -1087,6 +1122,7 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
         source: p.source,
         waiter: p.waiter.filter(|w| w.wait),
         exited: None,
+        counts: true,
     });
     let generation = moa.generation;
     let mut fx = post_commit(state, tx);

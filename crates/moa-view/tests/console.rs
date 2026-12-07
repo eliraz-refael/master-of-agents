@@ -598,6 +598,7 @@ fn the_head_line_at_each_phase() {
                 queued: 0,
                 asking: Vec::new(),
                 auto: true,
+                unread: 0,
             });
             let line = head(&data, &ctx, up, &BTreeSet::new(), new, w);
             assert_eq!(line.animated, up && phase == "thinking", "{phase}");
@@ -825,6 +826,7 @@ fn moa(phase: &str, queued: u32, auto: bool) -> moa_core::publish::MoaRow {
         queued,
         asking: Vec::new(),
         auto,
+        unread: 0,
     }
 }
 

@@ -184,17 +184,22 @@ impl SleepAfter {
 /// setting's "never" or "off"). A positive value too small for a millisecond is one. `None`
 /// for anything else.
 pub fn hours_ms(v: &toml::Value) -> Option<i64> {
-    let hours = match v {
+    units_ms(v, 3_600_000.0)
+}
+
+/// A TOML number of units of `unit_ms` milliseconds each, read as [`hours_ms`] reads hours.
+fn units_ms(v: &toml::Value, unit_ms: f64) -> Option<i64> {
+    let units = match v {
         toml::Value::Integer(n) => *n as f64,
         toml::Value::Float(f) => *f,
         _ => return None,
     };
-    if !hours.is_finite() || hours < 0.0 {
+    if !units.is_finite() || units < 0.0 {
         return None;
     }
-    // `as` saturates: an absurd number of hours is as good as never waking.
-    let ms = (hours * 3_600_000.0).round() as i64;
-    Some(if hours > 0.0 { ms.max(1) } else { 0 })
+    // `as` saturates: an absurd number is as good as never.
+    let ms = (units * unit_ms).round() as i64;
+    Some(if units > 0.0 { ms.max(1) } else { 0 })
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -226,6 +231,9 @@ pub struct UiConfig {
     /// How long a terminal you aren't looking at goes untouched before `term ls` marks it
     /// idle (`terminal_idle_hours`), in milliseconds; `0` turns the mark off.
     pub terminal_idle_ms: i64,
+    /// How long a toast shows on the status line (`toast_seconds`), in milliseconds; `0`
+    /// turns toasts off.
+    pub toast_ms: i64,
 }
 
 impl Default for UiConfig {
@@ -234,6 +242,7 @@ impl Default for UiConfig {
             mouse: true,
             picker: Form::Popup,
             terminal_idle_ms: 2 * 3_600_000,
+            toast_ms: 10_000,
         }
     }
 }
@@ -323,6 +332,8 @@ struct RawUi {
     picker: Option<toml::Value>,
     /// The same.
     terminal_idle_hours: Option<toml::Value>,
+    /// The same.
+    toast_seconds: Option<toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -602,6 +613,12 @@ impl Config {
             None => UiConfig::default().terminal_idle_ms,
             Some(v) => hours_ms(v).ok_or_else(|| {
                 problem("terminal_idle_hours in [ui] must be a number of hours, 0 or more")
+            })?,
+        };
+        config.ui.toast_ms = match &raw.ui.toast_seconds {
+            None => UiConfig::default().toast_ms,
+            Some(v) => units_ms(v, 1_000.0).ok_or_else(|| {
+                problem("toast_seconds in [ui] must be a number of seconds, 0 or more")
             })?,
         };
         let moa = &raw.moa;

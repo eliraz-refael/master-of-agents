@@ -689,7 +689,8 @@ impl State {
     /// wake-ups read them.
     pub(crate) fn moa_row(&self) -> MoaRow {
         let auto = crate::central::channel::auto_on(self);
-        self.central.row(self.reports.len() as u32, auto)
+        let unread = crate::central::unread(self);
+        self.central.row(self.reports.len() as u32, auto, unread)
     }
 
     /// The session reports waiting, in line: oldest `queued_at` first, then by id. Spooled

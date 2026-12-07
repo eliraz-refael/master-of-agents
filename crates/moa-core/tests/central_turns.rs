@@ -9,13 +9,15 @@ use common::central::{
 };
 use common::{changes, replies, send, send_on};
 use moa_core::UtcMs;
-use moa_core::central::Phase;
 use moa_core::central::wire::{
     AcpCmd, AcpIn, Opened, PermKind, PermOption, PlanEntry, StopReason, ThreadHow, Update,
 };
+use moa_core::central::{Phase, UNREAD_KEY, unread};
+use moa_core::change::Change;
 use moa_core::effect::{Effect, Input, LogLevel, handle_checked};
 use moa_core::model::FeedEntry;
 use moa_core::op::{ConnId, Done, NoParams, Op, OpError, PermAnswer, ReqId};
+use moa_core::panel::View;
 use moa_core::state::{Snapshot, State};
 use moa_testkit::brain::TypicalBrain;
 use serde_json::{Value, json};
@@ -351,9 +353,69 @@ fn the_turn_end_answers_the_waiter_with_moas_words() {
         done.data,
         json!({"thread": "th-1", "message_id": message_id, "stop": "end_turn"})
     );
-    assert!(changes(&fx).is_empty(), "{fx:?}");
+    // Only the reply's unread mark is saved: nobody saw it.
+    let unread = Change::Meta {
+        key: UNREAD_KEY.into(),
+        value: Some("1".into()),
+    };
+    assert_eq!(changes(&fx), [&unread], "{fx:?}");
     assert_eq!(*phase(&st), Phase::Ready);
     assert!(st.central().turn.is_none());
+}
+
+/// The popup's console registering on connection 2: a console a user can see.
+fn popup() -> Op {
+    Op::UiPanel {
+        pane: None,
+        view: Some(View::Console),
+        placed: false,
+        once: true,
+    }
+}
+
+/// moa's reply that ends while no console a user can see is on screen is unread; any input
+/// while one is on screen reads them all.
+#[test]
+fn a_reply_nobody_sees_is_unread() {
+    let b = TypicalBrain::new();
+    let mut st = turn(&b, false);
+    assert_eq!(unread(&st), 0);
+    say(&b, &mut st, message(Some("m-1"), "Hello"));
+    let fx = end(&b, &mut st, Ok(StopReason::EndTurn));
+    assert_eq!(unread(&st), 1);
+    assert_eq!(st.meta(UNREAD_KEY), Some("1"));
+    assert_eq!(published_state(&fx).unwrap()["unread"], 1);
+
+    // A second one.
+    prompt_at(&mut st, b.now(), 2, "and then?", false);
+    say(&b, &mut st, message(Some("m-2"), "Then this"));
+    hear(&b, &mut st, ended(1, 2));
+    assert_eq!(unread(&st), 2);
+
+    // The popup opens: that input reads them.
+    let fx = send_on(&b, &mut st, 2, 3, popup());
+    assert_eq!(unread(&st), 0);
+    assert_eq!(st.meta(UNREAD_KEY), None, "a count of 0 is no row");
+    assert_eq!(published_state(&fx).unwrap()["unread"], 0);
+
+    // A reply that ends while it is open is read already.
+    prompt_at(&mut st, b.now(), 4, "more", false);
+    say(&b, &mut st, message(Some("m-3"), "More"));
+    let fx = hear(&b, &mut st, ended(1, 3));
+    assert_eq!(unread(&st), 0);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+}
+
+/// A turn that ends without moa's words leaves the count as it is.
+#[test]
+fn a_turn_without_words_is_not_unread() {
+    let b = TypicalBrain::new();
+    let mut st = turn(&b, false);
+    say(&b, &mut st, thought(None, "thinking it over"));
+    say(&b, &mut st, tool("t1", "completed", None));
+    let fx = end(&b, &mut st, Ok(StopReason::EndTurn));
+    assert_eq!(unread(&st), 0);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
 }
 
 #[test]
