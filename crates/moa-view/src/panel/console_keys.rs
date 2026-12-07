@@ -108,8 +108,16 @@ impl Panel {
             }
         }
         let mut built = console::build(data, ctx, ui, !self.link_down, build_width(&g));
+        // moa's inbox: what needs you, above its head line.
+        if self.popup {
+            built.strip = console::strip(data, ctx, &mut built.buttons, build_width(&g));
+            built.set_focus(ui.focus);
+        }
         let rows = u16::try_from(built.bar.len()).unwrap_or(u16::MAX);
         let g = g.with_bar_rows(rows);
+        let g = g.with_strip_rows(u16::try_from(built.strip.len()).unwrap_or(u16::MAX));
+        let strip_rows = g.head.map_or(0, |r| r.h.saturating_sub(1));
+        built.strip.truncate(usize::from(strip_rows));
         self.palette = console::palette(data, ui);
         let open = self.palette.as_ref().map_or(0, |p| p.entries.len());
         let g = g.with_palette_rows(u16::try_from(open).unwrap_or(u16::MAX));
@@ -151,7 +159,8 @@ impl Panel {
     /// and n answer moa's agent while a request waits, and else 1–9 and n answer a choice
     /// card while one of its buttons has the focus (coach 3); Enter sends the draft, or with
     /// none presses the focused button; Esc cancels moa's turn while it thinks, else clears
-    /// the draft; Tab and BTab move the focus while the draft is empty; Up and Down walk the
+    /// the draft, but in moa's inbox (a popup) it clears a draft, else closes, whatever moa
+    /// is doing; Tab and BTab move the focus while the draft is empty; Up and Down walk the
     /// history; PgUp and PgDn scroll `rows` lines less one, and PgUp at the top asks for a
     /// page of older rows.
     pub(super) fn console_key(&mut self, k: Key, data: &Data, ctx: &Ctx, rows: usize) -> Vec<Out> {
@@ -219,7 +228,14 @@ impl Panel {
                     return self.press(button.command.clone(), data, ctx.now);
                 }
             }
-            Key::Esc if thinking(data) => return vec![Out::Send(Op::ConsoleCancel(NoParams))],
+            // moa's inbox: type, Enter, Esc. Esc never cancels the line just sent; `/stop`
+            // does.
+            Key::Esc if self.popup && self.console.draft.text.is_empty() => {
+                return vec![Out::Close];
+            }
+            Key::Esc if thinking(data) && !self.popup => {
+                return vec![Out::Send(Op::ConsoleCancel(NoParams))];
+            }
             Key::Esc => {
                 self.clear_draft();
                 self.focus(None);
@@ -294,8 +310,14 @@ impl Panel {
     }
 
     /// A button pressed, by Enter or a click (B13): its command, sent; its reply is a card.
+    /// One of moa's inbox's strip goes to its session, and the inbox closes.
     pub(super) fn press(&mut self, command: String, data: &Data, now: UtcMs) -> Vec<Out> {
-        self.send_line(command, false, data, now)
+        let jumps = self.popup && self.built.in_strip(&command);
+        let mut out = self.send_line(command, false, data, now);
+        if jumps {
+            out.push(Out::Close);
+        }
+        out
     }
 
     /// y, a or n with the input empty (K12): the oldest waiting card's button of that kind
@@ -666,9 +688,13 @@ impl Panel {
             };
             (l.clone(), mark)
         }));
+        let cancels = match self.popup {
+            true => console::STOP_CANCELS,
+            false => console::ESC_CANCELS,
+        };
         let head = g.head.filter(|r| r.h > 0).map(|_| {
             let answered = &self.console.answered;
-            console::head(data, ctx, !self.link_down, answered, w.new, width)
+            console::head_with(data, ctx, !self.link_down, answered, w.new, width, cancels)
         });
         let palette = self
             .palette
@@ -685,7 +711,7 @@ impl Panel {
             None => (None, None),
         };
         Parts {
-            head: head.into_iter().collect(),
+            head: self.built.strip.iter().cloned().chain(head).collect(),
             body,
             cursor,
             input,
@@ -694,16 +720,19 @@ impl Panel {
         }
     }
 
-    /// The command of the console's button drawn at screen cell (`x`, `y`), in its feed or
-    /// its bar, if any.
+    /// The command of the console's button drawn at screen cell (`x`, `y`), in its feed, its
+    /// bar or moa's inbox's strip, if any.
     pub(super) fn button_at(&self, g: &Geometry, x: u16, y: u16) -> Option<String> {
         if self.view != View::Console {
             return None;
         }
         let w = self.window;
+        let head = g.head.filter(|r| r.contains(x, y));
         let (line, part) = if g.body.contains(x, y) {
             let i = self.line_on(usize::from(y - g.body.y))?;
             (self.built.lines.get(..w.end)?.get(i)?, g.body)
+        } else if let Some(head) = head {
+            (self.built.strip.get(usize::from(y - head.y))?, head)
         } else {
             let bar = g.bar.filter(|r| r.contains(x, y))?;
             (self.built.bar.get(usize::from(y - bar.y))?, bar)

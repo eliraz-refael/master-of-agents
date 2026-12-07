@@ -14,6 +14,7 @@ use moa_core::UtcMs;
 use moa_core::central::feed::kind;
 use moa_core::central::wire::PermKind;
 use moa_core::console::{COMMANDS, permission_args};
+use moa_core::live::DisplayState;
 use moa_core::model::{
     CLOSED_IGNORED, SessionId, SuggestionId, SuggestionStatus, YES_DONE, YES_TOLD, YES_WAITING,
 };
@@ -29,7 +30,7 @@ use crate::editor::Editor;
 use crate::line::{Button, Line, Span, Tone};
 use crate::markdown::{self, button_span};
 use crate::text::{self, clean, cut, cut_spans, ellipsize, width, wrap_spans};
-use crate::views::{label, spinner};
+use crate::views::{animates, by_newest, label, spinner, state_glyph};
 
 /// The results of a yes that went as planned: a suggestion's card says nothing more of them.
 const YES_WENT_WELL: [&str; 3] = [YES_DONE, YES_WAITING, YES_TOLD];
@@ -214,9 +215,9 @@ pub struct Anchor {
 /// A focused button, as a rebuild finds it again: where it is, and its command.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Focused {
-    /// Its line; `None` for the bar's.
+    /// Its line; `None` for the strip's and the bar's.
     pub line: Option<Anchor>,
-    /// For the bar's: which of its buttons it is.
+    /// For the strip's and the bar's: which of their buttons it is, the strip's first.
     pub nth: usize,
     pub command: String,
 }
@@ -237,7 +238,11 @@ pub struct ConsoleView {
     pub lines: Vec<Line>,
     /// The bar under the input (B5), one or more lines of buttons.
     pub bar: Vec<Line>,
-    /// The buttons of `lines` first, then the bar's: a span's `button` indexes this.
+    /// moa's inbox's "needs you" strip, above the head line ([`strip`]): none in the
+    /// cockpit's console.
+    pub strip: Vec<Line>,
+    /// The buttons of `lines` first, then the bar's, then the strip's: a span's `button`
+    /// indexes this.
     pub buttons: Vec<Button>,
     /// Each row drawn, by id, with its first own line (after a separator or a turn's header
     /// before it): both in order.
@@ -249,15 +254,16 @@ pub struct ConsoleView {
 }
 
 impl ConsoleView {
-    /// The buttons Tab walks (F26), as indexes into `buttons`: those of the `visible` lines
-    /// in reading order (top to bottom, left to right), then the bar's, left to right; a
+    /// The buttons Tab walks (F26), as indexes into `buttons`, in reading order (top to
+    /// bottom, left to right): the strip's, those of the `visible` lines, then the bar's; a
     /// button drawn over several lines once, where it starts.
     pub fn order(&self, visible: Range<usize>) -> Vec<u16> {
         let from = visible.start.min(self.lines.len());
         let to = visible.end.min(self.lines.len()).max(from);
         let mut seen = BTreeSet::new();
-        self.lines[from..to]
+        self.strip
             .iter()
+            .chain(&self.lines[from..to])
             .chain(&self.bar)
             .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
             .filter(|b| seen.insert(*b))
@@ -268,7 +274,8 @@ impl ConsoleView {
     /// [`order`](ConsoleView::order), wrapping at both ends. From none, or one out of sight,
     /// the newest visible text button: the first in sight of the newest thing drawn (a row,
     /// a card…, [`blocks`](ConsoleView::blocks)) with one in sight, so a card whose buttons
-    /// wrap gives its first, never its last. Else the bar's first.
+    /// wrap gives its first, never its last. Else the first in order: the strip's, else the
+    /// bar's.
     pub fn tab(&self, visible: Range<usize>, from: Option<u16>, back: bool) -> Option<u16> {
         let order = self.order(visible.clone());
         let n = order.len();
@@ -298,6 +305,7 @@ impl ConsoleView {
             .lines
             .iter_mut()
             .chain(&mut self.bar)
+            .chain(&mut self.strip)
             .flat_map(|l| &mut l.spans)
         {
             if span.button.is_some() {
@@ -351,7 +359,7 @@ impl ConsoleView {
                 command,
             });
         }
-        let nth = self.bar_buttons().position(|b| b == button)?;
+        let nth = self.fixed_buttons().position(|b| b == button)?;
         Some(Focused {
             line: None,
             nth,
@@ -360,7 +368,7 @@ impl ConsoleView {
     }
 
     /// The button `focused` was, in this build: the one with its command on its line or
-    /// nearest it (the bar's, at its place or else the first), or none.
+    /// nearest it (the strip's or the bar's, at its place or else the first), or none.
     pub fn find(&self, focused: &Focused) -> Option<u16> {
         let same = |b: &u16| {
             self.buttons
@@ -368,7 +376,7 @@ impl ConsoleView {
                 .is_some_and(|b| b.command == focused.command)
         };
         let Some(anchor) = &focused.line else {
-            let bar: Vec<u16> = self.bar_buttons().collect();
+            let bar: Vec<u16> = self.fixed_buttons().collect();
             let at = bar.get(focused.nth).copied().filter(same);
             return at.or_else(|| bar.into_iter().find(same));
         };
@@ -382,10 +390,24 @@ impl ConsoleView {
             .map(|(_, b)| b)
     }
 
-    fn bar_buttons(&self) -> impl Iterator<Item = u16> + '_ {
-        self.bar
+    /// The buttons that don't scroll with the feed: the strip's, then the bar's.
+    fn fixed_buttons(&self) -> impl Iterator<Item = u16> + '_ {
+        self.strip
+            .iter()
+            .chain(&self.bar)
+            .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
+    }
+
+    /// Whether `command` is one of the strip's buttons.
+    pub fn in_strip(&self, command: &str) -> bool {
+        self.strip
             .iter()
             .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
+            .any(|b| {
+                self.buttons
+                    .get(usize::from(b))
+                    .is_some_and(|b| b.command == command)
+            })
     }
 }
 
@@ -480,6 +502,66 @@ pub fn history(data: &Data, ui: &ConsoleUi) -> Vec<String> {
     all
 }
 
+/// How many sessions moa's inbox's strip lists before `N more`.
+pub const STRIP_SHOWN: usize = 5;
+
+/// moa's inbox's "needs you" strip (the console in a popup): a dim `needs you`, then a line
+/// for each session waiting on you or asking you something, most urgent first (by
+/// `DisplayState`, then the newest seen), at most [`STRIP_SHOWN`], then `N more` for the
+/// rest. Each line is the session's glyph, its name and why, cut to leave room for a button
+/// that goes to it (`/focus <id>`), as the tree's Enter does; the buttons join `buttons`.
+/// None when no session needs you.
+pub fn strip(data: &Data, ctx: &Ctx, buttons: &mut Vec<Button>, width: u16) -> Vec<Line> {
+    let mut rows: Vec<&SessionRow> = data
+        .sessions
+        .values()
+        .filter(|r| {
+            matches!(
+                r.display_state,
+                DisplayState::Waiting | DisplayState::Question
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    rows.sort_by(|a, b| a.display_state.cmp(&b.display_state).then(by_newest(a, b)));
+    let w = usize::from(width);
+    let mut lines = vec![Line::plain(cut("needs you", w), Tone::Dim)];
+    for row in rows.iter().take(STRIP_SHOWN) {
+        let tone = match row.display_state {
+            DisplayState::Waiting => Tone::Warn,
+            _ => Tone::Ask,
+        };
+        let glyph = format!("{} ", state_glyph(row.display_state, ctx.tick));
+        let press = Button {
+            label: "↩ answer".into(),
+            command: format!("/focus {}", row.session.id),
+        };
+        let Some(button) = button_span(buttons, press, false) else {
+            break;
+        };
+        let room = w.saturating_sub(text::width(&glyph) + 1 + text::width(&button.text));
+        let name = ellipsize(&label(row), room);
+        let why = clean(&row.why);
+        let left = room.saturating_sub(text::width(&name) + 3);
+        let mut spans = vec![Span::new(glyph, tone), Span::bold(name, tone)];
+        if !why.trim().is_empty() && left > 0 {
+            spans.push(dim(&format!(" · {}", ellipsize(&why, left))));
+        }
+        spans.push(Span::new(" ", Tone::Text));
+        spans.push(button);
+        let mut line = Line::new(cut_spans(spans, w));
+        line.animated = animates(row.display_state);
+        lines.push(line);
+    }
+    let more = rows.len().saturating_sub(STRIP_SHOWN);
+    if more > 0 {
+        lines.push(Line::plain(cut(&format!("{more} more"), w), Tone::Dim));
+    }
+    lines
+}
+
 /// `↑ N more`, dim, in `width` cells.
 pub fn more(n: usize, width: u16) -> Line {
     Line::plain(cut(&format!("↑ {n} more"), usize::from(width)), Tone::Dim)
@@ -490,6 +572,7 @@ pub fn more(n: usize, width: u16) -> Line {
 /// request waits, the state is `⚠ answer y/a/n`, the keys offered by the request y, a and n
 /// answer: the oldest but those `answered` from here (K12). `up` is whether the panel's
 /// connection is. The thread goes first when the width is short, then the end of the rest.
+/// While moa thinks it says Esc cancels.
 pub fn head(
     data: &Data,
     ctx: &Ctx,
@@ -497,6 +580,24 @@ pub fn head(
     answered: &BTreeSet<i64>,
     new: usize,
     width: u16,
+) -> Line {
+    head_with(data, ctx, up, answered, new, width, ESC_CANCELS)
+}
+
+/// What the head line says cancels moa's turn while it thinks: Esc, in the cockpit's console.
+pub const ESC_CANCELS: &str = " Esc cancels";
+/// The same in moa's inbox, whose Esc closes it.
+pub const STOP_CANCELS: &str = " /stop cancels";
+
+/// [`head`], saying `cancels` while moa thinks.
+pub fn head_with(
+    data: &Data,
+    ctx: &Ctx,
+    up: bool,
+    answered: &BTreeSet<i64>,
+    new: usize,
+    width: u16,
+    cancels: &str,
 ) -> Line {
     let moa = live(data, up);
     let phase = moa.map_or("off", |m| m.phase.as_str());
@@ -512,7 +613,7 @@ pub fn head(
             let answer = format!("⚠ answer {}", keys.join("/"));
             let mut spans = vec![Span::new(answer.trim_end(), Tone::Warn)];
             if phase == "thinking" {
-                spans.push(dim(" Esc cancels"));
+                spans.push(dim(cancels));
             }
             spans
         }
@@ -520,7 +621,7 @@ pub fn head(
         "starting" => vec![Span::new("◌ starting", Tone::Work)],
         "thinking" => vec![
             Span::new(format!("{} thinking…", spinner(ctx.tick)), Tone::Work),
-            dim(" Esc cancels"),
+            dim(cancels),
         ],
         "ready" => vec![Span::new("● ready", Tone::Ok)],
         "failed" => {
@@ -1023,6 +1124,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ConsoleUi, up: bool, width: u16) -> Co
     let mut view = ConsoleView {
         lines: draw.lines,
         bar,
+        strip: Vec::new(),
         buttons: draw.buttons,
         starts: draw.starts,
         blocks: draw.blocks,

@@ -448,6 +448,19 @@ fn a_popup_registers_as_one_and_reads_its_views_topics() {
         ]
     );
     assert_eq!(topics(View::Terms, true), [Topic::Terms, Topic::Brain]);
+    // moa's inbox: the console's own, its strip's sessions among them.
+    assert_eq!(
+        topics(View::Console, true),
+        [
+            Topic::Feed,
+            Topic::Sessions,
+            Topic::Suggestions,
+            Topic::Tasks,
+            Topic::Layouts,
+            Topic::Brain
+        ]
+    );
+    assert_eq!(topics(View::Console, false), TOPICS);
     assert_eq!(topics(View::Help, true), [Topic::Brain, Topic::Layouts]);
     assert_eq!(topics(View::Picker, false), TOPICS);
     assert_eq!(topics(View::Tree, false), TOPICS);

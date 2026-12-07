@@ -1,5 +1,6 @@
 //! The sessions tree, on the Lantern fixture.
 
+use moa_core::panel::View;
 use moa_core::publish::Topic;
 use moa_view::ctx::Ctx;
 use moa_view::data::Data;
@@ -34,12 +35,13 @@ fn tree_model() {
 fn tree_header_counts() {
     let (data, ctx) = lantern();
     let lines = tree(&data, &ctx, 80);
+    // Under moa's row.
     assert_eq!(
-        lines[0].text(),
+        lines[1].text(),
         "10 sessions · 8 live · 1 asleep · ⠸ 1 working · 1 waiting on you"
     );
-    assert_eq!(lines[0].item, None);
-    assert!(lines[0].animated, "its spinner ticks");
+    assert_eq!(lines[1].item, None);
+    assert!(lines[1].animated, "its spinner ticks");
 }
 
 #[test]
@@ -47,6 +49,7 @@ fn groups_nest_with_guides_and_empty_groups_show() {
     let (data, ctx) = lantern();
     let lines = tree(&data, &ctx, 80);
     let starts = [
+        "moa",
         "10 sessions",
         "▾ Private  8 · 7 live ⠸",
         "├─ ▾ Lantern  3 · 3 live ⠸",
@@ -74,12 +77,12 @@ fn groups_nest_with_guides_and_empty_groups_show() {
     }
     // A group line names its node by path, a session line its session.
     assert_eq!(
-        lines[2].item,
+        lines[3].item,
         Some(Item::Group("Private/Lantern".to_string()))
     );
-    assert_eq!(lines[15].item, Some(Item::Group("Work/Harbor".to_string())));
-    assert_eq!(lines[17].item, Some(Item::Group("Loose".to_string())));
-    assert_eq!(lines[3].item, Some(Item::Session(session(1))));
+    assert_eq!(lines[16].item, Some(Item::Group("Work/Harbor".to_string())));
+    assert_eq!(lines[18].item, Some(Item::Group("Loose".to_string())));
+    assert_eq!(lines[4].item, Some(Item::Session(session(1))));
     assert!(
         !got.iter().any(|l| l.contains("Gone")),
         "archived is left out"
@@ -221,4 +224,62 @@ fn a_long_wide_group_name_is_cut_to_the_width() {
             );
         }
     }
+}
+
+/// The moa row with `unread` replies, as the `feed` topic's state row has them.
+fn with_unread(data: &mut Data, unread: u32) {
+    data.moa = Some(moa_core::publish::MoaRow {
+        phase: "ready".into(),
+        thread: None,
+        why: None,
+        queued: 0,
+        asking: Vec::new(),
+        auto: true,
+        unread,
+    });
+    data.touch();
+}
+
+/// The tree's first row is moa's: `moa`, with ` · N` while N of its replies are unread. It
+/// is an item of its own, above the counts.
+#[test]
+fn the_first_row_is_moa_with_its_unread_count() {
+    let (mut data, ctx) = lantern();
+    let lines = tree(&data, &ctx, 80);
+    assert_eq!(lines[0].text(), "moa");
+    assert_eq!(lines[0].item, Some(Item::Moa));
+    assert!(lines[1].text().starts_with("10 sessions"));
+    with_unread(&mut data, 0);
+    assert_eq!(tree(&data, &ctx, 80)[0].text(), "moa");
+    with_unread(&mut data, 3);
+    let lines = tree(&data, &ctx, 80);
+    assert_eq!(lines[0].text(), "moa · 3");
+    assert_eq!(lines[0].item, Some(Item::Moa));
+    insta::assert_snapshot!("moa_row", debug_lines(&lines[..2]));
+    // Never wider than the tree.
+    assert_eq!(tree(&data, &ctx, 4)[0].text(), "moa ");
+}
+
+/// Enter or a click on moa's row opens moa's inbox (the quick chat).
+#[test]
+fn moa_s_row_opens_the_inbox() {
+    use moa_view::geometry::Size;
+    use moa_view::keys::Key;
+    use moa_view::panel::{Mouse, Out, Panel};
+    let (data, ctx) = lantern();
+    let size = Size { w: 80, h: 30 };
+    let mut panel = Panel::new(View::Tree);
+    panel.screen(&data, &ctx, size);
+    assert_eq!(
+        panel.selected(),
+        Some(&Item::Moa),
+        "the first row is selected"
+    );
+    assert_eq!(panel.key(Key::Enter, &data, &ctx, size), vec![Out::Inbox]);
+    assert_eq!(panel.here(&data), None);
+    let screen = panel.screen(&data, &ctx, size);
+    let b = screen.geometry.body;
+    assert_eq!(screen.body[0].0.text(), "moa");
+    let click = Mouse::Click { x: b.x, y: b.y };
+    assert_eq!(panel.mouse(click, &data, &ctx, size).out, vec![Out::Inbox]);
 }

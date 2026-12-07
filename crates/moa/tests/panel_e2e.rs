@@ -1010,14 +1010,16 @@ fn a_once_panel_with_moa_down_says_so_and_exits() {
     }
 }
 
-/// S8: only the picker and help draw as a popup.
+/// S8: only the picker, help, terminals and the console (moa's inbox) draw as a popup.
 #[test]
 fn once_refuses_other_views() {
     let tb = TempBrain::new(None);
     let o = run(&tb, &["panel", "tree", "--once"], &[]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("--once works only for the picker, help and terminals"),
+        err(&o).contains(
+            "--once works only for the picker, help, terminals and the console (moa's inbox)"
+        ),
         "{}",
         err(&o)
     );

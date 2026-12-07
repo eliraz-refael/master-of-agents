@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use moa_core::cockpit::panel_env_of;
 use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
-use moa_core::panel::View;
+use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::{Cmd, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
@@ -77,6 +77,7 @@ impl Popups<'_> {
         let body = match view {
             View::Picker => popup("-w 80% -h 70%", "⌕ find a session"),
             View::Terms => popup("-w 80% -h 70%", "⌨ terminals"),
+            View::Console => popup(INBOX_SIZE, INBOX_TITLE),
             View::Help => format!(
                 "if -F '#{{e|<:#{{client_width}},{HELP_WIDTH}}}' {{ {} }} {{ {} }}",
                 popup("-w 100% -h 90%", "keys and help"),
@@ -150,8 +151,8 @@ fn menu_command(does: Does, popups: Popups) -> String {
 
 /// The menu's lines, written from the key table, without the menu's own key. `tall`: a
 /// separator between groups, and the greyed note on moving between splits; otherwise
-/// neither, and without `Terminals…` and the picker's other form (`s`), for a short
-/// terminal.
+/// neither, and without `Terminals…`, moa's inbox and the picker's other form (`s`), for a
+/// short terminal.
 fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     for (i, group) in ctrl_a(form).into_iter().enumerate() {
@@ -166,10 +167,10 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
                 }
                 // The menu doesn't list itself.
                 Does::Move | Does::Menu => continue,
-                // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view, and
-                // `Ctrl-a s` the picker's other form (`Find a session…` opens the picker).
-                // `Leave moa` stays: it is the way out.
-                Does::Popup(View::Terms) if !tall => continue,
+                // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view,
+                // `Ctrl-a i` moa's inbox, and `Ctrl-a s` the picker's other form (`Find a
+                // session…` opens the picker). `Leave moa` stays: it is the way out.
+                Does::Popup(View::Terms | View::Console) if !tall => continue,
                 _ if !tall && b.key == "s" => continue,
                 _ => format!(
                     "\"{}\" {} {}",

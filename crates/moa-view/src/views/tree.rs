@@ -1,6 +1,7 @@
-//! The sessions tree (spec R1 §2.3, the spike's `session_tree` and `tree_line`): a header of
-//! counts, then every session that isn't archived under its group, its project's node or
-//! `Loose`, with the brain's empty groups among them.
+//! The sessions tree (spec R1 §2.3, the spike's `session_tree` and `tree_line`): moa's row
+//! (its unread count; it opens moa's inbox), a header of counts, then every session that
+//! isn't archived under its group, its project's node or `Loose`, with the brain's empty
+//! groups among them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +12,7 @@ use moa_core::model::normalize_group_path;
 use crate::ctx::Ctx;
 use crate::data::{Data, SessionRow};
 use crate::line::{Item, Line, Span, Tone};
-use crate::text::{self, clean, cut, fit, fit_right, short_account, short_path};
+use crate::text::{self, clean, cut, cut_spans, fit, fit_right, short_account, short_path};
 use crate::views::{ViewUi, animates, by_newest, live, spinner, state_glyph};
 
 /// The node of the sessions with neither a group nor a project.
@@ -134,10 +135,14 @@ struct Cx<'c> {
     folded: BTreeSet<&'c str>,
 }
 
-/// The tree's lines, none wider than `width` cells (a cut never splits a wide character).
+/// The tree's lines, none wider than `width` cells (a cut never splits a wide character):
+/// moa's row, the counts, then the groups and their sessions.
 pub fn build(data: &Data, ctx: &Ctx, _ui: &ViewUi, width: u16) -> Vec<Line> {
     let shown: Vec<&SessionRow> = listed(data).collect();
-    let mut lines = vec![header(&shown, ctx.tick, usize::from(width))];
+    let mut lines = vec![
+        moa_row(data, usize::from(width)),
+        header(&shown, ctx.tick, usize::from(width)),
+    ];
 
     let mut root = Node::default();
     for row in &shown {
@@ -158,6 +163,17 @@ pub fn build(data: &Data, ctx: &Ctx, _ui: &ViewUi, width: u16) -> Vec<Line> {
     };
     walk(&root, "", "", 0, &cx, &mut lines);
     lines
+}
+
+/// moa's row, which opens moa's inbox: `moa`, then ` · N` while N of its replies are unread,
+/// standing out as a session that wants you does.
+fn moa_row(data: &Data, width: usize) -> Line {
+    let unread = data.moa.as_ref().map_or(0, |m| m.unread);
+    let mut spans = vec![Span::bold("moa", Tone::Brain)];
+    if unread > 0 {
+        spans.push(Span::bold(format!(" · {unread}"), Tone::Warn));
+    }
+    Line::new(cut_spans(spans, width)).with_item(Item::Moa)
 }
 
 /// `<n> sessions · <n> live`, then the asleep, working and waiting counts that aren't zero.

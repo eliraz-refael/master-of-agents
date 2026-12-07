@@ -3,6 +3,7 @@ source: crates/moa-tui/tests/render.rs
 expression: screen_text(&buf)
 ---
 ╭─ ▤ sessions ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ moa                                                                                                                                                                                                  │
 │ 10 sessions · 8 live · 1 asleep · ⠸ 1 working · 1 waiting on you                                                                                                                                     │
 │ ▾ Private  8 · 7 live ⠸                                                                                                                                                                              │
 │ ├─ ▾ Lantern  3 · 3 live ⠸                                                                                                                                                                           │
@@ -14,7 +15,6 @@ expression: screen_text(&buf)
 │ │  ├─ ✓ 設計レビュー                                                                                                                                                acct- ~/private/kite           3h│
 │ │  └─ ○ Closed thing 👨                                                                                                                                             acct- ~/private                9h│
 │ ├─ ▾ Harbor  2 · 2 live                                                                                                                                                                              │
-│ │  ├─ ● Dev server 👍                                                                                                                                               acct- ~/private/harbor         4h│
 │                                                                                                                                                                                                      │
 │ ⏎/click open · n new · + group · m move · r rename · D del group · a archive · x close                                                                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

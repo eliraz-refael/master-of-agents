@@ -84,7 +84,8 @@ impl Panel {
             | Item::Task(_)
             | Item::Project(_)
             | Item::NoProject
-            | Item::Suggestion(_) => {
+            | Item::Suggestion(_)
+            | Item::Moa => {
                 return Vec::new();
             }
         };

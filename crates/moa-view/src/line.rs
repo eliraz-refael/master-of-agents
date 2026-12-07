@@ -131,6 +131,8 @@ pub enum Item {
     Term {
         pane: String,
     },
+    /// The tree's moa row: it opens moa's inbox.
+    Moa,
 }
 
 impl Item {
@@ -144,6 +146,7 @@ impl Item {
             Item::NoProject => "no project",
             Item::Suggestion(_) => "suggestion",
             Item::Term { .. } => "term",
+            Item::Moa => "moa",
         }
     }
 }

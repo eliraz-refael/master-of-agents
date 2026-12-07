@@ -1,0 +1,27 @@
+---
+source: crates/moa-view/tests/console.rs
+expression: debug_screen(&screen)
+---
+head: [dim]needs you
+head: [warn]! [warn*]Fix login[dim] · Bash: cargo test ⚠[text] [work#8][↩ answer]
+head: [ask]? [ask*]Release notes[dim] · Ship it today?[text] [work#9][↩ answer]
+head: [dim]thread 0193b4f0 · [work]⠸ thinking…[dim] /stop cancels[dim] · ◷ 1 for moa
+  [dim]↑ 31 more
+  [brain*]◆ moa  09:30
+  [dim]│ [dim]· [dim]you cancelled moa's turn
+  
+  [warn]⚠ [text]Fix login [dim]needs you [work#2][↩ answer]
+  [text]  [dim]Bash: cargo test ⚠
+  [ok]● [text]Rust scaffold [dim]· 3 turns since 09:20 [work#3][↩ open]
+  
+  [you]› [you]Why did Migrate DB fail?
+  [brain*]◆ moa  09:51
+  [dim]│ [fail]✗ [fail]moa's agent stopped answering
+  
+  [you]› [you]Check the deploy
+  [text]  [dim]· with 2 session reports
+  [brain*]◆ moa  09:58
+  [dim]│ [dim]⚙ [text]Terminal[dim]: tail -n 50 deploy.log[text] [work]⠸
+input: [you]› [dim]ask moa, or / for commands
+bar: [work#4][/brief][text] [work#5][/attention][text] [work#6][/ls][text] [work#7][/help]
+footer: [dim]

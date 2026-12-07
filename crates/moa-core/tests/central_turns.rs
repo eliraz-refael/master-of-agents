@@ -477,6 +477,31 @@ fn cancel_sends_cancel_and_the_end_is_cancelled() {
     assert_eq!(*phase(&st), Phase::Ready);
 }
 
+/// `/stop` is the console's way to cancel (the popup's, whose Esc closes it): while moa
+/// thinks it cancels exactly as `console.cancel` does; with no turn it says so.
+#[test]
+fn stop_cancels_like_console_cancel() {
+    let b = TypicalBrain::new();
+    let mut st = turn(&b, true);
+    let stop = || Op::ConsoleCommand {
+        line: "/stop".into(),
+    };
+    let fx = send_on(&b, &mut st, 2, 2, stop());
+    assert_eq!(
+        acps(&fx),
+        [&AcpCmd::Cancel {
+            generation: 1,
+            thread: "th-1".into()
+        }]
+    );
+    assert!(matches!(&replies(&fx)[..], [(ReqId(2), Ok(d))] if d.text == "cancelling moa's turn"));
+    end(&b, &mut st, Ok(StopReason::Cancelled));
+    let fx = send(&b, &mut st, 3, stop());
+    let nothing = Err(OpError("moa isn't answering anything".into()));
+    assert_eq!(replies(&fx), [(ReqId(3), nothing)]);
+    assert!(acps(&fx).is_empty());
+}
+
 #[test]
 fn cancel_with_no_turn_says_so() {
     let b = TypicalBrain::new();

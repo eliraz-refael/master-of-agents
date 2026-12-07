@@ -14,6 +14,8 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [text]         [text]agent or session you're on; `exit` closes it
 [head]  T      [text]every terminal: what's running, when you last touched it; close, name,
 [text]         [text]note, timeout
+[head]  i      [text]talk to moa in a popup over the tab you're on: what needs you, then
+[text]         [text]moa's chat
 [head]  |      [text]split the agent or terminal tab you're on: a shell beside it, in the
 [text]         [text]same folder; `exit` closes it
 [head]  -      [text]split the agent or terminal tab you're on: a shell below it, in the

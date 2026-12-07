@@ -20,11 +20,12 @@ use crossterm::event::{
 };
 use futures_util::FutureExt;
 use jiff::tz::TimeZone;
-use moa_client::{Client, ClientOptions, Live, LiveMsg};
+use moa_client::{Client, ClientOptions, Live, LiveMsg, own_exe};
 use moa_core::UtcMs;
 use moa_core::op::{Done, NoParams, Op};
 use moa_core::panel::View;
 use moa_core::publish::{CoreEvent, Topic};
+use moa_core::state::PanelLaunch;
 use moa_core::tmux::ids::PaneId;
 use moa_platform::{TmuxSocket, canonical};
 use moa_proto::SnapshotMsg;
@@ -39,9 +40,9 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep, interval_at, sleep, sleep_until};
 
-use crate::clipboard;
 use crate::draw::draw;
 use crate::theme::{self, Theme};
+use crate::{clipboard, inbox};
 
 mod follow;
 mod input;
@@ -96,6 +97,8 @@ const GAVE_UP: &str = "moa isn't running: press any key to try again";
 const PLACED_GAVE_UP: &str = "moa isn't running: run moa, then press any key";
 /// A popup found moa down: it tries no more, and any key closes it.
 const ONCE_DOWN: &str = "moa isn't running: press any key to close";
+/// What the footer says when moa's inbox couldn't open, before why.
+const NO_INBOX: &str = "couldn't open moa's inbox";
 /// The footer for an op sent while the first connect is under way.
 const CONNECTING: &str = "not connected to moa yet; try again in a moment";
 
@@ -175,6 +178,15 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
         ],
         (true, View::Terms) => &[Topic::Terms, Topic::Brain],
         (true, View::Help) => &[Topic::Brain, Topic::Layouts],
+        // moa's inbox: the console's own, its strip's sessions among them.
+        (true, View::Console) => &[
+            Topic::Feed,
+            Topic::Sessions,
+            Topic::Suggestions,
+            Topic::Tasks,
+            Topic::Layouts,
+            Topic::Brain,
+        ],
         _ => TOPICS,
     }
 }
@@ -493,6 +505,14 @@ enum Wake {
     Signal(&'static str),
     /// A copy ended: how it went.
     Copied(Result<(), String>),
+    /// moa's inbox opened, or couldn't.
+    Opened(Result<(), String>),
+}
+
+/// A program the panel ran off its loop ended, and how it went.
+enum Ran {
+    Copied(Result<(), String>),
+    Opened(Result<(), String>),
 }
 
 /// What the connection has for the loop; never ready while it has nothing to say.
@@ -514,14 +534,15 @@ async fn link_wake(link: &mut Link) -> Wake {
 }
 
 /// The next wake: input, the connection, the tick (only while it exists), the deadline
-/// (only while there is one), a signal and a copy's end, in no fixed order.
+/// (only while there is one), a signal and the end of a program run off the loop, in no
+/// fixed order.
 async fn next_wake(
     input: &mut Input,
     link: &mut Link,
     tick: Option<&mut Interval>,
     deadline: Option<&mut Pin<Box<Sleep>>>,
     signals: &mut Signals,
-    copies: &mut UnboundedReceiver<Result<(), String>>,
+    ran: &mut UnboundedReceiver<Ran>,
 ) -> Wake {
     let tick = async {
         match tick {
@@ -543,7 +564,10 @@ async fn next_wake(
         () = tick => Wake::Tick,
         () = deadline => Wake::Deadline,
         name = signals.recv() => Wake::Signal(name),
-        Some(copied) = copies.recv() => Wake::Copied(copied),
+        Some(ran) = ran.recv() => match ran {
+            Ran::Copied(copied) => Wake::Copied(copied),
+            Ran::Opened(opened) => Wake::Opened(opened),
+        },
     }
 }
 
@@ -587,6 +611,10 @@ struct Loop {
     first_ended: bool,
     /// The picker's pick went through: the panel closes once this turn is done.
     closing: bool,
+    /// A popup closes once the reply to this op comes: the op sent just before its close
+    /// (a strip's `/focus` in moa's inbox). The op leaves only once the loop yields to the
+    /// connection, so a popup that quit at once would lose it.
+    close_on: Option<u64>,
     /// A sheet's close was pressed while the panel's first connect was under way: it is
     /// asked for as soon as that link is up. A failed connect forgets it.
     close_asked: bool,
@@ -601,9 +629,10 @@ struct Loop {
     /// Starts a program in the panel's place ([`follow::start_in_place`]); returns only why
     /// it couldn't.
     exec: fn(&Path, &Followed) -> io::Error,
-    /// Where a copy, on its own thread, says how it went; the loop wakes for it.
-    copied: UnboundedSender<Result<(), String>>,
-    copies: UnboundedReceiver<Result<(), String>>,
+    /// Where a program run on its own thread (a copy, moa's inbox) says how it went; the
+    /// loop wakes for it.
+    ran: UnboundedSender<Ran>,
+    runs: UnboundedReceiver<Ran>,
 }
 
 impl Drop for Loop {
@@ -622,7 +651,7 @@ impl Drop for Loop {
 impl Loop {
     fn new(opts: PanelOptions, theme: Theme, size: Size) -> Loop {
         let panel = Panel::new(opts.view.unwrap_or(View::Picture));
-        let (copied, copies) = unbounded_channel();
+        let (ran, runs) = unbounded_channel();
         let mut lp = Loop {
             opts,
             theme,
@@ -636,6 +665,7 @@ impl Loop {
             linked_once: false,
             first_ended: false,
             closing: false,
+            close_on: None,
             close_asked: false,
             log: None,
             size,
@@ -643,8 +673,8 @@ impl Loop {
             tick: None,
             deadline: None,
             exec: follow::start_in_place,
-            copied,
-            copies,
+            ran,
+            runs,
         };
         // moa tags a panel it places as it starts it (L7), so a placed panel is moa's
         // before its row says so; a panel started by hand isn't, and a popup never is,
@@ -750,6 +780,31 @@ impl Loop {
         }
     }
 
+    /// Opens moa's inbox (the tree's moa row): tmux, on a thread of its own, runs this
+    /// program's `moa panel console --once` in a popup over the tab you're on, as `Ctrl-a i`
+    /// does. A sandboxed moa's popup is told its root, as the panels moa starts are.
+    fn open_inbox(&mut self) {
+        let exe = match own_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                self.panel
+                    .note(&format!("{NO_INBOX}: can't find this program: {e}"));
+                return;
+            }
+        };
+        let paths = &self.opts.client.paths;
+        let env = match paths.is_sandboxed() {
+            true => vec![("MOA_ROOT".to_string(), paths.home().display().to_string())],
+            false => Vec::new(),
+        };
+        let launch = PanelLaunch { exe, env };
+        let args = inbox::args(self.opts.client.brain.as_str(), &launch, &self.opts.home);
+        let ran = self.ran.clone();
+        inbox::open(args, move |r| {
+            let _ = ran.send(Ran::Opened(r));
+        });
+    }
+
     /// Clears the footer's message. It answers no pick, so it never closes the picker.
     fn hush(&mut self) {
         self.panel.show(Ok(Done {
@@ -760,13 +815,19 @@ impl Loop {
 
     /// Does what the panel asked. True to quit.
     fn act(&mut self, outs: Vec<Out>) -> bool {
+        // The op this call sent last, if any.
+        let mut sent = None;
         for out in outs {
             match out {
                 Out::Quit => return true,
                 // A picker you started quits, as Ctrl-c quits any panel you started; a sheet
                 // moa placed asks moa to close it, and stays, parked, for its next open (S9).
-                // That reply isn't the footer's.
-                Out::Close if !self.panel.managed() => return true,
+                // That reply isn't the footer's. A close right after an op waits for the op's
+                // reply ([`Loop::close_on`]).
+                Out::Close if !self.panel.managed() => match sent {
+                    Some(tag) => self.close_on = Some(tag),
+                    None => return true,
+                },
                 // During the first connect (a sheet opened a moment ago), the close waits for
                 // the link: the sheet is moa's to close. Only then: a close kept across a
                 // reconnect could close a sheet reopened meanwhile.
@@ -782,6 +843,7 @@ impl Loop {
                         let tag = live.send(op);
                         self.asked.insert(tag);
                         self.panel.sent(tag);
+                        sent = Some(tag);
                     }
                     // Nothing is sent to another build; elsewhere the footer says why. A
                     // pick or a console request that wasn't sent waits for no reply.
@@ -798,11 +860,13 @@ impl Loop {
                         .into_iter()
                         .map(|c| c.into_iter().map(String::from).collect())
                         .collect();
-                    let copied = self.copied.clone();
+                    let ran = self.ran.clone();
                     clipboard::copy(text, commands, move |r| {
-                        let _ = copied.send(r);
+                        let _ = ran.send(Ran::Copied(r));
                     });
                 }
+                // Off the loop too: tmux opens moa's inbox over the tab you're on.
+                Out::Inbox => self.open_inbox(),
             }
         }
         false
@@ -855,6 +919,11 @@ impl Loop {
             Wake::Copied(Ok(())) => false,
             Wake::Copied(Err(why)) => {
                 self.panel.note(&format!("couldn't copy: {why}"));
+                true
+            }
+            Wake::Opened(Ok(())) => false,
+            Wake::Opened(Err(why)) => {
+                self.panel.note(&format!("{NO_INBOX}: {why}"));
                 true
             }
         };
@@ -969,11 +1038,13 @@ impl Loop {
                 }
                 let out = self.panel.replied(tag, result);
                 self.closing |= self.act(out.into_iter().collect());
+                self.closing |= self.close_on == Some(tag);
             }
             LiveMsg::Closed => {
                 // No reply still owed will come: a pick or a console request waiting on one
                 // is forgotten.
                 self.asked.clear();
+                self.close_on = None;
                 self.panel.forget_replies();
                 self.wait(0);
             }
@@ -1407,7 +1478,7 @@ async fn drive(
             lp.tick.as_mut(),
             lp.deadline.as_mut(),
             signals,
-            &mut lp.copies,
+            &mut lp.runs,
         )
         .await;
         // When tmux kills the tab, the terminal closes and its SIGHUP comes at the same
@@ -2162,6 +2233,63 @@ mod tests {
         assert!(matches!(lp.turn(failed), Turn::Go(true)));
         let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
         assert_eq!(footer, "couldn't copy: tmux: exit status: 1");
+    }
+
+    /// The tree's moa row opens moa's inbox off the loop, and its end comes back as a wake:
+    /// one that failed says why in the footer; one that worked changes nothing.
+    #[tokio::test]
+    async fn an_inbox_that_failed_to_open_says_why_in_the_footer() {
+        let (data, ctx) = moa_view::fixture::lantern();
+        let mut lp = looped(Some(View::Tree), false);
+        lp.data = data;
+        assert!(matches!(lp.turn(Wake::Opened(Ok(()))), Turn::Go(false)));
+        let failed = Wake::Opened(Err("tmux: no server running".into()));
+        assert!(matches!(lp.turn(failed), Turn::Go(true)));
+        let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
+        assert_eq!(footer, "couldn't open moa's inbox: tmux: no server running");
+    }
+
+    /// A strip button in moa's inbox sends its `/focus` and closes the popup: the close
+    /// waits for the op's reply, since the op leaves only once the loop yields to its
+    /// connection, and a popup that quit at once would lose it. A close with nothing sent
+    /// before it quits at once.
+    #[tokio::test]
+    async fn a_popups_close_after_an_op_waits_for_its_reply() {
+        let (_dir, client, mut heard) = scripted_daemon(false);
+        let mut lp = looped(Some(View::Console), false);
+        lp.opts.once = true;
+        let topics = super::topics(View::Console, true);
+        let Ok(linked) = super::connect(client, super::once_ops(View::Console), topics, None).await
+        else {
+            panic!("the connect failed");
+        };
+        lp.link = Link::Up {
+            live: linked.live,
+            key: linked.key,
+        };
+        let focus = Op::ConsoleCommand {
+            line: "/focus x".into(),
+        };
+        assert!(!lp.act(vec![Out::Send(focus.clone()), Out::Close]));
+        assert!(!lp.closing);
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(op) = heard.ops.recv().await {
+                if op == focus {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(sent, Ok(true), "moa never heard the /focus");
+        let Link::Up { live, .. } = &mut lp.link else {
+            panic!("not up");
+        };
+        let reply = live.recv().await;
+        assert!(matches!(reply, LiveMsg::Reply { .. }), "{reply:?}");
+        lp.turn(Wake::Msg(reply));
+        assert!(lp.closing, "the reply closes it");
+        assert!(lp.act(vec![Out::Close]), "nothing sent: it closes at once");
     }
 
     /// L14: a terminal that closes, or can't be read, ends the panel cleanly with one plain

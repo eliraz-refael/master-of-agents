@@ -52,6 +52,7 @@ pub const COMMANDS: &[Command] = &[
         "[COMMAND…]: set the button bar; none puts moa's back",
     ),
     shown("new", "the next prompt starts a new thread"),
+    shown("stop", "stop moa's turn"),
     shown("auto", "[on|off]: moa reads session reports on its own"),
     shown(
         "sleep",
@@ -150,9 +151,13 @@ fn parse_with(line: &str, cwd: Option<&Path>, deps: &Deps, button: bool) -> Resu
         return Err(unknown(&name));
     }
     match name.as_str() {
-        "help" | "new" if !args.is_empty() => Err(format!("/{name} takes nothing after it")),
+        "help" | "new" | "stop" if !args.is_empty() => {
+            Err(format!("/{name} takes nothing after it"))
+        }
         "help" => Ok(Parsed::Help),
         "new" => Ok(Parsed::Run(Op::ConsoleNew(NoParams))),
+        // `console.cancel`, as Esc in the cockpit's console: the popup's Esc closes it.
+        "stop" => Ok(Parsed::Run(Op::ConsoleCancel(NoParams))),
         // The op checks each entry, as it does for `moactl bar`.
         "bar" => Ok(Parsed::Run(Op::BarSet {
             commands: args,
@@ -343,6 +348,24 @@ mod tests {
             copy.help,
             "[N]: copy moa's last reply (or the Nth from last)"
         );
+    }
+
+    /// `/stop` stops moa's turn: it is `console.cancel`, needs no grammar, and takes nothing
+    /// after it. `/help` and the palette list it.
+    #[test]
+    fn stop_is_console_cancel() {
+        let deps = Deps::default();
+        assert_eq!(
+            parse("/stop", None, &deps),
+            Ok(Parsed::Run(Op::ConsoleCancel(NoParams)))
+        );
+        assert_eq!(
+            parse("/stop now", None, &deps),
+            Err("/stop takes nothing after it".to_string())
+        );
+        let stop = COMMANDS.iter().find(|c| c.name == "stop").expect("listed");
+        assert!(!stop.hidden);
+        assert_eq!(stop.help, "stop moa's turn");
     }
 
     /// A grammar that answers with the verb, its words and the folder it was given.

@@ -14,7 +14,7 @@ expression: text
 │   $      a plain terminal in a new tab (for a dev server…), in the folder of the agent or session you're on; `exit`  │
 │          closes it                                                                                                   │
 │   T      every terminal: what's running, when you last touched it; close, name, note, timeout                        │
-│   |      split the agent or terminal tab you're on: a shell beside it, in the same folder; `exit` closes it          │
+│   i      talk to moa in a popup over the tab you're on: what needs you, then moa's chat                              │
 │                                                                                                                      │
 │ j/k scroll · q close                                                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

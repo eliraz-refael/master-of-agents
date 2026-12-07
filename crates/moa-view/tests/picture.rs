@@ -115,10 +115,10 @@ fn tabs_switch_with_tab_numbers_and_arrows() {
         assert_eq!(shown[..], want[..shown.len()], "{view:?}");
     }
 
-    // A tab opens with its first item selected, scrolled to the top.
+    // A tab opens with its first item selected, scrolled to the top: the tree's is moa's row.
     t.key(Key::Char('4'));
     let first = t.panel.selected().cloned();
-    assert_eq!(first, Some(Item::Group("Private".to_string())));
+    assert_eq!(first, Some(Item::Moa));
     for _ in 0..12 {
         t.key(Key::Char('j'));
     }
@@ -165,9 +165,12 @@ fn the_tabs_rows_keep_their_views_keys() {
         }))]
     );
 
-    // The sessions tab: Enter on a group folds it, `n` asks the tree's questions.
+    // The sessions tab: Enter on moa's row opens moa's inbox, on a group folds it, and `n`
+    // asks the tree's questions.
     t.key(Key::Char('4'));
     t.screen();
+    assert_eq!(t.key(Key::Enter), [Out::Inbox]);
+    t.key(Key::Char('j'));
     let out = t.key(Key::Enter);
     assert!(
         matches!(&out[..], [Out::Send(Op::GroupFold { path, .. })] if path == "Private"),

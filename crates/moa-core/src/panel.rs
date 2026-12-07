@@ -147,6 +147,13 @@ impl fmt::Display for View {
     }
 }
 
+/// moa's inbox (`Ctrl-a i`, and the tree's moa row): the console's popup size, as
+/// `display-popup` takes it.
+pub const INBOX_SIZE: &str = "-w 70% -h 70%";
+
+/// moa's inbox's popup title.
+pub const INBOX_TITLE: &str = "moa";
+
 /// One panel's registration: its pane (none outside moa's terminal), its view, the folder
 /// its selection is in, whether its view is moa's, and whether moa placed it.
 #[derive(Clone, PartialEq, Eq, Debug)]

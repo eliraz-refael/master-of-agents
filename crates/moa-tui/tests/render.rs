@@ -328,50 +328,50 @@ fn the_frame_uses_the_default_colour() {
 fn a_hovered_row_has_the_surface_background() {
     let mut t = T::new(View::Tree);
     t.screen(80, HEIGHT);
-    // Fix login, a waiting session, is the body's fourth line: row 4.
+    // Fix login, a waiting session, is the body's fifth line (under moa's row): row 5.
     t.panel.mouse(
-        Mouse::Move { x: 10, y: 4 },
+        Mouse::Move { x: 10, y: 5 },
         &t.data,
         &t.ctx,
         Size { w: 80, h: HEIGHT },
     );
     let screen = t.screen(80, HEIGHT);
-    assert_eq!(screen.body[3].1, Mark::Hovered);
+    assert_eq!(screen.body[4].1, Mark::Hovered);
     let buf = drawn(&screen, 80, HEIGHT);
-    assert!(row(&buf, 4).contains("Fix login"));
+    assert!(row(&buf, 5).contains("Fix login"));
     for x in 2..79 {
-        let cell = &buf[(x, 4)];
-        assert_eq!(cell.bg, SURFACE, "({x}, 4)");
+        let cell = &buf[(x, 5)];
+        assert_eq!(cell.bg, SURFACE, "({x}, 5)");
         if cell.symbol() != " " {
-            assert_eq!(cell.fg, YELLOW, "({x}, 4) keeps its tone");
+            assert_eq!(cell.fg, YELLOW, "({x}, 5) keeps its tone");
         }
     }
     // The frame and its padding aren't marked.
-    assert_ne!(buf[(1, 4)].bg, SURFACE);
-    assert_ne!(buf[(79, 4)].bg, SURFACE);
+    assert_ne!(buf[(1, 5)].bg, SURFACE);
+    assert_ne!(buf[(79, 5)].bg, SURFACE);
 }
 
 #[test]
 fn the_selection_bar_spans_the_body() {
     let mut t = T::new(View::Tree);
     let screen = t.screen(80, HEIGHT);
-    // The first selectable line, `▾ Private`, is the body's second: row 2.
-    assert_eq!(screen.body[1].1, Mark::Selected);
+    // The first selectable line, moa's row, is the body's first: row 1.
+    assert_eq!(screen.body[0].1, Mark::Selected);
     let buf = drawn(&screen, 80, HEIGHT);
-    assert!(row(&buf, 2).contains("Private"));
+    assert!(row(&buf, 1).contains("moa"));
     for x in 2..79 {
-        let cell = &buf[(x, 2)];
-        assert_eq!(cell.bg, SEL, "({x}, 2)");
+        let cell = &buf[(x, 1)];
+        assert_eq!(cell.bg, SEL, "({x}, 1)");
         if cell.symbol() != " " {
-            assert_eq!(cell.fg, BRIGHT, "({x}, 2)");
+            assert_eq!(cell.fg, BRIGHT, "({x}, 1)");
             assert!(
                 cell.modifier.contains(Modifier::BOLD),
-                "({x}, 2) keeps bold"
+                "({x}, 1) keeps bold"
             );
         }
     }
-    assert_ne!(buf[(1, 2)].bg, SEL);
-    assert_ne!(buf[(79, 2)].bg, SEL);
+    assert_ne!(buf[(1, 1)].bg, SEL);
+    assert_ne!(buf[(79, 1)].bg, SEL);
 }
 
 #[test]
