@@ -49,6 +49,7 @@ use crate::op::{ConnId, Done, OpError, PermAnswer, ReqId};
 use crate::panel::View;
 use crate::publish::{CoreEvent, MoaRow};
 use crate::state::{Caller, State};
+use crate::tmux::focus::visible_sessions;
 use crate::tmux::link::log;
 use crate::{Now, UtcMs};
 
@@ -135,7 +136,8 @@ pub struct Turn {
     pub waiter: Option<Waiter>,
     /// Why moa's agent went away during the turn. Its end may still come after.
     pub exited: Option<String>,
-    /// Its reply counts as unread when it ends with nobody looking at a console.
+    /// Its reply counts as unread when it ends with nobody looking at a console. Not for an
+    /// answer to an agent's ask, or a wake-up only about sessions a user is looking at.
     pub counts: bool,
     /// It was sent from a popup's console (a `once` panel): its reply toasts when it ends
     /// with no console on screen, even once the popup has closed.
@@ -899,6 +901,8 @@ struct Carried {
     opens: bool,
     /// The items its look block tells ([`look::told`] records them in the same commit).
     looked: look::Looked,
+    /// Its reply counts as unread ([`Turn::counts`]).
+    counts: bool,
 }
 
 /// What prompt `p` carries, other than an ask's ([`Carried`]). What waits goes with it (D1), in
@@ -981,6 +985,13 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     blocks.extend(due_block);
     blocks.extend(look_block);
     blocks.extend(idle_block);
+    // A wake-up that carries only the reports of sessions a user is looking at tells the
+    // user nothing new: its reply isn't unread.
+    let in_sight = visible_sessions(state);
+    let quiet = wake
+        && n > 0
+        && blocks.len() == 1
+        && reports.iter().all(|r| in_sight.contains(&r.session_id));
     let carried = blocks.join(PART_GAP);
     let mut body = serde_json::Map::new();
     let row_text = if automatic { &carried } else { &p.text };
@@ -1012,6 +1023,7 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
         idle_told,
         opens,
         looked,
+        counts: !quiet,
     })
 }
 
@@ -1033,6 +1045,8 @@ fn asked(state: &State, now: &Now, id: AskId) -> Option<Carried> {
         idle_told: None,
         opens: false,
         looked: look::Looked::default(),
+        // moa's answer goes to the asking agent, not to the user.
+        counts: false,
     })
 }
 
@@ -1128,7 +1142,7 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
         source: p.source,
         waiter: p.waiter.filter(|w| w.wait),
         exited: None,
-        counts: true,
+        counts: carried.counts,
         from_popup: p.from_popup,
     });
     let generation = moa.generation;

@@ -19,22 +19,24 @@ use jiff::tz::TimeZone;
 use moa_core::central::carry::YES_MAX;
 use moa_core::central::channel::{AUTO_KEY, auto_on};
 use moa_core::central::reports::{EARLIER_MAX, LAST_MAX, TURNS_KEPT};
-use moa_core::central::wire::{AcpCmd, AcpIn, Opened, PermKind, PermOption, ThreadHow};
-use moa_core::central::{PROMPT_MAX, Phase};
+use moa_core::central::wire::{AcpCmd, AcpIn, Opened, PermKind, PermOption, ThreadHow, Update};
+use moa_core::central::{PROMPT_MAX, Phase, unread};
 use moa_core::change::Change;
 use moa_core::config::{BrainName, Config};
-use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, handle_checked};
+use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, TmuxIn, handle_checked};
 use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::live::cut_middle;
 use moa_core::model::{
-    Activity, AgentKind, Choice, Conversation, ConversationReason, Lifecycle, Location, Project,
-    ProjectId, ProjectStatus, Report, ReportKind, Session, SessionId, Suggestion, SuggestionAction,
-    SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus, YES_DONE, YES_TOLD, YES_WAITING,
+    Activity, AgentKind, Choice, Conversation, ConversationReason, Lifecycle, Location,
+    PaneBinding, Project, ProjectId, ProjectStatus, Report, ReportKind, Session, SessionId,
+    Suggestion, SuggestionAction, SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus,
+    YES_DONE, YES_TOLD, YES_WAITING,
 };
 use moa_core::op::{Answer, ConnId, Done, Op, OpError, PermAnswer, ReqId, TaskSet};
 use moa_core::publish::Topic;
 use moa_core::state::{Deps, LoadNote, Snapshot, State};
 use moa_core::time::{HOUR, start_of_next_day};
+use moa_core::tmux::ids::ClientName;
 use moa_core::{Now, UtcMs};
 use moa_testkit::brain::TypicalBrain;
 use proptest::prelude::*;
@@ -1215,6 +1217,141 @@ fn no_timer_with_nothing_queued() {
     all.extend(play(&mut st, T + 2 * SEC, fx));
     all.extend(end_turn(&mut st, T + 3 * SEC));
     assert!(common::timers(&all, TimerKey::Wake).is_empty(), "{all:?}");
+}
+
+// ---------- what the user is looking at ----------
+
+/// The line a prompt ends with while a user looks at Kite (session 1).
+const LOOKING_AT_KITE: &str =
+    "The user is looking at: Kite (session a1b2c301). Leave those out of your reply.";
+
+/// moa's agent at its default settings, with the first `n` of [`TITLES`] (session `k` bound
+/// to pane `%<k+2>`, alone in window `@<k+2>`) and `tasks`. The link comes up at `T0`, the
+/// cockpit in window `@1` (pane `%1`), and a user looks at session `looking`'s window, or
+/// at the cockpit's for `None`.
+fn moa_watched(n: usize, looking: Option<usize>, tasks: Vec<Task>) -> State {
+    let mut snapshot = moa_snapshot(&TITLES[..n], vec![]);
+    snapshot.pane_bindings = (0..n)
+        .map(|k| PaneBinding {
+            session_id: sid_of(k),
+            server_pid: 10,
+            server_start: 1000,
+            socket: "moa".into(),
+            pane_id: format!("%{}", k + 2),
+            pane_pid: 100 + k as i64,
+            bound_at: UtcMs(1),
+            tracked: true,
+        })
+        .collect();
+    snapshot.tasks = tasks;
+    let (mut st, _) = moa_load(snapshot, "");
+    let connected = TmuxIn::Connected {
+        conn: 1,
+        generation: common::generation(),
+        version: "3.5a".into(),
+        ctl: ClientName("client-9".into()),
+        socket: "moa".into(),
+    };
+    handle_checked(&mut st, Input::Tmux(connected), at(T0));
+    let shown = |on: bool| u8::from(on);
+    let mut panes = vec![format!("P %1 @1 $0 1 {} 0 0 ", shown(looking.is_none()))];
+    panes.extend((0..n).map(|k| {
+        let on = shown(looking == Some(k));
+        format!("P %{p} @{p} $0 1 {on} 0 0 ", p = k + 2)
+    }));
+    let panes: Vec<&str> = panes.iter().map(String::as_str).collect();
+    common::refresh_answered(&mut st, at(T0), common::lists(&panes, &[]));
+    st
+}
+
+/// moa says `text` in its turn under way, at `ms`.
+fn says(st: &mut State, ms: i64, text: &str) -> Vec<Effect> {
+    let turn = st.central().turn.clone().expect("a turn");
+    let input = AcpIn::Update {
+        generation: st.central().generation,
+        thread: turn.thread,
+        update: Update::Message {
+            id: None,
+            text: text.into(),
+        },
+    };
+    hear_at(st, at(ms), input)
+}
+
+/// The wake-up 45 s after `ms`, and the prompt it sends.
+fn woken(st: &mut State, ms: i64) -> String {
+    let w = ms + 45 * SEC;
+    let fx = fire(st, w);
+    sent(&play(st, w, fx))
+}
+
+/// A wake-up names the sessions a user is looking at, even one with no report in it, and
+/// asks moa to leave them out. It still counts: Lantern's news is out of sight.
+#[test]
+fn a_wake_names_what_the_user_is_looking_at() {
+    let mut st = moa_watched(2, Some(1), vec![]);
+    finished(&mut st, 0, T, "Merged PR #3");
+    let text = woken(&mut st, T);
+    let end = format!(
+        "Update the big picture (see \"Wake-ups\" in your instructions).\n\n{LOOKING_AT_KITE}"
+    );
+    assert!(text.ends_with(&end), "{text}");
+    assert!(st.central().turn.as_ref().unwrap().counts);
+}
+
+#[test]
+fn nothing_in_sight_names_nothing() {
+    let mut st = moa_watched(2, None, vec![]);
+    finished(&mut st, 0, T, "Merged PR #3");
+    finished(&mut st, 1, T + SEC, "Kite is deployed.");
+    let text = woken(&mut st, T + SEC);
+    assert!(!text.contains("The user is looking at"), "{text}");
+    assert!(text.ends_with("in your instructions)."), "{text}");
+}
+
+/// Your prompt carries the same line after its reports.
+#[test]
+fn your_prompt_names_what_the_user_is_looking_at() {
+    let mut st = moa_watched(2, Some(1), vec![]);
+    finished(&mut st, 0, T, "Merged PR #3");
+    let fx = prompt_at(&mut st, at(T + SEC), 1, "hi", false);
+    let fx = play(&mut st, T + SEC, fx);
+    let body = body_of(you_row(&fx));
+    let carried = body["carried"].as_str().unwrap();
+    assert!(
+        carried.ends_with(&format!("\n\n{LOOKING_AT_KITE}")),
+        "{carried}"
+    );
+}
+
+/// A wake-up that carries only Kite's report while a user looks at Kite still runs, but its
+/// reply isn't unread.
+#[test]
+fn a_wake_only_about_what_the_user_sees_doesnt_count() {
+    let mut st = moa_watched(2, Some(1), vec![]);
+    finished(&mut st, 1, T, "Kite is deployed.");
+    let text = woken(&mut st, T);
+    assert!(text.contains("### Kite · "), "{text}");
+    assert!(text.ends_with(LOOKING_AT_KITE), "{text}");
+    assert!(!st.central().turn.as_ref().unwrap().counts);
+    says(&mut st, T + 50 * SEC, "Kite is out.");
+    end_turn(&mut st, T + 51 * SEC);
+    assert_eq!(unread(&st), 0);
+}
+
+/// The same wake-up with what's due counts: the due block is news to the user.
+#[test]
+fn a_wake_that_carries_more_still_counts() {
+    let today = at(T).local_day;
+    let due = common::world::task(1, "Merge PR #3", TaskStatus::Todo, today, Some(0));
+    let mut st = moa_watched(2, Some(1), vec![due]);
+    finished(&mut st, 1, T, "Kite is deployed.");
+    let text = woken(&mut st, T);
+    assert!(text.contains("Due by tomorrow"), "{text}");
+    assert!(st.central().turn.as_ref().unwrap().counts);
+    says(&mut st, T + 50 * SEC, "Merge PR #3 is due today.");
+    end_turn(&mut st, T + 51 * SEC);
+    assert_eq!(unread(&st), 1);
 }
 
 // ---------- a plain yes reaches moa (D1, D5) ----------

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::cmd::{Cmd, literal_format};
-use super::focus::trusted_panes;
+use super::focus::visible_sessions;
 use super::link::Link;
 use crate::central::console_visible;
 use crate::effect::{Effect, TimerKey};
@@ -105,12 +105,7 @@ fn news(state: &mut State) -> Vec<String> {
     events.reverse();
     let mut headlines = Vec::new();
     if !events.is_empty() {
-        let visible = state.tmux.topology.visible();
-        let on_screen: BTreeSet<SessionId> = trusted_panes(state)
-            .into_iter()
-            .filter(|(pane, _)| visible.contains(pane))
-            .map(|(_, (_, session))| session)
-            .collect();
+        let on_screen: BTreeSet<SessionId> = visible_sessions(state).into_iter().collect();
         for e in events {
             if on_screen.contains(&e.session) {
                 continue;

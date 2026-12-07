@@ -18,6 +18,7 @@ use crate::ops::launch::title_of;
 use crate::state::{State, Table};
 use crate::text::{cut, one_line};
 use crate::time::local_format;
+use crate::tmux::focus::visible_sessions;
 
 /// `text` cut to `n` characters, with a `…` after the cut: the stored text says it was cut.
 pub(crate) fn cut_marked(text: &str, n: usize) -> String {
@@ -123,9 +124,9 @@ const HEADING_FIELD_MAX: usize = 80;
 const FRAME: usize = 200;
 
 /// What one prompt carries: the queued reports in line, until `sessions` sessions, each
-/// with every report of its own, and while their text and the `used` characters already
-/// in the prompt stay within [`PROMPT_MAX`]. The first session always goes; the rest wait
-/// for the next prompt.
+/// with every report of its own, and while their text, the [`looking_at`] line and the
+/// `used` characters already in the prompt stay within [`PROMPT_MAX`]. The first session
+/// always goes; the rest wait for the next prompt.
 pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> Vec<&'a Report> {
     // The sessions in line, each with its reports.
     let mut line: Vec<(SessionId, Vec<&Report>)> = Vec::new();
@@ -137,7 +138,8 @@ pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> V
     }
     // A session's reports go together, in its place in line.
     let mut chosen: Vec<&Report> = Vec::new();
-    let mut size = FRAME.saturating_add(used);
+    let looking = looking_at(state).map_or(0, |l| l.chars().count() + 2);
+    let mut size = FRAME.saturating_add(looking).saturating_add(used);
     for (_, reports) in line.into_iter().take(sessions) {
         // Each section, and the blank line before it.
         let more: usize = reports
@@ -153,23 +155,62 @@ pub fn batch<'a>(state: &'a State, now: &Now, sessions: usize, used: usize) -> V
     chosen
 }
 
-/// A wake-up's prompt: `reports`, and what moa does with them.
+/// A wake-up's prompt: `reports`, and what moa does with them; then the sessions a user is
+/// looking at ([`looking_at`]).
 pub fn wake_text(state: &State, now: &Now, reports: &[&Report]) -> String {
-    format!(
+    let text = format!(
         "(moa · a wake-up, not typed by the user) {} session report(s) since your last look:\n\n\
          {}\n\nUpdate the big picture (see \"Wake-ups\" in your instructions).",
         reports.len(),
         sections(state, now, reports)
-    )
+    );
+    looking_after(state, text)
 }
 
-/// What goes before your prompt's text: `reports`.
+/// What goes before your prompt's text: `reports`, then the sessions a user is looking at
+/// ([`looking_at`]).
 pub fn prefix_text(state: &State, now: &Now, reports: &[&Report]) -> String {
-    format!(
+    let text = format!(
         "(moa · {} session report(s) since your last look, sent with the user's message)\n\n{}",
         reports.len(),
         sections(state, now, reports)
-    )
+    );
+    looking_after(state, text)
+}
+
+/// The line that names the sessions a user is looking at, in or out of the reports, for moa
+/// to leave out of its reply: they're in front of the user already. `None` while a user
+/// looks at none.
+fn looking_at(state: &State) -> Option<String> {
+    let seen: Vec<String> = visible_sessions(state)
+        .into_iter()
+        .map(|id| {
+            let title = heading_field(&title(state, id));
+            format!("{title} (session {})", state.handle_of(id))
+        })
+        .collect();
+    (!seen.is_empty()).then(|| {
+        format!(
+            "The user is looking at: {}. Leave those out of your reply.",
+            seen.join(", ")
+        )
+    })
+}
+
+/// `text`, then the [`looking_at`] line after a blank one, if there is one.
+fn looking_after(state: &State, text: String) -> String {
+    match looking_at(state) {
+        Some(line) => format!("{text}\n\n{line}"),
+        None => text,
+    }
+}
+
+/// Session `id`'s title as moa sees it, or its handle when it has no row.
+fn title(state: &State, id: SessionId) -> String {
+    match state.session(id) {
+        Some(s) => title_of(state, s),
+        None => state.handle_of(id),
+    }
 }
 
 fn sections(state: &State, now: &Now, reports: &[&Report]) -> String {
@@ -182,10 +223,7 @@ fn sections(state: &State, now: &Now, reports: &[&Report]) -> String {
 /// as the start of another report.
 fn section(state: &State, now: &Now, r: &Report) -> String {
     let session = state.session(r.session_id);
-    let title = match session {
-        Some(s) => title_of(state, s),
-        None => state.handle_of(r.session_id),
-    };
+    let title = title(state, r.session_id);
     let project = session
         .and_then(|s| s.project_id)
         .and_then(|p| state.projects.get(&p))

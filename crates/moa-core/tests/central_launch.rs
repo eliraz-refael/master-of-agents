@@ -343,6 +343,14 @@ fn the_embedded_constitution_is_short_and_anonymous() {
     assert!(CONSTITUTION.starts_with("# You are moa"));
 }
 
+/// A wake-up names the sessions the user is looking at; the constitution says what to do
+/// with them, within its cap.
+#[test]
+fn the_constitution_leaves_out_what_the_user_sees() {
+    assert!(CONSTITUTION.len() < 12_288, "{} bytes", CONSTITUTION.len());
+    assert!(CONSTITUTION.contains("leave them out"));
+}
+
 /// The look block points moa at the section that says what to do with it, by its title.
 #[test]
 fn the_constitution_coaches_from_the_look_block() {
