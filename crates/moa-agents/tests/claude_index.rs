@@ -160,6 +160,55 @@ fn a_huge_first_line_falls_back_to_the_tail_cwd() {
 }
 
 #[test]
+fn a_sidechain_transcript_is_not_a_conversation() {
+    let t = tempfile::tempdir().unwrap();
+    let side = |cwd: &str, text: &str, on: bool| {
+        let mut line = user_line(cwd, text);
+        line["isSidechain"] = json!(on);
+        line
+    };
+    let file = write_transcript(
+        t.path(),
+        "-w",
+        "c1",
+        &[ai_title("Sub"), side("/w", "do the subtask", true)],
+    );
+    assert!(read_head(&file).is_none());
+
+    // Only the first line that says decides.
+    let file = write_transcript(
+        t.path(),
+        "-w",
+        "c2",
+        &[side("/w", "main", false), side("/w", "later", true)],
+    );
+    assert_eq!(read_head(&file).unwrap().title, "main");
+
+    // An old-style subagent file is skipped by name, whatever its lines say.
+    let store = t.path().join("s");
+    write_transcript(&store, "-w", "agent-a1b2", &[user_line("/w", "sub")]);
+    write_transcript(&store, "-w", "c3", &[user_line("/w", "main")]);
+    let found = Scanner::default().scan(&[store]);
+    let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(ids, ["c3"]);
+}
+
+#[test]
+fn a_relative_cwd_is_ignored() {
+    let t = tempfile::tempdir().unwrap();
+    let file = write_transcript(
+        t.path(),
+        "-w",
+        "c1",
+        &[user_line("w/rel", "hi"), user_line("/abs/w", "again")],
+    );
+    assert_eq!(read_head(&file).unwrap().folder, PathBuf::from("/abs/w"));
+
+    let file = write_transcript(t.path(), "-w", "c2", &[user_line("rel", "hi")]);
+    assert!(read_head(&file).is_none());
+}
+
+#[test]
 fn no_cwd_means_no_head() {
     let t = tempfile::tempdir().unwrap();
     let mut no_cwd = user_line("/w", "hi");

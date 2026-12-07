@@ -27,8 +27,9 @@ pub struct Head {
 
 /// A transcript's folder and title, from at most `HEAD_BYTES` of its start and `TAIL_BYTES`
 /// of its end. Only complete lines count: a partial line at either cut, a half-written last
-/// line, and any line that isn't JSON are skipped. The folder is the first `cwd` in the
-/// head, else the last in the tail; `None` when neither has one, or the path isn't a
+/// line, and any line that isn't JSON are skipped. The folder is the first absolute `cwd`
+/// in the head, else the last in the tail. `None` when neither has one, when the first line
+/// that says `isSidechain` says true (a subagent's transcript), or when the path isn't a
 /// readable regular file. The title is the last custom title, else the last AI title, else
 /// the first real prompt, as one clean line of at most `TITLE_CHARS` chars (empty when
 /// there is none).
@@ -58,6 +59,15 @@ pub fn read_head(path: &Path) -> Option<Head> {
     let tail: Vec<Value> = tail.into_iter().filter_map(parse).collect();
     let head: Vec<Value> = head.into_iter().filter_map(parse).collect();
 
+    // A subagent's transcript, which older Claude Code versions kept beside the
+    // conversations: no conversation of its own.
+    let sidechain = head
+        .iter()
+        .chain(&tail)
+        .find_map(|v| v.get("isSidechain")?.as_bool());
+    if sidechain == Some(true) {
+        return None;
+    }
     let folder = head
         .iter()
         .find_map(cwd)
@@ -98,8 +108,11 @@ fn kind(v: &Value) -> Option<&str> {
     v.get("type")?.as_str()
 }
 
+/// A line's `cwd`, when it is an absolute path.
 fn cwd(v: &Value) -> Option<&str> {
-    v.get("cwd")?.as_str().filter(|c| !c.is_empty())
+    v.get("cwd")?
+        .as_str()
+        .filter(|c| Path::new(c).is_absolute())
 }
 
 /// The cleaned title a `kind` line holds in `field`, when not empty.
@@ -162,7 +175,8 @@ pub struct Scanner {
 
 impl Scanner {
     /// Every conversation in `stores`, newest first. A transcript whose name isn't a safe
-    /// id, or that has no folder, isn't listed. Transcripts gone since the last scan are
+    /// id or starts with `agent-` (an old subagent file), or that `read_head` refuses, isn't
+    /// listed. Transcripts gone since the last scan are
     /// forgotten.
     pub fn scan(&mut self, stores: &[PathBuf]) -> Vec<FoundConversation> {
         let mut next = HashMap::new();
@@ -208,7 +222,7 @@ impl Scanner {
     }
 }
 
-/// `<store>/projects/*/<id>.jsonl` with a safe id. Directory reads only.
+/// `<store>/projects/*/<id>.jsonl` with a safe id, not `agent-…`. Directory reads only.
 fn transcripts(store: &Path) -> Vec<PathBuf> {
     let Ok(slots) = fs::read_dir(store.join("projects")) else {
         return Vec::new();
@@ -222,7 +236,7 @@ fn transcripts(store: &Path) -> Vec<PathBuf> {
                 && path
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(safe_id)
+                    .is_some_and(|id| safe_id(id) && !id.starts_with("agent-"))
         })
         .collect()
 }
