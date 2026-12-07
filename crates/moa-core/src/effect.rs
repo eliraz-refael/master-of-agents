@@ -47,6 +47,9 @@ pub enum TimerKey {
     /// When the toasts due are shown, merged into one (`tmux::toast`). Armed only while
     /// one is due.
     Toast,
+    /// When the stores are scanned for conversations again (`conversations`): every
+    /// [`crate::conversations::SCAN_EVERY_MS`], always armed.
+    Conversations,
 }
 
 /// Timer `key`, armed at `armed`, at its next deadline `next`: set, or cancelled when there
@@ -114,6 +117,9 @@ pub enum Input {
     /// The brain's scope file or moa's constitution was saved: they apply from moa's next
     /// thread.
     InstructionsChanged,
+    /// What a scan of the stores found ([`Effect::ScanConversations`]): every conversation
+    /// in them, whichever brain's it is ([`crate::conversations`]).
+    Conversations(Vec<crate::model::FoundConversation>),
 }
 
 /// What the tmux link reports. `conn` numbers the link's connections; anything from an
@@ -252,12 +258,19 @@ pub enum Effect {
     /// and has the terminal server source it, as a connect does ([`crate::config_reload`]).
     /// Saves nothing and says nothing of saved state, so it runs at once.
     TmuxConf,
+    /// Scan these Claude stores for their conversations, off the core task, and hand back
+    /// what was found as [`Input::Conversations`] ([`crate::conversations`]). It reads only
+    /// the agents' files and says nothing of saved state, so it runs at once.
+    ScanConversations {
+        stores: Vec<PathBuf>,
+    },
 }
 
 impl Effect {
-    /// Timers, logs, the link's plumbing and moa's agent's commands but a prompt don't wait
-    /// for a commit; everything else does. The plumbing reveals nothing about saved state,
-    /// and held behind a failed commit it would be lost while the link waits for its answer.
+    /// Timers, logs, scans, the link's plumbing and moa's agent's commands but a prompt don't
+    /// wait for a commit; everything else does. The plumbing reveals nothing about saved
+    /// state, and held behind a failed commit it would be lost while the link waits for its
+    /// answer.
     /// An `open`'s new window is not plumbing: the agent it starts sends events for a
     /// session that must be saved first. Held behind a failed commit it is dropped, and the
     /// reload answers the open. So is a prompt to moa, or your answer to its agent: each goes
@@ -270,6 +283,7 @@ impl Effect {
                 | Effect::Log(_)
                 | Effect::TmuxConnect { .. }
                 | Effect::TmuxConf
+                | Effect::ScanConversations { .. }
                 | Effect::Tmux {
                     token: Some(
                         TmuxToken::Refresh

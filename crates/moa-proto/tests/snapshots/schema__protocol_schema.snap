@@ -187,7 +187,8 @@ expression: all
           "panels",
           "layouts",
           "terms",
-          "feed"
+          "feed",
+          "conversations"
         ]
       },
       "Op": {
@@ -2417,6 +2418,10 @@ expression: all
             "type": "array",
             "items": true
           },
+          "conversations": {
+            "type": "array",
+            "items": true
+          },
           "feed": {
             "type": "array",
             "items": true
@@ -2492,6 +2497,10 @@ expression: all
             "type": "array",
             "items": true
           },
+          "conversations": {
+            "type": "array",
+            "items": true
+          },
           "feed": {
             "type": "array",
             "items": true
@@ -2551,6 +2560,12 @@ expression: all
             }
           },
           "brain": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "conversations": {
             "type": "array",
             "items": {
               "type": "string"

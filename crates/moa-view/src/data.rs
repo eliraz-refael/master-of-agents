@@ -183,7 +183,8 @@ impl Data {
                 self.bar = None;
                 self.events.clear();
             }
-            Topic::Asks | Topic::Status => {}
+            // Not followed (`TOPICS`).
+            Topic::Asks | Topic::Status | Topic::Conversations => {}
         }
         self.unreadable.retain(|(t, _)| *t != topic);
         self.upsert(topic, rows);
@@ -239,7 +240,7 @@ impl Data {
                 }
                 None => false,
             },
-            Topic::Asks | Topic::Status => true,
+            Topic::Asks | Topic::Status | Topic::Conversations => true,
         }
     }
 
@@ -272,7 +273,7 @@ impl Data {
                     Some(FeedKey::Bar) => self.bar = None,
                     None => {}
                 },
-                Topic::Asks | Topic::Status => {}
+                Topic::Asks | Topic::Status | Topic::Conversations => {}
             }
             self.unreadable.remove(&(topic, key.clone()));
         }

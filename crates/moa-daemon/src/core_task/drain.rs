@@ -443,7 +443,8 @@ impl Core {
                 | Effect::CancelTimer(_)
                 | Effect::Log(_)
                 | Effect::TmuxConnect { .. }
-                | Effect::TmuxConf => {}
+                | Effect::TmuxConf
+                | Effect::ScanConversations { .. } => {}
             }
         }
         Stepped::Done
@@ -483,6 +484,8 @@ impl Core {
             } => self.to_link(conn, cmds, Some(token)),
             Effect::Acp(cmd) => self.to_agent(cmd),
             Effect::TmuxConf => self.tmux_conf(),
+            // Task 4 runs the scan.
+            Effect::ScanConversations { .. } => {}
             _ => {}
         }
     }
@@ -740,5 +743,6 @@ fn kind(input: &Input) -> &'static str {
         Input::Config(_) => "Config",
         Input::LayoutsChanged => "LayoutsChanged",
         Input::InstructionsChanged => "InstructionsChanged",
+        Input::Conversations(_) => "Conversations",
     }
 }
