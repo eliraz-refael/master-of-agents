@@ -397,18 +397,6 @@ impl ConsoleView {
             .chain(&self.bar)
             .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
     }
-
-    /// Whether `command` is one of the strip's buttons.
-    pub fn in_strip(&self, command: &str) -> bool {
-        self.strip
-            .iter()
-            .flat_map(|l| l.spans.iter().filter_map(|s| s.button))
-            .any(|b| {
-                self.buttons
-                    .get(usize::from(b))
-                    .is_some_and(|b| b.command == command)
-            })
-    }
 }
 
 fn signed(n: usize) -> isize {

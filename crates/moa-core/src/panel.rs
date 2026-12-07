@@ -154,6 +154,12 @@ pub const INBOX_SIZE: &str = "-w 70% -h 70%";
 /// moa's inbox's popup title.
 pub const INBOX_TITLE: &str = "moa";
 
+/// A popup's title as `display-popup -T` takes it: `title` in moa's cyan, bold, a space
+/// each side. It holds nothing an expansion changes, whichever way it is passed.
+pub fn popup_title(title: &str) -> String {
+    format!("#[fg=#88c0d0 bold] {title} ")
+}
+
 /// One panel's registration: its pane (none outside moa's terminal), its view, the folder
 /// its selection is in, whether its view is moa's, and whether moa placed it.
 #[derive(Clone, PartialEq, Eq, Debug)]

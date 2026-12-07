@@ -1990,8 +1990,9 @@ fn the_inbox_strip_lists_what_needs_you() {
     assert_eq!(c.heads().len(), 1);
 }
 
-/// A strip button jumps to its session and closes the inbox: a click on the first (the most
-/// urgent: waiting comes before asking) or Tab and Enter send its `/focus`, then close.
+/// A strip button jumps to its session: a click on the first (the most urgent: waiting
+/// comes before asking) or Tab and Enter send its `/focus`, and the inbox closes once moa
+/// says it went. A refused one keeps the inbox open, the refusal in its footer.
 #[test]
 fn a_strip_button_focuses_its_session_and_closes() {
     let focus = |n: u8| {
@@ -2006,16 +2007,46 @@ fn a_strip_button_focuses_its_session_and_closes() {
     let col = moa_view::text::width(&heads[1][..heads[1].find("[↩ answer]").unwrap()]);
     let head = screen.geometry.head.unwrap();
     let x = head.x + u16::try_from(col).unwrap();
+    let outs = c.mouse(Mouse::Click { x, y: head.y + 1 });
+    assert_eq!(outs, vec![focus(5)]);
+    let (tag, _) = c.send(outs);
     assert_eq!(
-        c.mouse(Mouse::Click { x, y: head.y + 1 }),
-        vec![focus(5), Out::Close]
+        c.panel.replied(tag, Ok(done("went to it"))),
+        Some(Out::Close)
     );
 
     let mut c = C::inbox(Vec::new(), &[5], &[3]);
     assert!(c.key(Key::Tab).is_empty());
-    assert_eq!(c.key(Key::Enter), vec![focus(5), Out::Close]);
+    assert_eq!(c.key(Key::Enter), vec![focus(5)]);
+
     let mut c = C::inbox(Vec::new(), &[5], &[3]);
     assert!(c.key(Key::Tab).is_empty());
     assert!(c.key(Key::Tab).is_empty());
-    assert_eq!(c.key(Key::Enter), vec![focus(3), Out::Close]);
+    let outs = c.key(Key::Enter);
+    assert_eq!(outs, vec![focus(3)]);
+    let (tag, _) = c.send(outs);
+    let refused = Err("no session matches".to_string());
+    assert_eq!(c.panel.replied(tag, refused), None, "it stays open");
+    assert_eq!(c.footer(), "no session matches");
+}
+
+/// Any `/focus` sent from moa's inbox closes it once it went, a feed's or one typed as well
+/// as the strip's; in the cockpit's console it closes nothing.
+#[test]
+fn any_focus_from_the_inbox_closes_it() {
+    for popup in [true, false] {
+        let mut c = C::inbox(Vec::new(), &[], &[]);
+        c.panel.set_popup(popup);
+        c.typed("/focus Kite");
+        let outs = c.key(Key::Enter);
+        let (tag, op) = c.send(outs);
+        assert_eq!(
+            op,
+            Op::ConsoleCommand {
+                line: "/focus Kite".into()
+            }
+        );
+        let closes = c.panel.replied(tag, Ok(done("went to Kite")));
+        assert_eq!(closes, popup.then_some(Out::Close), "popup: {popup}");
+    }
 }

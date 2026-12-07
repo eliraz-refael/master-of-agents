@@ -17,7 +17,7 @@ use crate::keys::{self, Action, Key};
 use crate::line::{Item, Line, Span, Tone, debug_lines};
 use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
-use crate::views::console::{ConsoleUi, ConsoleView, Palette, Window};
+use crate::views::console::{Asked, ConsoleUi, ConsoleView, Palette, Window};
 use crate::views::plan::{self, Group};
 use crate::views::{self, ViewUi, picker, picture, tree};
 
@@ -706,11 +706,16 @@ impl Panel {
     /// An op's reply: the footer shows its text's last non-empty line, or nothing. The
     /// pick that went through closes the view ([`Out::Close`]); one refused stays in its
     /// footer, the view still open (S7). Only the reply to the pick's own send (`tag`, see
-    /// [`Panel::sent`]) counts: another op's reply neither closes nor frees the pick.
+    /// [`Panel::sent`]) counts: another op's reply neither closes nor frees the pick. In
+    /// moa's inbox, a `/focus` that went (a strip's, a feed's or one typed) closes it; one
+    /// refused stays in its footer.
     pub fn replied(&mut self, tag: u64, result: Result<Done, String>) -> Option<Out> {
         if let Some(asked) = self.console.waits.remove(&tag) {
+            let jumped = self.popup
+                && result.is_ok()
+                && matches!(&asked, Asked::Command { line, .. } if console_keys::focuses(line));
             self.console_replied(asked, result);
-            return None;
+            return jumped.then_some(Out::Close);
         }
         let ok = self.show(result);
         if self.picking.is_some() && self.pick_tag == Some(tag) {

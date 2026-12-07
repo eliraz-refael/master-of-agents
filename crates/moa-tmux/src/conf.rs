@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use moa_core::cockpit::panel_env_of;
 use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
-use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View};
+use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::{Cmd, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
@@ -99,7 +99,7 @@ impl Popups<'_> {
         let mut words = vec![
             format!("display-popup -EE {size} -d"),
             quote(&lit(&literal_format(&self.home.to_string_lossy()))),
-            format!("-T \"#[fg=#88c0d0 bold] {title} \""),
+            format!("-T \"{}\"", popup_title(title)),
         ];
         let program = self.launch.exe.to_string_lossy();
         let args = [program.as_ref(), "panel", view.word(), "--once", "--brain"];

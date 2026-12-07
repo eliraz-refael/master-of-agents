@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use moa_core::cockpit::panel_env_of;
-use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View};
+use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::literal_format;
 
@@ -26,7 +26,7 @@ pub fn args(brain: &str, launch: &PanelLaunch, home: &Path) -> Vec<String> {
         "-d".to_string(),
         literal_format(&home.to_string_lossy()),
         "-T".to_string(),
-        format!("#[fg=#88c0d0 bold] {INBOX_TITLE} "),
+        popup_title(INBOX_TITLE),
     ]);
     words.extend(panel_env_of(brain, launch));
     words.push(launch.exe.to_string_lossy().into_owned());

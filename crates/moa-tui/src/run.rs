@@ -102,6 +102,9 @@ const NO_INBOX: &str = "couldn't open moa's inbox";
 /// The footer for an op sent while the first connect is under way.
 const CONNECTING: &str = "not connected to moa yet; try again in a moment";
 
+/// The longest a popup's close waits for the replies to what it sent.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
 /// The animation tick (V10).
 const TICK: Duration = Duration::from_millis(100);
 /// The longest the loop sleeps for a deadline: one far off (up to `i64::MAX` ms) is
@@ -507,6 +510,8 @@ enum Wake {
     Copied(Result<(), String>),
     /// moa's inbox opened, or couldn't.
     Opened(Result<(), String>),
+    /// A popup's close waited [`CLOSE_WAIT`] for its replies: it closes anyway.
+    CloseDue,
 }
 
 /// A program the panel ran off its loop ended, and how it went.
@@ -534,8 +539,8 @@ async fn link_wake(link: &mut Link) -> Wake {
 }
 
 /// The next wake: input, the connection, the tick (only while it exists), the deadline
-/// (only while there is one), a signal and the end of a program run off the loop, in no
-/// fixed order.
+/// (only while there is one), a signal, the end of a program run off the loop and a waiting
+/// close's end (only while one waits), in no fixed order.
 async fn next_wake(
     input: &mut Input,
     link: &mut Link,
@@ -543,6 +548,7 @@ async fn next_wake(
     deadline: Option<&mut Pin<Box<Sleep>>>,
     signals: &mut Signals,
     ran: &mut UnboundedReceiver<Ran>,
+    close_by: Option<&mut Pin<Box<Sleep>>>,
 ) -> Wake {
     let tick = async {
         match tick {
@@ -558,11 +564,18 @@ async fn next_wake(
             None => pending().await,
         }
     };
+    let close_by = async {
+        match close_by {
+            Some(d) => d.as_mut().await,
+            None => pending().await,
+        }
+    };
     tokio::select! {
         e = input.next() => Wake::Input(e),
         w = link_wake(link) => w,
         () = tick => Wake::Tick,
         () = deadline => Wake::Deadline,
+        () = close_by => Wake::CloseDue,
         name = signals.recv() => Wake::Signal(name),
         Some(ran) = ran.recv() => match ran {
             Ran::Copied(copied) => Wake::Copied(copied),
@@ -611,10 +624,10 @@ struct Loop {
     first_ended: bool,
     /// The picker's pick went through: the panel closes once this turn is done.
     closing: bool,
-    /// A popup closes once the reply to this op comes: the op sent just before its close
-    /// (a strip's `/focus` in moa's inbox). The op leaves only once the loop yields to the
-    /// connection, so a popup that quit at once would lose it.
-    close_on: Option<u64>,
+    /// A popup's close waits for the replies to what it sent (`asked`), until this ends:
+    /// an op leaves only once the loop yields to the connection, so a popup that quit at
+    /// once could lose it ("type, Enter, Esc" in one burst). Set while a close waits.
+    close_by: Option<Pin<Box<Sleep>>>,
     /// A sheet's close was pressed while the panel's first connect was under way: it is
     /// asked for as soon as that link is up. A failed connect forgets it.
     close_asked: bool,
@@ -665,7 +678,7 @@ impl Loop {
             linked_once: false,
             first_ended: false,
             closing: false,
-            close_on: None,
+            close_by: None,
             close_asked: false,
             log: None,
             size,
@@ -815,19 +828,21 @@ impl Loop {
 
     /// Does what the panel asked. True to quit.
     fn act(&mut self, outs: Vec<Out>) -> bool {
-        // The op this call sent last, if any.
-        let mut sent = None;
         for out in outs {
             match out {
                 Out::Quit => return true,
                 // A picker you started quits, as Ctrl-c quits any panel you started; a sheet
                 // moa placed asks moa to close it, and stays, parked, for its next open (S9).
-                // That reply isn't the footer's. A close right after an op waits for the op's
-                // reply ([`Loop::close_on`]).
-                Out::Close if !self.panel.managed() => match sent {
-                    Some(tag) => self.close_on = Some(tag),
-                    None => return true,
-                },
+                // That reply isn't the footer's. A popup's close waits for the replies to what
+                // it sent, [`CLOSE_WAIT`] at most ([`Loop::close_by`]).
+                Out::Close if !self.panel.managed() => {
+                    if !self.opts.once || self.asked.is_empty() {
+                        return true;
+                    }
+                    if self.close_by.is_none() {
+                        self.close_by = Some(Box::pin(sleep(CLOSE_WAIT)));
+                    }
+                }
                 // During the first connect (a sheet opened a moment ago), the close waits for
                 // the link: the sheet is moa's to close. Only then: a close kept across a
                 // reconnect could close a sheet reopened meanwhile.
@@ -843,7 +858,6 @@ impl Loop {
                         let tag = live.send(op);
                         self.asked.insert(tag);
                         self.panel.sent(tag);
-                        sent = Some(tag);
                     }
                     // Nothing is sent to another build; elsewhere the footer says why. A
                     // pick or a console request that wasn't sent waits for no reply.
@@ -920,6 +934,10 @@ impl Loop {
             Wake::Copied(Err(why)) => {
                 self.panel.note(&format!("couldn't copy: {why}"));
                 true
+            }
+            Wake::CloseDue => {
+                self.log("stopped: closed before every reply came");
+                return Turn::Quit;
             }
             Wake::Opened(Ok(())) => false,
             Wake::Opened(Err(why)) => {
@@ -1038,13 +1056,14 @@ impl Loop {
                 }
                 let out = self.panel.replied(tag, result);
                 self.closing |= self.act(out.into_iter().collect());
-                self.closing |= self.close_on == Some(tag);
+                // A waiting close goes once nothing it sent waits for a reply.
+                self.closing |= self.close_by.is_some() && self.asked.is_empty();
             }
             LiveMsg::Closed => {
                 // No reply still owed will come: a pick or a console request waiting on one
                 // is forgotten.
                 self.asked.clear();
-                self.close_on = None;
+                self.close_by = None;
                 self.panel.forget_replies();
                 self.wait(0);
             }
@@ -1479,6 +1498,7 @@ async fn drive(
             lp.deadline.as_mut(),
             signals,
             &mut lp.runs,
+            lp.close_by.as_mut(),
         )
         .await;
         // When tmux kills the tab, the terminal closes and its SIGHUP comes at the same
@@ -2249,15 +2269,27 @@ mod tests {
         assert_eq!(footer, "couldn't open moa's inbox: tmux: no server running");
     }
 
-    /// A strip button in moa's inbox sends its `/focus` and closes the popup: the close
-    /// waits for the op's reply, since the op leaves only once the loop yields to its
-    /// connection, and a popup that quit at once would lose it. A close with nothing sent
-    /// before it quits at once.
-    #[tokio::test]
-    async fn a_popups_close_after_an_op_waits_for_its_reply() {
-        let (_dir, client, mut heard) = scripted_daemon(false);
+    /// moa's inbox (a console popup) on the fixture, as `popup` makes the picker's.
+    fn inbox() -> Loop {
         let mut lp = looped(Some(View::Console), false);
         lp.opts.once = true;
+        let opts = lp.opts.clone();
+        let mut lp = Loop::new(opts, lp.theme, SIZE);
+        lp.data = moa_view::fixture::lantern().0;
+        lp
+    }
+
+    fn key(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::from(code))
+    }
+
+    /// Type, Enter, Esc, in one burst: the popup's close waits until what it sent has its
+    /// reply, since an op leaves only once the loop yields to its connection, and a popup
+    /// that quit at once would lose it. moa hears the prompt; its reply closes the popup.
+    #[tokio::test]
+    async fn a_popups_close_waits_for_what_it_sent() {
+        let (_dir, client, mut heard) = scripted_daemon(false);
+        let mut lp = inbox();
         let topics = super::topics(View::Console, true);
         let Ok(linked) = super::connect(client, super::once_ops(View::Console), topics, None).await
         else {
@@ -2267,29 +2299,81 @@ mod tests {
             live: linked.live,
             key: linked.key,
         };
-        let focus = Op::ConsoleCommand {
-            line: "/focus x".into(),
-        };
-        assert!(!lp.act(vec![Out::Send(focus.clone()), Out::Close]));
+        // Enter sends; the first Esc clears the draft (it stays until the send is
+        // accepted), the second closes.
+        let burst = [
+            key(KeyCode::Char('h')),
+            key(KeyCode::Char('i')),
+            key(KeyCode::Enter),
+            key(KeyCode::Esc),
+            key(KeyCode::Esc),
+        ];
+        for event in burst {
+            assert!(
+                matches!(input(&mut lp, event), Turn::Go(_)),
+                "it quit early"
+            );
+        }
         assert!(!lp.closing);
+        assert!(lp.close_by.is_some(), "a close waits");
+        let prompt = Op::ConsolePrompt {
+            text: "hi".into(),
+            wait: false,
+        };
         let sent = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(op) = heard.ops.recv().await {
-                if op == focus {
+                if op == prompt {
                     return true;
                 }
             }
             false
         })
         .await;
-        assert_eq!(sent, Ok(true), "moa never heard the /focus");
+        assert_eq!(sent, Ok(true), "moa never heard the prompt");
         let Link::Up { live, .. } = &mut lp.link else {
             panic!("not up");
         };
         let reply = live.recv().await;
         assert!(matches!(reply, LiveMsg::Reply { .. }), "{reply:?}");
         lp.turn(Wake::Msg(reply));
-        assert!(lp.closing, "the reply closes it");
-        assert!(lp.act(vec![Out::Close]), "nothing sent: it closes at once");
+        assert!(lp.closing, "the last reply closes it");
+    }
+
+    /// A popup's close waits 2 s at most for the replies it waits on, then quits anyway. A
+    /// close with nothing outstanding quits at once, and so does a panel you started that
+    /// isn't a popup.
+    #[tokio::test]
+    async fn a_popups_close_waits_2_s_at_most() {
+        let mut lp = inbox();
+        lp.asked.insert(7);
+        assert!(!lp.act(vec![Out::Close]));
+        let left = lp
+            .close_by
+            .as_ref()
+            .expect("a close waits")
+            .deadline()
+            .saturating_duration_since(tokio::time::Instant::now());
+        assert!(left > std::time::Duration::from_millis(1_900), "{left:?}");
+        assert!(left <= std::time::Duration::from_secs(2), "{left:?}");
+        assert!(matches!(lp.turn(Wake::CloseDue), Turn::Quit));
+
+        assert!(inbox().act(vec![Out::Close]), "nothing outstanding");
+        let mut tree = looped(Some(View::Tree), false);
+        tree.asked.insert(7);
+        assert!(tree.act(vec![Out::Close]), "not a popup");
+    }
+
+    /// The connection closing clears a close that waits: no reply will come, and the popup
+    /// says moa is down until a key closes it.
+    #[tokio::test]
+    async fn the_connection_closing_clears_a_waiting_close() {
+        let mut lp = inbox();
+        lp.asked.insert(7);
+        assert!(!lp.act(vec![Out::Close]));
+        assert!(lp.close_by.is_some());
+        lp.take(LiveMsg::Closed);
+        assert!(lp.close_by.is_none());
+        assert!(!lp.closing);
     }
 
     /// L14: a terminal that closes, or can't be read, ends the panel cleanly with one plain

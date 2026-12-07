@@ -47,6 +47,11 @@ pub(super) struct Parts {
 /// What `/copy` says when there is no reply to copy.
 const NO_REPLY: &str = "no reply to copy";
 
+/// Whether `line` is `/focus`, which takes you to a session: moa's inbox closes once it went.
+pub(super) fn focuses(line: &str) -> bool {
+    line.split_whitespace().next() == Some("/focus")
+}
+
 /// Whether `line` is `/quit`, which the console does itself and never sends (F10).
 fn quits(line: &str) -> bool {
     line.split_whitespace().next() == Some("/quit")
@@ -310,14 +315,8 @@ impl Panel {
     }
 
     /// A button pressed, by Enter or a click (B13): its command, sent; its reply is a card.
-    /// One of moa's inbox's strip goes to its session, and the inbox closes.
     pub(super) fn press(&mut self, command: String, data: &Data, now: UtcMs) -> Vec<Out> {
-        let jumps = self.popup && self.built.in_strip(&command);
-        let mut out = self.send_line(command, false, data, now);
-        if jumps {
-            out.push(Out::Close);
-        }
-        out
+        self.send_line(command, false, data, now)
     }
 
     /// y, a or n with the input empty (K12): the oldest waiting card's button of that kind
