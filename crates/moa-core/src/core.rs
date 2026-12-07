@@ -36,7 +36,7 @@ use crate::tmux::link::{self, Asked, Link};
 use crate::tmux::mailbox::{HookMsg, Mailbox};
 use crate::tmux::notify::Notification;
 use crate::tmux::panes::parse_panes;
-use crate::tmux::status;
+use crate::tmux::{status, toast};
 use crate::upgrade;
 use crate::wake;
 use crate::{Now, UtcMs};
@@ -90,6 +90,8 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     );
     // Last, so the status line shows what this input saved, after its `Persist`.
     status::run(state, &now, &mut fx);
+    // What needs the user and isn't in front of them toasts, after the status line.
+    toast::run(state, &now, &mut fx);
     fx
 }
 
@@ -448,6 +450,11 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         // The status clock reads the time when `handle` ends.
         Input::Timer(TimerKey::Clock) => {
             state.tmux.clock_fired();
+            Vec::new()
+        }
+        // The toasts due show when `handle` ends.
+        Input::Timer(TimerKey::Toast) => {
+            state.tmux.toast.fired();
             Vec::new()
         }
         // Sessions that just went quiet show differently: tell the views.

@@ -778,6 +778,33 @@ fn the_status_line_counts_moas_unread_replies() {
     );
 }
 
+/// A topology input that brings a user's client to the console's window reads moa's unread
+/// replies: the status line drops the count.
+#[test]
+fn going_to_the_consoles_window_reads_moas_replies() {
+    let mut s = started_with(Snapshot {
+        sessions: vec![live(1, Activity::Working)],
+        meta: vec![(UNREAD_KEY.into(), "2".into())],
+        ..Snapshot::default()
+    });
+    let at_one = ["P %1 @1 $0 1 1 0 0 ", "P %2 @2 $0 1 0 0 0 "];
+    up_at(&mut s, &at_one, USER, now());
+    panel_on(&mut s, 2, Some("%2"), View::Console, false);
+    assert_eq!(
+        s.meta(UNREAD_KEY),
+        Some("2"),
+        "its window isn't the current one"
+    );
+
+    let at_two = ["P %1 @1 $0 1 0 0 0 ", "P %2 @2 $0 1 1 0 0 "];
+    let fx = feed(&mut s, lists(&at_two, USER));
+    assert_eq!(s.meta(UNREAD_KEY), None);
+    assert_eq!(
+        writes_of(&fx, "@moa_status"),
+        ["set-option -g @moa_status '#[fg=#88c0d0]◐ 1'"]
+    );
+}
+
 #[test]
 fn next_minute_is_strictly_after() {
     assert_eq!(

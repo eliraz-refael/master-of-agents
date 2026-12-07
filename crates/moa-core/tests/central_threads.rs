@@ -8,7 +8,7 @@ use common::central::{
     phase, prompt, prompt_at, prompts_sent, published_state, saved, started, text_of, thread,
     thread_rows,
 };
-use common::{at, changes, replies, send, send_on};
+use common::{at, changes, replies, send};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use moa_core::UtcMs;
@@ -16,12 +16,11 @@ use moa_core::central::launch::spec;
 use moa_core::central::prompt::system_text;
 use moa_core::central::threads::{How, choose};
 use moa_core::central::wire::{AcpCmd, AcpIn, Opened, ThreadHow};
-use moa_core::central::{Phase, Waiter, console_attached};
+use moa_core::central::{Phase, Waiter};
 use moa_core::config::AccountName;
 use moa_core::effect::{Effect, Input, Publish, RefuseWrites, check_order, handle_checked};
 use moa_core::model::{MoaThread, ThreadKind};
 use moa_core::op::{ConnId, NoParams, Op, OpError, ReqId};
-use moa_core::panel::View;
 use moa_core::publish::{CoreEvent, Topic};
 use moa_core::state::Snapshot;
 use moa_testkit::brain::TypicalBrain;
@@ -457,26 +456,6 @@ fn new_starts_a_thread_the_same_day() {
         ),
         "{fx:?}"
     );
-}
-
-#[test]
-fn console_attached_follows_panels() {
-    let b = TypicalBrain::new();
-    let mut st = moa(&b);
-    assert!(!console_attached(&st));
-    let panel = |view| Op::UiPanel {
-        pane: Some("%5".into()),
-        view: Some(view),
-        placed: false,
-        once: false,
-    };
-    send_on(&b, &mut st, 7, 1, panel(View::Tree));
-    assert!(!console_attached(&st));
-    let fx = send_on(&b, &mut st, 8, 1, panel(View::Console));
-    assert!(matches!(replies(&fx)[..], [(_, Ok(_))]), "{fx:?}");
-    assert!(console_attached(&st));
-    handle_checked(&mut st, Input::ClientGone(ConnId(8)), b.now());
-    assert!(!console_attached(&st));
 }
 
 #[test]

@@ -685,8 +685,8 @@ impl State {
         self.sessions.get(&id)
     }
 
-    /// The `state` row of the `feed` topic: moa's agent, how many reports wait, and whether
-    /// wake-ups read them.
+    /// The `state` row of the `feed` topic: moa's agent, how many reports wait, whether
+    /// wake-ups read them, and how many of moa's replies are unread.
     pub(crate) fn moa_row(&self) -> MoaRow {
         let auto = crate::central::channel::auto_on(self);
         let unread = crate::central::unread(self);

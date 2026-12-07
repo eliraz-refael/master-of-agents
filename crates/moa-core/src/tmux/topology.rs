@@ -12,7 +12,13 @@ pub const LIST_SESSIONS: &str = "S #{session_id} #{session_name}";
 /// named `moa`, as tmux sees it (its index depends on `base-index`). After the tag, whether
 /// the pane is dead, and its `@moa_view` tag last, since it is free text.
 pub const LIST_PANES: &str = "P #{pane_id} #{window_id} #{session_id} #{pane_active} #{window_active} #{window_zoomed_flag} #{&&:#{==:#{session_name},moa},#{==:#{window_name},moa}} #{@moa_session} #{pane_dead} #{@moa_view}";
-pub const LIST_CLIENTS: &str = "C #{client_control_mode} #{session_id} #{client_name}";
+/// The client's width comes before its session, its name last.
+pub const LIST_CLIENTS: &str =
+    "C #{client_control_mode} #{client_width} #{session_id} #{client_name}";
+
+/// The width of a user client whose line didn't say: tmux's default.
+const DEFAULT_WIDTH: u16 = 80;
+
 /// Every pane again, with what runs in it: its process, its terminal mark (`@moa_term`), the
 /// program in front, its folder, then its `@moa_label`. Tab-separated with the label last,
 /// since a folder or a label can hold spaces and a label tabs too: a list of its own, as
@@ -62,6 +68,8 @@ pub struct Topology {
     current: BTreeMap<TmuxSessionId, WindowId>,
     windows: BTreeMap<WindowId, Window>,
     clients: BTreeMap<ClientName, TmuxSessionId>,
+    /// Each user client's width in columns, as of the listing.
+    widths: BTreeMap<ClientName, u16>,
     moa_sessions: BTreeMap<PaneId, SessionId>,
     cockpits: BTreeSet<WindowId>,
     /// Each window's sessions, from the pane lines: a rename is judged by them. A window is
@@ -135,12 +143,21 @@ impl Topology {
             t.add_pane(line);
         }
         for line in clients {
-            let mut f = line.splitn(4, ' ');
-            if let (Some("C"), Some("0"), Some(session), Some(name)) =
-                (f.next(), f.next(), f.next(), f.next())
+            // A line from before the width (its session after the mode) has tmux's default.
+            let mut f = line.splitn(3, ' ');
+            let (Some("C"), Some("0"), Some(rest)) = (f.next(), f.next(), f.next()) else {
+                continue;
+            };
+            let (width, rest) = match rest.split_once(' ') {
+                Some((w, rest)) if !w.starts_with('$') => (w.parse().ok(), rest),
+                _ => (Some(DEFAULT_WIDTH), rest),
+            };
+            if let (Some(width), Some((session, name))) = (width, rest.split_once(' '))
                 && let Ok(session) = session.parse()
             {
-                t.clients.insert(ClientName(name.to_string()), session);
+                let name = ClientName(name.to_string());
+                t.widths.insert(name.clone(), width);
+                t.clients.insert(name, session);
             }
         }
         t
@@ -325,6 +342,7 @@ impl Topology {
                 }
             }
             Notification::ClientDetached { client } => {
+                self.widths.remove(client);
                 if self.clients.remove(client).is_some() {
                     Applied::Changed
                 } else {
@@ -367,6 +385,15 @@ impl Topology {
 
     pub fn users_attached(&self) -> bool {
         !self.clients.is_empty()
+    }
+
+    /// The user clients attached, each with its width in columns (control clients aren't
+    /// listed in `clients`).
+    pub fn user_clients(&self) -> impl Iterator<Item = (&ClientName, u16)> {
+        self.clients.keys().map(|c| {
+            let width = self.widths.get(c).copied().unwrap_or(DEFAULT_WIDTH);
+            (c, width)
+        })
     }
 
     pub fn session_named(&self, name: &str) -> Option<TmuxSessionId> {
@@ -641,6 +668,38 @@ mod tests {
             let _ = t.visible();
             let _ = t.terms().count();
         }
+    }
+
+    /// Each user client comes with its width; a line without one has tmux's default, and a
+    /// control client or a width that isn't a number is no user client.
+    #[test]
+    fn user_clients_have_their_width() {
+        let s = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let mut t = Topology::from_lists(
+            &s(&["S $0 moa"]),
+            &[],
+            &s(&[
+                "C 0 132 $0 /dev/ttys1",
+                "C 0 $0 /dev/ttys2",
+                "C 1 80 $0 client-9",
+                "C 0 wide $0 /dev/ttys3",
+            ]),
+        );
+        let widths = |t: &Topology| -> Vec<(String, u16)> {
+            t.user_clients().map(|(c, w)| (c.0.clone(), w)).collect()
+        };
+        assert_eq!(
+            widths(&t),
+            [
+                ("/dev/ttys1".to_string(), 132),
+                ("/dev/ttys2".to_string(), 80)
+            ]
+        );
+        let gone = Notification::ClientDetached {
+            client: ClientName("/dev/ttys1".into()),
+        };
+        t.apply(&gone);
+        assert_eq!(widths(&t), [("/dev/ttys2".to_string(), 80)]);
     }
 
     /// A swap trades the panes' places, the active place staying put; a pane broken out

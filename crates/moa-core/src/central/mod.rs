@@ -119,6 +119,8 @@ pub struct Pending {
     pub reopen_failed: bool,
     /// The brief, for the first prompt of the new thread asked for.
     pub brief: Option<String>,
+    /// It was sent from a popup's console: see [`Turn::from_popup`].
+    pub from_popup: bool,
 }
 
 /// A prompt sent, its row saved with it: moa is answering.
@@ -135,6 +137,9 @@ pub struct Turn {
     pub exited: Option<String>,
     /// Its reply counts as unread when it ends with nobody looking at a console.
     pub counts: bool,
+    /// It was sent from a popup's console (a `once` panel): its reply toasts when it ends
+    /// with no console on screen, even once the popup has closed.
+    pub from_popup: bool,
 }
 
 /// A permission request of moa's agent that waits for your answer, by its `feed` row's id.
@@ -283,6 +288,11 @@ pub fn send(
         },
     };
     let message_id = (state.deps().new_uuid)(now.wall).to_string();
+    // Recorded now: the popup may close before moa answers.
+    let from_popup = waiter
+        .as_ref()
+        .and_then(|w| state.panels.get(&w.conn))
+        .is_some_and(|p| p.once && p.view == View::Console);
     let moa = &mut state.central;
     moa.prompts += 1;
     moa.pending = Some(Pending {
@@ -294,6 +304,7 @@ pub fn send(
         reopening: false,
         reopen_failed: std::mem::take(&mut moa.reopen_failed),
         brief: None,
+        from_popup,
     });
     let mut fx = match start {
         Some((account, spec)) => {
@@ -480,11 +491,6 @@ pub fn start_new(state: &mut State, conn: ConnId, req: ReqId) -> Vec<Effect> {
         data: json!({}),
     });
     vec![Effect::Reply { conn, req, result }]
-}
-
-/// Whether a console is attached: some registered panel shows [`View::Console`].
-pub fn console_attached(state: &State) -> bool {
-    state.panels.values().any(|p| p.view == View::Console)
 }
 
 /// Whether a user can see a console: a [`View::Console`] panel in a pane a user client can
@@ -1123,6 +1129,7 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
         waiter: p.waiter.filter(|w| w.wait),
         exited: None,
         counts: true,
+        from_popup: p.from_popup,
     });
     let generation = moa.generation;
     let mut fx = post_commit(state, tx);

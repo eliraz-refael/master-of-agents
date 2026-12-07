@@ -25,6 +25,7 @@ use crate::model::FeedEntry;
 use crate::op::{Done, OpError, PermAnswer};
 use crate::state::{State, Table};
 use crate::tmux::link::log;
+use crate::tmux::toast;
 
 /// What a tool call's row says while it runs; a turn's end that isn't `end_turn`, or moa's
 /// agent going, makes it `cancelled`.
@@ -310,12 +311,23 @@ pub(super) fn ended(
         (&result, &reply),
         (Ok(StopReason::EndTurn), Ok(done)) if !done.text.trim().is_empty()
     );
-    if words && turn.counts && !console_visible(state) {
+    let seen = console_visible(state);
+    if words && turn.counts && !seen {
         let mut tx = Tx::new(now);
         let n = unread(state).saturating_add(1);
         if set_unread(state, &mut tx, n).is_ok() {
             fold_in(&mut fx, post_commit(state, tx));
         }
+    }
+    // A reply to the popup that ends with no console on screen toasts: the user asked, then
+    // moved on.
+    if words
+        && turn.from_popup
+        && !seen
+        && let Ok(done) = &reply
+    {
+        let headline = format!("moa answered: {}", toast::first_line(&done.text));
+        toast::push(state, headline);
     }
     // A turn that failed for its account says so; one that ended well lets it say so again.
     match &result {
@@ -527,6 +539,7 @@ mod tests {
             waiter: None,
             exited: None,
             counts,
+            from_popup: false,
         });
         let mut tx = Tx::new(&now);
         let row = new_row(
