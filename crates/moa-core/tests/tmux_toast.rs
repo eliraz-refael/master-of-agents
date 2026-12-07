@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use moa_core::central::wire::{AcpIn, Opened, PermKind, PermOption, StopReason, Update};
 use moa_core::config::{BrainName, Config};
-use moa_core::effect::{Effect, Input, TimerKey, TmuxIn, TmuxToken, handle_checked};
+use moa_core::effect::{Down, Effect, Input, TimerKey, TmuxIn, TmuxToken, handle_checked};
 use moa_core::hook::HookKind;
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, PaneBinding,
@@ -481,6 +481,42 @@ fn a_permission_wait_toasts() {
     assert_eq!(toasts(&fx), [shown("moa needs your answer")]);
 }
 
+/// moa's permission wait with a console on screen shows there, not as a toast.
+#[test]
+fn a_permission_wait_with_a_console_on_screen_doesnt_toast() {
+    let b = TypicalBrain::new();
+    let mut st = moa_attached(&b);
+    common::send_on(
+        &b,
+        &mut st,
+        2,
+        1,
+        Op::UiPanel {
+            pane: None,
+            view: Some(View::Console),
+            placed: false,
+            once: true,
+        },
+    );
+    first_turn(&mut st, &b.now(), "th-1", false);
+    let ask = AcpIn::Permission {
+        generation: st.central().generation,
+        req: 3,
+        thread: "th-1".into(),
+        title: "Run git push".into(),
+        options: vec![PermOption {
+            id: "no".into(),
+            kind: PermKind::RejectOnce,
+            name: "No".into(),
+        }],
+    };
+    let fx = hear(&b, &mut st, ask);
+    assert!(!st.central().asking.is_empty());
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    let fx = handle_checked(&mut st, Input::Timer(TimerKey::Toast), b_later(&b, 1_000));
+    assert!(toasts(&fx).is_empty(), "{fx:?}");
+}
+
 /// Review Focus 3: the popup closes before moa answers, and the reply still toasts.
 #[test]
 fn a_reply_to_the_popup_toasts_after_it_closed() {
@@ -660,7 +696,7 @@ fn a_headline_is_escaped_and_cut() {
 /// A start with open cards toasts none of them, and a reload toasts nothing again.
 #[test]
 fn a_start_toasts_nothing_old() {
-    let mut snap = snapshot(&["Kite"]);
+    let mut snap = snapshot(&["Kite", "Lantern"]);
     snap.suggestions = vec![card(1, "Ship v2?"), card(2, "Archive Moss?")];
     snap.next_ids.suggestion = 3;
     let mut s = started_with(snap.clone(), Config::default());
@@ -685,4 +721,58 @@ fn a_start_toasts_nothing_old() {
     );
     assert!(toast_timers(&fx).is_empty(), "{fx:?}");
     assert!(toasts(&fire(&mut s, later(5_000))).is_empty());
+
+    // A new event after the reload still toasts.
+    let fx = needs_you(&mut s, 2, later(6_000));
+    assert_eq!(toast_timers(&fx), [later(7_000).wall]);
+    assert_eq!(
+        toasts(&fire(&mut s, later(7_000))),
+        [shown("Lantern is waiting on you")]
+    );
+}
+
+/// tmux restarts (the link drops, connects again, lists): nothing old toasts, and a toast
+/// pending when it dropped is gone.
+#[test]
+fn a_tmux_restart_toasts_nothing_old() {
+    let mut snap = snapshot(&["Kite", "Lantern"]);
+    snap.suggestions = vec![card(1, "Ship v2?")];
+    snap.next_ids.suggestion = 2;
+    let mut s = started_with(snap, Config::default());
+    up_at(&mut s, AWAY, USER, now());
+    needs_you(&mut s, 1, now());
+    assert_eq!(
+        toasts(&fire(&mut s, later(1_000))),
+        [shown("Kite is waiting on you")]
+    );
+    let fx = needs_you(&mut s, 2, later(2_000));
+    assert_eq!(toast_timers(&fx), [later(3_000).wall]);
+
+    let fx = feed_at(&mut s, TmuxIn::Down(Down::NoServer), later(2_500));
+    assert!(fx.contains(&Effect::CancelTimer(TimerKey::Toast)), "{fx:?}");
+    let fx = [
+        connect(&mut s),
+        feed_at(&mut s, lists(AWAY, USER), later(2_800)),
+    ]
+    .concat();
+    assert!(toasts(&fx).is_empty(), "{fx:?}");
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire(&mut s, later(3_000))).is_empty());
+}
+
+/// A user client whose width tmux printed oddly is still attached: its toast is cut to
+/// tmux's default 80 columns.
+#[test]
+fn a_client_with_a_bad_width_still_gets_its_toast() {
+    let mut s = started(&["Kite"]);
+    up_at(&mut s, AWAY, &["C 0 wide $0 /dev/ttys001"], now());
+    needs_you(&mut s, 1, now());
+    let fx = fire(&mut s, later(1_000));
+    assert_eq!(
+        toasts(&fx),
+        [format!(
+            "display-message -c /dev/ttys001 -d 10000 '{}'",
+            toast_line("Kite is waiting on you", 80)
+        )]
+    );
 }

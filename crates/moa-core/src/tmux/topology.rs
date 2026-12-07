@@ -143,16 +143,19 @@ impl Topology {
             t.add_pane(line);
         }
         for line in clients {
-            // A line from before the width (its session after the mode) has tmux's default.
+            // A line from before the width (its session after the mode), or one whose width
+            // isn't a number, has tmux's default: the client is attached all the same.
             let mut f = line.splitn(3, ' ');
             let (Some("C"), Some("0"), Some(rest)) = (f.next(), f.next(), f.next()) else {
                 continue;
             };
             let (width, rest) = match rest.split_once(' ') {
-                Some((w, rest)) if !w.starts_with('$') => (w.parse().ok(), rest),
-                _ => (Some(DEFAULT_WIDTH), rest),
+                Some((w, rest)) if !w.starts_with('$') => {
+                    (w.parse().unwrap_or(DEFAULT_WIDTH), rest)
+                }
+                _ => (DEFAULT_WIDTH, rest),
             };
-            if let (Some(width), Some((session, name))) = (width, rest.split_once(' '))
+            if let Some((session, name)) = rest.split_once(' ')
                 && let Ok(session) = session.parse()
             {
                 let name = ClientName(name.to_string());
@@ -670,8 +673,8 @@ mod tests {
         }
     }
 
-    /// Each user client comes with its width; a line without one has tmux's default, and a
-    /// control client or a width that isn't a number is no user client.
+    /// Each user client comes with its width; a line without one, or with one that isn't a
+    /// number, has tmux's default. A control client is no user client.
     #[test]
     fn user_clients_have_their_width() {
         let s = |v: &[&str]| v.iter().map(|l| l.to_string()).collect::<Vec<_>>();
@@ -692,14 +695,25 @@ mod tests {
             widths(&t),
             [
                 ("/dev/ttys1".to_string(), 132),
-                ("/dev/ttys2".to_string(), 80)
+                ("/dev/ttys2".to_string(), 80),
+                ("/dev/ttys3".to_string(), 80),
             ]
+        );
+        assert_eq!(
+            t.client_session(&ClientName("/dev/ttys3".into())),
+            Some(TmuxSessionId(0))
         );
         let gone = Notification::ClientDetached {
             client: ClientName("/dev/ttys1".into()),
         };
         t.apply(&gone);
-        assert_eq!(widths(&t), [("/dev/ttys2".to_string(), 80)]);
+        assert_eq!(
+            widths(&t),
+            [
+                ("/dev/ttys2".to_string(), 80),
+                ("/dev/ttys3".to_string(), 80)
+            ]
+        );
     }
 
     /// A swap trades the panes' places, the active place staying put; a pane broken out

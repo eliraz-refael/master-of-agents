@@ -11,9 +11,9 @@ use super::link::Link;
 use crate::central::console_visible;
 use crate::effect::{Effect, TimerKey};
 use crate::live::{DisplayState, display_state};
-use crate::model::{SessionId, SuggestionStatus};
+use crate::model::{SessionId, SuggestionId, SuggestionStatus};
 use crate::ops::launch::title_of;
-use crate::state::{EventWhat, State, Table};
+use crate::state::{EventWhat, SessionEvent, State, Table};
 use crate::text::one_line;
 use crate::{Now, UtcMs};
 
@@ -93,36 +93,48 @@ pub(crate) fn push(state: &mut State, headline: String) {
 /// The headlines of what is new since the last run, by the "no toast" rules; the marks move
 /// past it all.
 fn news(state: &mut State) -> Vec<String> {
-    let visible = state.tmux.topology.visible();
-    let on_screen: BTreeSet<SessionId> = trusted_panes(state)
-        .into_iter()
-        .filter(|(pane, _)| visible.contains(pane))
-        .map(|(_, (_, session))| session)
-        .collect();
-    let console = console_visible(state);
     let t = &state.tmux.toast;
+    // Only what is past the marks is looked at: the newest events, the cards above the mark.
+    let mut events: Vec<&SessionEvent> = state
+        .session_events
+        .iter()
+        .rev()
+        .take_while(|e| e.seq > t.event)
+        .filter(|e| e.what == EventWhat::NeedsYou)
+        .collect();
+    events.reverse();
+    let mut headlines = Vec::new();
+    if !events.is_empty() {
+        let visible = state.tmux.topology.visible();
+        let on_screen: BTreeSet<SessionId> = trusted_panes(state)
+            .into_iter()
+            .filter(|(pane, _)| visible.contains(pane))
+            .map(|(_, (_, session))| session)
+            .collect();
+        for e in events {
+            if on_screen.contains(&e.session) {
+                continue;
+            }
+            let Some(s) = state.session(e.session) else {
+                continue;
+            };
+            let title = title_of(state, s);
+            headlines.push(match display_state(s, state.now).0 {
+                DisplayState::Question => format!("{title} asks you something"),
+                _ => format!("{title} is waiting on you"),
+            });
+        }
+    }
     // A card rolled back by a reload may give its id to the next one.
     let card_mark = t.card.min(state.next_id(Table::Suggestion) - 1);
-    let mut headlines = Vec::new();
-    for e in state.session_events().filter(|e| e.seq > t.event) {
-        if e.what != EventWhat::NeedsYou || on_screen.contains(&e.session) {
-            continue;
-        }
-        let Some(s) = state.session(e.session) else {
-            continue;
-        };
-        let title = title_of(state, s);
-        headlines.push(match display_state(s, state.now).0 {
-            DisplayState::Question => format!("{title} asks you something"),
-            _ => format!("{title} is waiting on you"),
-        });
-    }
     let cards: Vec<_> = state
-        .suggestions()
-        .filter(|c| c.status == SuggestionStatus::Open && c.id.0 > card_mark)
+        .suggestions
+        .range(SuggestionId(card_mark.saturating_add(1))..)
+        .map(|(_, c)| c)
+        .filter(|c| c.status == SuggestionStatus::Open)
         .collect();
     let asking: BTreeSet<i64> = state.central.asking.keys().copied().collect();
-    if !console {
+    if !console_visible(state) {
         headlines.extend(cards.iter().map(|c| first_line(&c.text).to_string()));
         let asked = asking.difference(&t.asking).count();
         headlines.extend(std::iter::repeat_n(
