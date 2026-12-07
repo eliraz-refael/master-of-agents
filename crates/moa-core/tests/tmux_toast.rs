@@ -429,6 +429,15 @@ fn a_new_card_toasts_its_first_line() {
 }
 
 #[test]
+fn a_card_with_no_words_still_toasts_something() {
+    let mut s = started(&[]);
+    up_at(&mut s, AWAY, USER, now());
+    suggest(&mut s, 1, "  \n ");
+    let fx = fire(&mut s, later(1_000));
+    assert_eq!(toasts(&fx), [shown("moa has a question for you")]);
+}
+
+#[test]
 fn a_new_card_doesnt_toast_with_a_console_on_screen() {
     let mut s = started(&[]);
     up_at(&mut s, AWAY, USER, now());
@@ -677,6 +686,11 @@ fn a_headline_is_escaped_and_cut() {
         .replace("#[nobold,fg=#eceff4]", "")
         .replace("#[fg=#88c0d0]", "");
     assert_eq!(visible.chars().count(), 80, "{visible}");
+    // A wide character takes two columns: the cut counts columns, not characters.
+    let wide = "漢".repeat(300);
+    let line = toast_line(&wide, 80);
+    let head = format!("{}…", "漢".repeat((80 - shown - 1) / 2));
+    assert!(line.contains(&format!(" · {head} · ")), "{line}");
 
     // A title with tmux's format characters, end to end: shown as typed.
     let mut s = started(&["#1 fix {x} 'now'"]);

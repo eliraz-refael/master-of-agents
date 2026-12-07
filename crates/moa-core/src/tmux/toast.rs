@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 use super::cmd::{Cmd, literal_format};
 use super::focus::visible_sessions;
 use super::link::Link;
@@ -27,7 +29,7 @@ const AFTER: &str = " · #[fg=#88c0d0]Ctrl-a i";
 
 /// The columns [`BEFORE`] and [`AFTER`] take on screen: `⚠ moa · ` and ` · Ctrl-a i`.
 fn frame() -> usize {
-    "⚠ moa · ".chars().count() + " · Ctrl-a i".chars().count()
+    "⚠ moa · ".width() + " · Ctrl-a i".width()
 }
 
 /// What the toasts know between inputs. Kept in memory: a daemon start sets the marks again
@@ -75,8 +77,18 @@ pub(crate) fn first_line(text: &str) -> &str {
 pub fn toast_line(headline: &str, width: u16) -> String {
     let room = usize::from(width).saturating_sub(frame()).max(1);
     let headline = one_line(headline);
-    let cut: String = if headline.chars().count() > room {
-        headline.chars().take(room - 1).chain(['…']).collect()
+    // Cut by the columns a character takes, so a wide one (CJK, emoji) doesn't push the
+    // line past the client's width.
+    let cut: String = if headline.width() > room {
+        let mut used = 0;
+        let kept: String = headline
+            .chars()
+            .take_while(|c| {
+                used += c.width().unwrap_or(0);
+                used < room
+            })
+            .collect();
+        kept + "…"
     } else {
         headline
     };
@@ -130,7 +142,11 @@ fn news(state: &mut State) -> Vec<String> {
         .collect();
     let asking: BTreeSet<i64> = state.central.asking.keys().copied().collect();
     if !console_visible(state) {
-        headlines.extend(cards.iter().map(|c| first_line(&c.text).to_string()));
+        // A card with no words still says it's there.
+        headlines.extend(cards.iter().map(|c| match first_line(&c.text) {
+            "" => "moa has a question for you".to_string(),
+            line => line.to_string(),
+        }));
         let asked = asking.difference(&t.asking).count();
         headlines.extend(std::iter::repeat_n(
             "moa needs your answer".to_string(),
