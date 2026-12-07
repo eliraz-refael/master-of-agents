@@ -118,6 +118,24 @@ impl Geometry {
         self
     }
 
+    /// moa's inbox's strip `rows` high, above the console's head line, which takes them
+    /// with it: the head grows by them, taken from the top of the feed, which keeps at least
+    /// one row while it has one. Its other views, and a console with no head row, are as
+    /// they are. The strip's rows are the head's first.
+    pub fn with_strip_rows(mut self, rows: u16) -> Geometry {
+        let Some(head) = self.head.filter(|h| h.h > 0) else {
+            return self;
+        };
+        if self.input.is_none() {
+            return self;
+        }
+        let b = self.body;
+        let more = rows.min(b.h.saturating_sub(1));
+        self.head = Some(Rect::new(head.x, head.y, head.w, head.h + more));
+        self.body = Rect::new(b.x, b.y + more, b.w, b.h - more);
+        self
+    }
+
     /// The console's palette `rows` high, directly above its input line, its rows taken from
     /// the bottom of the feed, which keeps at least one row while it has one (F16). Its other
     /// views are as they are.

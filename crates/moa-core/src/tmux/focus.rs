@@ -56,17 +56,22 @@ pub(crate) fn bound_pane(state: &State, id: SessionId) -> Option<PaneId> {
         .and_then(|b| b.pane_id.parse().ok())
 }
 
+/// The sessions a user is looking at: each one's trusted pane is one a user client can see.
+/// In pane order.
+pub(crate) fn visible_sessions(state: &State) -> Vec<SessionId> {
+    let visible = state.tmux().topology.visible();
+    trusted_panes(state)
+        .into_iter()
+        .filter(|(pane, _)| visible.contains(pane))
+        .map(|(_, (_, session))| session)
+        .collect()
+}
+
 /// Sets `seen_at` on every session with an unseen turn end whose trusted pane a user can
 /// see. A session that can't be written now (a row this build doesn't know, or writes
 /// refused) is skipped, and tried again at the next focus change.
 pub(crate) fn mark_seen(state: &mut State, tx: &mut Tx, now: &Now) {
-    let visible = state.tmux().topology.visible();
-    let due: Vec<SessionId> = trusted_panes(state)
-        .into_iter()
-        .filter(|(pane, _)| visible.contains(pane))
-        .map(|(_, (_, session))| session)
-        .collect();
-    for id in due {
+    for id in visible_sessions(state) {
         let Some(s) = state.session(id) else {
             continue;
         };

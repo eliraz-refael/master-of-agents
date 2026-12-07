@@ -44,6 +44,9 @@ pub enum TimerKey {
     /// The earliest moment something about the asks between agents is due: a wait for an
     /// answer running out (`asks`). Armed only while something waits.
     Asks,
+    /// When the toasts due are shown, merged into one (`tmux::toast`). Armed only while
+    /// one is due.
+    Toast,
 }
 
 /// Timer `key`, armed at `armed`, at its next deadline `next`: set, or cancelled when there

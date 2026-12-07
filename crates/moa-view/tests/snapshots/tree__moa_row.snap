@@ -1,0 +1,6 @@
+---
+source: crates/moa-view/tests/tree.rs
+expression: "debug_lines(&lines[..2])"
+---
+[brain*]moa[warn*] · 3  ‹moa›
+[dim]10 sessions · 8 live · 1 asleep · ⠸ 1 working · 1 waiting on you

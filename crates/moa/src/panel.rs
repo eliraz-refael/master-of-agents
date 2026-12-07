@@ -25,7 +25,8 @@ pub struct PanelArgs {
     /// Which brain; the default is the one this folder belongs to.
     #[arg(long)]
     brain: Option<String>,
-    /// Draw in a popup and end when it closes: the picker or help, as Ctrl-a's popups do.
+    /// Draw in a popup and end when it closes: the picker, help, terminals or the console
+    /// (moa's inbox), as Ctrl-a's popups do.
     #[arg(long)]
     once: bool,
 }
@@ -37,17 +38,19 @@ pub struct PickArgs {
     brain: Option<String>,
 }
 
-/// What `--once` says to a view other than the picker, help and terminals.
-const ONCE_VIEWS: &str = "moa panel: --once works only for the picker, help and terminals";
+/// What `--once` says to a view other than the picker, help, terminals and the console.
+const ONCE_VIEWS: &str =
+    "moa panel: --once works only for the picker, help, terminals and the console (moa's inbox)";
 
 fn parse_view(word: &str) -> Result<View, String> {
     word.parse()
         .map_err(|_| format!("moa panel: no view called {word}; views: {VIEWS}"))
 }
 
-/// Whether `--once` can draw `view`: the views `Ctrl-a`'s popups open.
+/// Whether `--once` can draw `view`: the views `Ctrl-a`'s popups open, moa's inbox (the
+/// console) among them.
 fn once_view(view: Option<View>) -> bool {
-    view.is_some_and(View::is_popup)
+    view.is_some_and(|v| v.is_popup() || v == View::Console)
 }
 
 /// Whether moa placed this panel itself: `MOA_NO_AUTOSTART` is exactly `1`, as moa sets it.
@@ -142,14 +145,19 @@ mod tests {
 
     use super::{once_view, placed_by_moa};
 
-    /// `--once` takes the picker, help and terminals, and no other view.
+    /// `--once` takes the picker, help, terminals and the console (moa's inbox), and no
+    /// other view; refusing one says so.
     #[test]
-    fn once_accepts_terms() {
+    fn once_accepts_terms_and_the_console() {
         for view in View::ALL {
-            let popup = matches!(view, View::Picker | View::Help | View::Terms);
+            let popup = matches!(
+                view,
+                View::Picker | View::Help | View::Terms | View::Console
+            );
             assert_eq!(once_view(Some(*view)), popup, "{view}");
         }
         assert!(!once_view(None));
+        assert!(super::ONCE_VIEWS.contains("moa's inbox"));
     }
 
     /// `MOA_NO_AUTOSTART` marks a panel moa placed only when it is exactly `1`.

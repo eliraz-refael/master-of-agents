@@ -3,5 +3,6 @@
 
 pub mod clipboard;
 pub mod draw;
+pub mod inbox;
 pub mod run;
 pub mod theme;

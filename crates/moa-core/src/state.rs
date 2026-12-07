@@ -685,11 +685,12 @@ impl State {
         self.sessions.get(&id)
     }
 
-    /// The `state` row of the `feed` topic: moa's agent, how many reports wait, and whether
-    /// wake-ups read them.
+    /// The `state` row of the `feed` topic: moa's agent, how many reports wait, whether
+    /// wake-ups read them, and how many of moa's replies are unread.
     pub(crate) fn moa_row(&self) -> MoaRow {
         let auto = crate::central::channel::auto_on(self);
-        self.central.row(self.reports.len() as u32, auto)
+        let unread = crate::central::unread(self);
+        self.central.row(self.reports.len() as u32, auto, unread)
     }
 
     /// The session reports waiting, in line: oldest `queued_at` first, then by id. Spooled

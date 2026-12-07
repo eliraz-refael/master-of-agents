@@ -234,6 +234,10 @@ pub struct MoaRow {
     /// daemon's row: off, so the console hides nothing of the sessions.
     #[serde(default)]
     pub auto: bool,
+    /// How many of moa's replies nobody has seen yet ([`crate::central::unread`]). Absent
+    /// from an older daemon's row: none.
+    #[serde(default)]
+    pub unread: u32,
 }
 
 /// The `meta` keys of the console's button bar start with this: `.moa` holds the list moa set

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use moa_core::central::{UNREAD_KEY, console_visible};
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{
     Down, Effect, Input, LogLevel, LogLine, TimerKey, TmuxIn, TmuxToken, check_order,
@@ -14,6 +15,7 @@ use moa_core::effect::{
 };
 use moa_core::model::{Activity, AgentKind, Lifecycle, Location, PaneBinding, Session, SessionId};
 use moa_core::op::{ConnId, Op, ReqId};
+use moa_core::panel::View;
 use moa_core::state::{CallerInfo, Snapshot, State};
 use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::{ClientName, Generation};
@@ -630,7 +632,6 @@ fn moa_needs_you_without_a_console() {
     use common::central::{first_turn, moa};
     use moa_core::central::wire::{AcpIn, PermKind, PermOption};
     use moa_core::op::PermAnswer;
-    use moa_core::panel::View;
     use moa_testkit::brain::TypicalBrain;
 
     let ask = |req| AcpIn::Permission {
@@ -677,17 +678,131 @@ fn moa_needs_you_without_a_console() {
         [format!("set-option -g @moa_status '{counts}'")]
     );
 
-    // With a console open, the console shows it instead.
-    let panel = Op::UiPanel {
+    // A console no user can see doesn't show it: outside tmux, or on a window nobody looks
+    // at.
+    let panel = |once| Op::UiPanel {
         pane: None,
         view: Some(View::Console),
         placed: false,
-        once: false,
+        once,
     };
-    common::send_on(&b, &mut st, 2, 11, panel);
+    common::send_on(&b, &mut st, 2, 11, panel(false));
     let fx = handle_checked(&mut st, Input::Acp(ask(4)), b.now());
+    assert_eq!(
+        writes_of(&fx, "@moa_status"),
+        [format!("set-option -g @moa_status '{NEEDS_YOU}  {counts}'")]
+    );
+
+    // With a console a user can see (the popup), the console shows it instead.
+    let fx = common::send_on(&b, &mut st, 3, 12, panel(true));
+    assert_eq!(
+        writes_of(&fx, "@moa_status"),
+        [format!("set-option -g @moa_status '{counts}'")]
+    );
+    let fx = handle_checked(&mut st, Input::Acp(ask(5)), b.now());
     assert!(writes_of(&fx, "@moa_status").is_empty(), "{fx:?}");
     assert_eq!(counts_text(&st), counts);
+}
+
+/// `op` from connection `conn`.
+fn op_on(s: &mut State, conn: u64, op: Op) -> Vec<Effect> {
+    handle_checked(
+        s,
+        Input::Client {
+            conn: ConnId(conn),
+            req: ReqId(1),
+            caller: CallerInfo::default(),
+            op,
+        },
+        now(),
+    )
+}
+
+/// Connection `conn` says it is a panel showing `view` in `pane`; a popup when `once`.
+fn panel_on(s: &mut State, conn: u64, pane: Option<&str>, view: View, once: bool) {
+    let op = Op::UiPanel {
+        pane: pane.map(Into::into),
+        view: Some(view),
+        placed: false,
+        once,
+    };
+    op_on(s, conn, op);
+}
+
+/// A user can see a console that is a popup, or that is on a user's current window.
+#[test]
+fn a_console_is_visible_on_a_users_window_or_as_a_popup() {
+    let mut s = started(vec![], vec![]);
+    let at_one = ["P %1 @1 $0 1 1 0 0 ", "P %2 @2 $0 1 0 0 0 "];
+    up_at(&mut s, &at_one, USER, now());
+    assert!(!console_visible(&s), "no console");
+    panel_on(&mut s, 2, Some("%2"), View::Console, false);
+    assert!(!console_visible(&s), "its window isn't the current one");
+    panel_on(&mut s, 3, Some("%1"), View::Tree, false);
+    assert!(!console_visible(&s), "the tree is no console");
+
+    // The user goes to the console's window.
+    let at_two = ["P %1 @1 $0 1 0 0 0 ", "P %2 @2 $0 1 1 0 0 "];
+    feed(&mut s, lists(&at_two, USER));
+    assert!(console_visible(&s));
+    // Only moa's own control client is attached: nobody sees it.
+    feed(&mut s, lists(&at_two, CONTROL_ONLY));
+    assert!(!console_visible(&s));
+
+    // A popup is on screen while it is open, whatever the topology says.
+    panel_on(&mut s, 4, None, View::Console, true);
+    assert!(console_visible(&s));
+}
+
+/// moa's unread replies show after `⚠ moa needs you` and before the counts, only when there
+/// are any.
+#[test]
+fn the_status_line_counts_moas_unread_replies() {
+    let unread = |n: &str| {
+        started_with(Snapshot {
+            sessions: vec![live(1, Activity::Working)],
+            meta: vec![(UNREAD_KEY.into(), n.into())],
+            ..Snapshot::default()
+        })
+    };
+    let mut s = unread("3");
+    let fx = [connect(&mut s), feed(&mut s, lists(&[], USER))].concat();
+    assert_eq!(
+        writes_of(&fx, "@moa_status"),
+        ["set-option -g @moa_status '#[fg=#88c0d0]moa 3  #[fg=#88c0d0]◐ 1'"]
+    );
+    assert_eq!(counts_text(&unread("0")), "#[fg=#88c0d0]◐ 1");
+    assert_eq!(
+        counts_text(&started(vec![live(1, Activity::Working)], vec![])),
+        "#[fg=#88c0d0]◐ 1"
+    );
+}
+
+/// A topology input that brings a user's client to the console's window reads moa's unread
+/// replies: the status line drops the count.
+#[test]
+fn going_to_the_consoles_window_reads_moas_replies() {
+    let mut s = started_with(Snapshot {
+        sessions: vec![live(1, Activity::Working)],
+        meta: vec![(UNREAD_KEY.into(), "2".into())],
+        ..Snapshot::default()
+    });
+    let at_one = ["P %1 @1 $0 1 1 0 0 ", "P %2 @2 $0 1 0 0 0 "];
+    up_at(&mut s, &at_one, USER, now());
+    panel_on(&mut s, 2, Some("%2"), View::Console, false);
+    assert_eq!(
+        s.meta(UNREAD_KEY),
+        Some("2"),
+        "its window isn't the current one"
+    );
+
+    let at_two = ["P %1 @1 $0 1 0 0 0 ", "P %2 @2 $0 1 1 0 0 "];
+    let fx = feed(&mut s, lists(&at_two, USER));
+    assert_eq!(s.meta(UNREAD_KEY), None);
+    assert_eq!(
+        writes_of(&fx, "@moa_status"),
+        ["set-option -g @moa_status '#[fg=#88c0d0]◐ 1'"]
+    );
 }
 
 #[test]

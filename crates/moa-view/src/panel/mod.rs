@@ -17,7 +17,7 @@ use crate::keys::{self, Action, Key};
 use crate::line::{Item, Line, Span, Tone, debug_lines};
 use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
-use crate::views::console::{ConsoleUi, ConsoleView, Palette, Window};
+use crate::views::console::{Asked, ConsoleUi, ConsoleView, Palette, Window};
 use crate::views::plan::{self, Group};
 use crate::views::{self, ViewUi, picker, picture, tree};
 
@@ -43,6 +43,9 @@ pub enum Out {
     Close,
     /// Put this text where the user pastes from: tmux's buffer and the clipboard.
     Copy(String),
+    /// Open moa's inbox: the console in a tmux popup over the tab you're on (the tree's moa
+    /// row, as `Ctrl-a i`).
+    Inbox,
 }
 
 /// A mouse event, in screen cells. A drag is a move with the left button held; a release,
@@ -382,14 +385,15 @@ impl Panel {
 
     /// Ctrl-c (L14): it cancels an open prompt or y/N; with nothing open it quits as `q`
     /// does in the picture (see [`quit`](Panel::quit)). The picker and help close, as Esc
-    /// closes the picker, and never say the managed line (S7, S9).
+    /// closes the picker, and never say the managed line (S7, S9); so does any view drawn in
+    /// a popup (moa's inbox).
     pub fn interrupt(&mut self) -> Option<Out> {
         self.hover = None;
         if self.prompt.take().is_some() || self.confirm.take().is_some() {
             self.say(CANCELLED);
             return None;
         }
-        if self.view.is_popup() {
+        if self.view.is_popup() || self.popup {
             return Some(Out::Close);
         }
         self.quit()
@@ -702,11 +706,16 @@ impl Panel {
     /// An op's reply: the footer shows its text's last non-empty line, or nothing. The
     /// pick that went through closes the view ([`Out::Close`]); one refused stays in its
     /// footer, the view still open (S7). Only the reply to the pick's own send (`tag`, see
-    /// [`Panel::sent`]) counts: another op's reply neither closes nor frees the pick.
+    /// [`Panel::sent`]) counts: another op's reply neither closes nor frees the pick. In
+    /// moa's inbox, a `/focus` that went (a strip's, a feed's or one typed) closes it; one
+    /// refused stays in its footer.
     pub fn replied(&mut self, tag: u64, result: Result<Done, String>) -> Option<Out> {
         if let Some(asked) = self.console.waits.remove(&tag) {
+            let jumped = self.popup
+                && result.is_ok()
+                && matches!(&asked, Asked::Command { line, .. } if console_keys::focuses(line));
             self.console_replied(asked, result);
-            return None;
+            return jumped.then_some(Out::Close);
         }
         let ok = self.show(result);
         if self.picking.is_some() && self.pick_tag == Some(tag) {
@@ -953,7 +962,7 @@ impl Panel {
             Item::Term { pane } => {
                 Some(data.terms.get(pane)?.folder.clone()).filter(|f| !f.is_empty())
             }
-            Item::Group(_) | Item::NoProject | Item::Suggestion(_) => None,
+            Item::Group(_) | Item::NoProject | Item::Suggestion(_) | Item::Moa => None,
         }
     }
 
@@ -972,7 +981,7 @@ impl Panel {
             Item::Task(id) => data.tasks.get(id)?.project_id,
             Item::Project(id) => Some(*id),
             Item::NoProject => None,
-            Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } => return None,
+            Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } | Item::Moa => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
     }
@@ -1075,6 +1084,7 @@ impl Panel {
                         }
                         Some(Vec::new())
                     }
+                    Item::Moa => Some(vec![Out::Inbox]),
                     Item::NoProject | Item::Suggestion(_) | Item::Term { .. } => None,
                 };
             }

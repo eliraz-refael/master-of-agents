@@ -11,6 +11,7 @@ use super::cmd::Cmd;
 use super::ids::{ClientName, Generation, PaneId, WindowId};
 use super::mailbox::{HookMsg, Mailbox, MailboxError};
 use super::notify::Notification;
+use super::toast::Toasts;
 use super::topology::{AGENT_MARK, Applied, Topology, refresh_cmds};
 use crate::UtcMs;
 use crate::effect::{Down, Effect, LogLevel, LogLine, TimerKey, TmuxIn, TmuxToken};
@@ -117,6 +118,8 @@ pub struct TmuxState {
     pub(super) written: Written,
     /// When the status clock's timer fires, while it is armed.
     pub(super) clock_at: Option<UtcMs>,
+    /// What the toasts know between inputs.
+    pub(crate) toast: Toasts,
     /// The launches waiting for tmux to say which pane their tab has.
     opens: BTreeMap<SessionId, Launching>,
     /// Panes of this server that exited with no session bound to them, oldest first, at
@@ -335,6 +338,7 @@ impl Default for TmuxState {
             tmux: None,
             written: Written::default(),
             clock_at: None,
+            toast: Toasts::default(),
             opens: BTreeMap::new(),
             exited: VecDeque::new(),
             queries: BTreeMap::new(),
@@ -588,6 +592,7 @@ impl TmuxState {
         // A failed commit's held tags were never sent; the refresh below shows the rest.
         self.sent.clear();
         self.written.reset();
+        self.toast.reload();
         self.reconciled = false;
         // The ping out may have been lost with the handling that sent it: its callers wait
         // for a new one, and its answer, if it comes, is dropped.

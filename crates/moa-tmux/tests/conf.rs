@@ -410,6 +410,35 @@ fn the_help_key_is_a_popup_by_default() {
     );
 }
 
+/// `i` opens moa's inbox: the console in a 70% by 70% popup that tmux runs itself, guarded
+/// as the daemon keys are, in either form. The full menu lists it; the short one leaves it
+/// out (`Ctrl-a i` still opens it), as it does `Terminals…`.
+#[test]
+fn the_inbox_key_is_a_console_popup() {
+    let want = "if -F '#{@moa_ctl}' { display-popup -EE -w 70% -h 70% -d /r \
+                -T \"#[fg=#88c0d0 bold] moa \" -e MOA_BRAIN=default -e MOA_NO_AUTOSTART=1 \
+                -e MOA_ROOT=/r /opt/moa/bin/moa panel console --once --brain default } \
+                { display-message -d 4000 \"moa isn't running: run moa\" }";
+    for form in [Form::Popup, Form::Tab] {
+        let text = conf_with("default", &ui(form));
+        let line = bind_line(&text, "i");
+        assert!(line.contains("display-popup -EE -w 70% -h 70%"), "{line}");
+        assert!(line.contains("panel console --once"), "{line}");
+        assert_eq!(line, want, "{form:?}");
+        let head = "\"moa's inbox\" ";
+        let items: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix(head))
+            .collect();
+        // In the tall menu only, in each of the three bindings.
+        assert_eq!(items.len(), 3, "{form:?}: {items:?}");
+        assert_eq!(
+            items[0].trim_end_matches(" \\"),
+            format!("{} {}", quote("i"), quote(want))
+        );
+    }
+}
+
 /// S10 on this tmux: help's popup opens from the key and from the menu on a terminal
 /// narrower than 84 columns, exactly 84, and wider; a popup wider than the terminal would
 /// be refused, and never run moa. It is the terminal's width under 84 columns and 84
@@ -751,8 +780,9 @@ async fn connect(sb: &Sandbox) -> (ControlClient, Events, ServerInfo) {
         .unwrap_or_else(|e| panic!("connect failed: {e}"))
 }
 
+/// A terminal tall enough for the full menu (31 rows with the status line).
 fn attach(sb: &Sandbox) -> Terminal {
-    attach_sized(sb, 120, 30)
+    attach_sized(sb, 120, 32)
 }
 
 fn attach_sized(sb: &Sandbox, cols: u16, rows: u16) -> Terminal {
@@ -904,9 +934,9 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (28
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (29
 /// rows) and the status line's (2) the short one opens, without the separators, the note on
-/// moving between splits, `Terminals…` and the picker's other form (`s`). At each height
+/// moving between splits, `Terminals…`, moa's inbox and the picker's other form (`s`). At each height
 /// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
 #[test]
 fn the_menu_fits_a_small_terminal() {
@@ -916,7 +946,8 @@ fn the_menu_fits_a_small_terminal() {
         (27, false),
         (28, false),
         (29, false),
-        (30, true),
+        (30, false),
+        (31, true),
     ] {
         let sb = Sandbox::start().unwrap();
         load(&sb);

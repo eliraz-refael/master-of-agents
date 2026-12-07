@@ -1,0 +1,219 @@
+//! Toasts: one centred line on tmux's message line of every user client, for what needs the
+//! user and isn't in front of them. Decided here after every input from what is new since
+//! the last one, as the status line is, and shown a second after the first is due, merged
+//! with any that came meanwhile.
+
+use std::collections::BTreeSet;
+
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::cmd::{Cmd, literal_format};
+use super::focus::visible_sessions;
+use super::link::Link;
+use crate::central::console_visible;
+use crate::effect::{Effect, TimerKey};
+use crate::live::{DisplayState, display_state};
+use crate::model::{SessionId, SuggestionId, SuggestionStatus};
+use crate::ops::launch::title_of;
+use crate::state::{EventWhat, SessionEvent, State, Table};
+use crate::text::one_line;
+use crate::{Now, UtcMs};
+
+/// How long a toast due waits for others to merge with.
+const MERGE_MS: i64 = 1_000;
+
+/// What the toast draws before its headline: `⚠ moa · `.
+const BEFORE: &str = "#[align=centre]#[fg=#ebcb8b,bold]⚠ moa#[nobold,fg=#eceff4] · ";
+/// What it draws after: ` · Ctrl-a i`.
+const AFTER: &str = " · #[fg=#88c0d0]Ctrl-a i";
+
+/// The columns [`BEFORE`] and [`AFTER`] take on screen: `⚠ moa · ` and ` · Ctrl-a i`.
+fn frame() -> usize {
+    "⚠ moa · ".width() + " · Ctrl-a i".width()
+}
+
+/// What the toasts know between inputs. Kept in memory: a daemon start sets the marks again
+/// without toasting what it finds.
+#[derive(Debug, Default)]
+pub(crate) struct Toasts {
+    /// The marks below are set: the first run after a daemon start sets them.
+    started: bool,
+    /// The last session event's `seq` seen.
+    event: u64,
+    /// The highest open card's id seen.
+    card: i64,
+    /// moa's permission requests seen waiting, by row id.
+    asking: BTreeSet<i64>,
+    /// The headlines due, oldest first.
+    pending: Vec<String>,
+    /// When the timer fires, while it is armed.
+    armed: Option<UtcMs>,
+    /// The timer fired: what is due is shown.
+    fired: bool,
+}
+
+impl Toasts {
+    /// The timer fired: what is due is shown at the end of this input.
+    pub(crate) fn fired(&mut self) {
+        self.armed = None;
+        self.fired = true;
+    }
+
+    /// A reload may have lost the timer: it is armed again while something is due.
+    pub(crate) fn reload(&mut self) {
+        self.armed = None;
+    }
+}
+
+/// The first line of `text`, trimmed: a card's headline, or moa's reply's.
+pub(crate) fn first_line(text: &str) -> &str {
+    text.trim().lines().next().unwrap_or_default().trim()
+}
+
+/// The toast's whole format for `headline` on a client `width` columns wide: the headline cut
+/// with `…` so that `⚠ moa · HEADLINE · Ctrl-a i` fits, and escaped so that it shows as it
+/// is. tmux runs strftime over the message, then expands it as a format: every `%` and `#`
+/// is doubled.
+pub fn toast_line(headline: &str, width: u16) -> String {
+    let room = usize::from(width).saturating_sub(frame()).max(1);
+    let headline = one_line(headline);
+    // Cut by the columns a character takes, so a wide one (CJK, emoji) doesn't push the
+    // line past the client's width.
+    let cut: String = if headline.width() > room {
+        let mut used = 0;
+        let kept: String = headline
+            .chars()
+            .take_while(|c| {
+                used += c.width().unwrap_or(0);
+                used < room
+            })
+            .collect();
+        kept + "…"
+    } else {
+        headline
+    };
+    let escaped = literal_format(&cut).replace('%', "%%");
+    format!("{BEFORE}{escaped}{AFTER}")
+}
+
+/// Adds `headline` to the toasts due: moa's reply to the popup (`central::turn::ended`).
+/// The end of the input decides whether it shows.
+pub(crate) fn push(state: &mut State, headline: String) {
+    state.tmux.toast.pending.push(headline);
+}
+
+/// The headlines of what is new since the last run, by the "no toast" rules; the marks move
+/// past it all.
+fn news(state: &mut State) -> Vec<String> {
+    let t = &state.tmux.toast;
+    // Only what is past the marks is looked at: the newest events, the cards above the mark.
+    let mut events: Vec<&SessionEvent> = state
+        .session_events
+        .iter()
+        .rev()
+        .take_while(|e| e.seq > t.event)
+        .filter(|e| e.what == EventWhat::NeedsYou)
+        .collect();
+    events.reverse();
+    let mut headlines = Vec::new();
+    if !events.is_empty() {
+        let on_screen: BTreeSet<SessionId> = visible_sessions(state).into_iter().collect();
+        for e in events {
+            if on_screen.contains(&e.session) {
+                continue;
+            }
+            let Some(s) = state.session(e.session) else {
+                continue;
+            };
+            let title = title_of(state, s);
+            headlines.push(match display_state(s, state.now).0 {
+                DisplayState::Question => format!("{title} asks you something"),
+                _ => format!("{title} is waiting on you"),
+            });
+        }
+    }
+    // A card rolled back by a reload may give its id to the next one.
+    let card_mark = t.card.min(state.next_id(Table::Suggestion) - 1);
+    let cards: Vec<_> = state
+        .suggestions
+        .range(SuggestionId(card_mark.saturating_add(1))..)
+        .map(|(_, c)| c)
+        .filter(|c| c.status == SuggestionStatus::Open)
+        .collect();
+    let asking: BTreeSet<i64> = state.central.asking.keys().copied().collect();
+    if !console_visible(state) {
+        // A card with no words still says it's there.
+        headlines.extend(cards.iter().map(|c| match first_line(&c.text) {
+            "" => "moa has a question for you".to_string(),
+            line => line.to_string(),
+        }));
+        let asked = asking.difference(&t.asking).count();
+        headlines.extend(std::iter::repeat_n(
+            "moa needs your answer".to_string(),
+            asked,
+        ));
+    }
+    let event = state.event_mark();
+    let card = cards.iter().map(|c| c.id.0).fold(card_mark, i64::max);
+    let t = &mut state.tmux.toast;
+    t.event = event;
+    t.card = card;
+    t.asking = asking;
+    if !std::mem::replace(&mut t.started, true) {
+        return Vec::new();
+    }
+    headlines
+}
+
+/// Adds what the toasts need after an input to `fx`: what is new is due, the first due arms
+/// the timer, and the timer's firing shows them all, as one line per user client. Nothing is
+/// due while no user client is attached or toasts are off. It comes after the status line.
+pub(crate) fn run(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    let news = news(state);
+    let ms = state.config().ui.toast_ms;
+    let tmux = &mut state.tmux;
+    let conn = match tmux.link {
+        Link::Up { conn, .. } if tmux.topology.users_attached() && ms > 0 => conn,
+        _ => {
+            let t = &mut tmux.toast;
+            t.pending.clear();
+            t.fired = false;
+            if t.armed.take().is_some() {
+                fx.push(Effect::CancelTimer(TimerKey::Toast));
+            }
+            return;
+        }
+    };
+    let t = &mut tmux.toast;
+    t.pending.extend(news);
+    if std::mem::take(&mut t.fired) && !t.pending.is_empty() {
+        let text = match t.pending.as_slice() {
+            [one] => one.clone(),
+            all => format!("{} things need you", all.len()),
+        };
+        t.pending.clear();
+        let ms = ms.min(i64::from(u32::MAX)).to_string();
+        let cmds = tmux
+            .topology
+            .user_clients()
+            .map(|(c, width)| {
+                let line = toast_line(&text, width);
+                Cmd::new("display-message").args(["-c", &c.0, "-d", &ms, &line])
+            })
+            .collect();
+        fx.push(Effect::Tmux {
+            conn,
+            cmds,
+            token: None,
+        });
+    }
+    let t = &mut tmux.toast;
+    if !t.pending.is_empty() && t.armed.is_none() {
+        let at = UtcMs(now.wall.0 + MERGE_MS);
+        t.armed = Some(at);
+        fx.push(Effect::SetTimer {
+            key: TimerKey::Toast,
+            at,
+        });
+    }
+}

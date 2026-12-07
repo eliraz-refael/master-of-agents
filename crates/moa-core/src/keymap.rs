@@ -143,6 +143,12 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
                 Does::Popup(View::Terms),
             ),
             plain(
+                "i",
+                "moa's inbox",
+                "talk to moa in a popup over the tab you're on: what needs you, then moa's chat",
+                Does::Popup(View::Console),
+            ),
+            plain(
                 "|",
                 "Split: shell beside",
                 "split the agent or terminal tab you're on: a shell beside it, in the same \
@@ -349,6 +355,23 @@ mod tests {
             assert_eq!(b.does, Does::Detach);
             assert_eq!(b.label, "Leave moa");
             assert!(b.help.contains("moa and every agent keep running"), "{b:?}");
+        }
+    }
+
+    /// `i` opens moa's inbox, the console in a popup, in either form, right after `T`.
+    #[test]
+    fn the_inbox_key_opens_the_console_in_a_popup() {
+        for form in FORMS {
+            let b = binding(form, "i");
+            assert_eq!(b.does, Does::Popup(View::Console), "{form:?}");
+            assert_eq!(b.label, "moa's inbox");
+            assert_eq!(
+                b.help,
+                "talk to moa in a popup over the tab you're on: what needs you, then moa's chat"
+            );
+            let first = &ctrl_a(form)[0];
+            let at = |key: &str| first.iter().position(|b| b.key == key);
+            assert_eq!(at("i"), at("T").map(|t| t + 1), "{form:?}");
         }
     }
 

@@ -24,8 +24,9 @@ const RELEASE_NOTES: u8 = 3;
 const HAND_STARTED: u8 = 8;
 const OLD_SPIKE: u8 = 9;
 
-/// The screen row of Release notes at 80 × 16: the body starts at row 1, and it is line 7.
-const RELEASE_ROW: u16 = 8;
+/// The screen row of Release notes at 80 × 16: the body starts at row 1, and it is line 8
+/// (under moa's row and the counts).
+const RELEASE_ROW: u16 = 9;
 
 fn id(n: u8) -> String {
     session(n).to_string()
@@ -632,9 +633,9 @@ fn motion_along_one_row_doesnt_redraw() {
     assert!(moved(&mut t, 10, RELEASE_ROW));
     assert!(!moved(&mut t, 40, RELEASE_ROW), "the same row");
     assert!(moved(&mut t, 40, RELEASE_ROW + 1), "the next row");
-    // The heading on the body's first row hovers nothing.
-    assert!(moved(&mut t, 40, 1), "off a row");
-    assert!(!moved(&mut t, 50, 1), "still no row");
+    // The heading on the body's second row (under moa's) hovers nothing.
+    assert!(moved(&mut t, 40, 2), "off a row");
+    assert!(!moved(&mut t, 50, 2), "still no row");
     // Outside the body: nothing either.
     assert!(!moved(&mut t, 0, 0));
     assert!(!moved(&mut t, 40, 14), "the footer");
@@ -679,7 +680,7 @@ fn a_click_acts_on_the_row_under_the_pointer() {
     assert_eq!(t.panel.selected(), Some(&on(RELEASE_NOTES)));
 
     // A click on the heading or the footer does nothing.
-    let handled = t.mouse(Mouse::Click { x: 10, y: 1 });
+    let handled = t.mouse(Mouse::Click { x: 10, y: 2 });
     assert!(handled.out.is_empty());
     let handled = t.mouse(Mouse::Click { x: 10, y: 14 });
     assert!(handled.out.is_empty());
@@ -724,11 +725,11 @@ fn a_hovered_item_that_leaves_the_list_clears_the_mark() {
 #[test]
 fn the_selection_wins_over_hover() {
     let mut t = T::new();
-    // Private, the first item, is selected; it is on row 2.
-    assert_eq!(t.panel.selected(), Some(&group("Private")));
-    t.mouse(Mouse::Move { x: 10, y: 2 });
+    // moa's row, the first item, is selected; it is on row 1.
+    assert_eq!(t.panel.selected(), Some(&Item::Moa));
+    t.mouse(Mouse::Move { x: 10, y: 1 });
     let marks = t.marks();
-    assert_eq!(marks[1], Mark::Selected);
+    assert_eq!(marks[0], Mark::Selected);
     assert!(!marks.contains(&Mark::Hovered));
 }
 

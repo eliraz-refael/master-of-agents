@@ -598,6 +598,7 @@ fn the_head_line_at_each_phase() {
                 queued: 0,
                 asking: Vec::new(),
                 auto: true,
+                unread: 0,
             });
             let line = head(&data, &ctx, up, &BTreeSet::new(), new, w);
             assert_eq!(line.animated, up && phase == "thinking", "{phase}");
@@ -825,6 +826,7 @@ fn moa(phase: &str, queued: u32, auto: bool) -> moa_core::publish::MoaRow {
         queued,
         asking: Vec::new(),
         auto,
+        unread: 0,
     }
 }
 
@@ -1765,4 +1767,17 @@ fn a_marked_selection() {
     );
     let screen = panel.screen(&data, &ctx, size);
     insta::assert_snapshot!("selected@40", debug_screen(&screen));
+}
+
+/// moa's inbox at 60 columns: the console in a popup (no frame of its own), the day's feed
+/// under a strip of what needs you (Fix login waits on you, Release notes asks), each a
+/// button to its session, then moa's head line, which says `/stop` cancels.
+#[test]
+fn the_inbox_at_60() {
+    let (data, ctx) = day();
+    let mut panel = Panel::new(View::Console);
+    panel.set_popup(true);
+    let screen = panel.screen(&data, &ctx, Size { w: 60, h: 24 });
+    assert_eq!(screen.title, None);
+    insta::assert_snapshot!("inbox@60", debug_screen(&screen));
 }

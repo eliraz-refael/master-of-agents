@@ -13,7 +13,9 @@ use super::feed::{
     self, body_text, kind, permission_body, plan_body, text_body, tool_body, tool_input,
 };
 use super::wire::{AcpCmd, PermKind, PermOption, StopReason, Update};
-use super::{Asking, Moa, Phase, account, answer, chosen, warn};
+use super::{
+    Asking, Moa, Phase, account, answer, chosen, console_visible, set_unread, unread, warn,
+};
 use crate::Now;
 use crate::asks;
 use crate::change::Change;
@@ -23,6 +25,7 @@ use crate::model::FeedEntry;
 use crate::op::{Done, OpError, PermAnswer};
 use crate::state::{State, Table};
 use crate::tmux::link::log;
+use crate::tmux::toast;
 
 /// What a tool call's row says while it runs; a turn's end that isn't `end_turn`, or moa's
 /// agent going, makes it `cancelled`.
@@ -302,6 +305,30 @@ pub(super) fn ended(
         fx.extend(write(state, tx, rows).unwrap_or_default());
     }
     state.central.written.clear();
+    // moa's words that end with no console on screen are unread until one is. A count that
+    // can't be saved is lost.
+    let words = matches!(
+        (&result, &reply),
+        (Ok(StopReason::EndTurn), Ok(done)) if !done.text.trim().is_empty()
+    );
+    let seen = console_visible(state);
+    if words && turn.counts && !seen {
+        let mut tx = Tx::new(now);
+        let n = unread(state).saturating_add(1);
+        if set_unread(state, &mut tx, n).is_ok() {
+            fold_in(&mut fx, post_commit(state, tx));
+        }
+    }
+    // A reply to the popup that ends with no console on screen toasts: the user asked, then
+    // moved on.
+    if words
+        && turn.from_popup
+        && !seen
+        && let Ok(done) = &reply
+    {
+        let headline = format!("moa answered: {}", toast::first_line(&done.text));
+        toast::push(state, headline);
+    }
     // A turn that failed for its account says so; one that ended well lets it say so again.
     match &result {
         Ok(StopReason::EndTurn) => state.central.account_card = None,
@@ -482,4 +509,60 @@ fn skipped(name: &str) -> Effect {
         LogLevel::Debug,
         format!("moa's agent sent {name}; it isn't kept"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use jiff::tz::TimeZone;
+
+    use super::*;
+    use crate::UtcMs;
+    use crate::central::{Turn, unread};
+    use crate::config::{BrainName, Config};
+
+    /// A turn under way in thread `th-1` that said `Hello`, counted as `counts` says.
+    fn said_hello(counts: bool) -> (State, Now) {
+        let now = Now::at(
+            UtcMs(1_000_000),
+            Duration::from_secs(1),
+            TimeZone::posix("UTC0").unwrap(),
+        );
+        let mut st = State::new(BrainName::default_brain(), Config::default());
+        st.central.phase = Phase::Thinking;
+        st.central.turn = Some(Turn {
+            prompt: 1,
+            message_id: "you-1".into(),
+            thread: "th-1".into(),
+            source: Source::Wake,
+            waiter: None,
+            exited: None,
+            counts,
+            from_popup: false,
+        });
+        let mut tx = Tx::new(&now);
+        let row = new_row(
+            &st,
+            &mut tx,
+            "th-1",
+            kind::MOA,
+            None,
+            text_body("Hello"),
+            None,
+        );
+        st.central.written.insert(row.id, row);
+        (st, now)
+    }
+
+    /// A turn that doesn't count (a wake-up's about what the user is looking at) adds no
+    /// unread reply, even with nobody looking at a console.
+    #[test]
+    fn a_turn_that_doesnt_count_is_not_unread() {
+        for counts in [true, false] {
+            let (mut st, now) = said_hello(counts);
+            ended(&mut st, &now, 1, Ok(StopReason::EndTurn));
+            assert_eq!(unread(&st), u32::from(counts), "{counts}");
+        }
+    }
 }

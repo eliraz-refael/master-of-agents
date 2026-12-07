@@ -581,6 +581,27 @@ fn terminal_idle_hours_parses() {
     );
 }
 
+/// A toast shows for `[ui] toast_seconds` (default 10), whole or fractional; `0` turns toasts
+/// off, and anything but a number of seconds, 0 or more, is refused.
+#[test]
+fn toast_seconds_parses() {
+    let toast = |text: &str| Config::parse(text, home()).map(|c| c.ui.toast_ms);
+    assert_eq!(toast("").unwrap(), 10_000);
+    assert_eq!(Config::default().ui.toast_ms, 10_000);
+    assert_eq!(toast("[ui]\n").unwrap(), 10_000);
+    assert_eq!(toast("[ui]\ntoast_seconds = 0\n").unwrap(), 0);
+    assert_eq!(toast("[ui]\ntoast_seconds = 2.5\n").unwrap(), 2_500);
+    assert_eq!(toast("[ui]\ntoast_seconds = 30\n").unwrap(), 30_000);
+    let refused = "moa.toml: toast_seconds in [ui] must be a number of seconds, 0 or more";
+    for bad in ["-1", "\"x\"", "-0.5", "nan", "inf", "true", "[1]"] {
+        assert_eq!(
+            err(&format!("[ui]\ntoast_seconds = {bad}\n")),
+            refused,
+            "{bad}"
+        );
+    }
+}
+
 /// V11: moa's terminal turns the mouse on unless `[ui] mouse = false`; anything but a boolean
 /// is refused.
 #[test]

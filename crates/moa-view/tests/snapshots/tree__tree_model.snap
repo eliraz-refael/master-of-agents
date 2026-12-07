@@ -2,6 +2,7 @@
 source: crates/moa-view/tests/tree.rs
 expression: "debug_lines(&tree(&data, &ctx, 80))"
 ---
+[brain*]moa  ‹moa›
 [dim]10 sessions · 8 live · 1 asleep · ⠸ 1 working · 1 waiting on you
 [head*]▾ Private  8 · 7 live ⠸  ‹group›
 [group*]├─ ▾ Lantern  3 · 3 live ⠸  ‹group›

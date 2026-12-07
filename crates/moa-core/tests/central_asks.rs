@@ -11,6 +11,7 @@ use common::central::{
 use common::timers;
 use moa_core::UtcMs;
 use moa_core::central::opening::BRIEFED_KEY;
+use moa_core::central::unread;
 use moa_core::central::wire::{AcpCmd, AcpIn, StopReason, Update};
 use moa_core::change::Change;
 use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, handle_checked};
@@ -216,6 +217,16 @@ fn moas_answer_goes_back() {
     );
     // An ask's turn queues no next prompt of its own.
     assert!(prompts_sent(&fx).is_empty(), "{fx:?}");
+}
+
+/// moa's answer to an agent's ask is for the agent, not the user: it's never unread.
+#[test]
+fn an_answer_to_an_ask_isnt_unread() {
+    let (mut r, _) = answering();
+    assert!(!r.st.central().turn.as_ref().unwrap().counts);
+    says(&mut r, T0 + 12 * SEC, "Renewed in May.");
+    turn_ends(&mut r, T0 + 15 * SEC, Ok(StopReason::EndTurn));
+    assert_eq!(unread(&r.st), 0);
 }
 
 /// A9 (d): a turn that ends any other way fails the ask, with the turn's own words.

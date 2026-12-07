@@ -771,7 +771,7 @@ fn event_row() -> impl Strategy<Value = EventRow> {
 }
 
 /// moa's state row: every phase, an odd one, odd threads and reasons, requests waiting, any
-/// count of session reports waiting, and auto on or off.
+/// count of session reports waiting, auto on or off, and any count of unread replies.
 fn moa_row() -> impl Strategy<Value = MoaRow> {
     (
         prop_oneof![
@@ -784,15 +784,19 @@ fn moa_row() -> impl Strategy<Value = MoaRow> {
         // Rows' ids are 1 to 40: some it waits on are drawn, some not.
         vec(-1i64..45, 0..4),
         any::<bool>(),
+        prop_oneof![0u32..5, any::<u32>()],
     )
-        .prop_map(|(phase, thread, why, queued, asking, auto)| MoaRow {
-            phase,
-            thread,
-            why,
-            queued,
-            asking,
-            auto,
-        })
+        .prop_map(
+            |(phase, thread, why, queued, asking, auto, unread)| MoaRow {
+                phase,
+                thread,
+                why,
+                queued,
+                asking,
+                auto,
+                unread,
+            },
+        )
 }
 
 /// The console's data and panel memory: sessions, rows (some paged in, overlapping the

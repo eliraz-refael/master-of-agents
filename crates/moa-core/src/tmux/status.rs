@@ -8,7 +8,7 @@ use super::cmd::Cmd;
 use super::focus::trusted_panes;
 use super::ids::WindowId;
 use super::link::Link;
-use crate::central::console_attached;
+use crate::central::{console_visible, unread};
 use crate::effect::{Effect, TimerKey};
 use crate::live::{DisplayState, display_state};
 use crate::state::State;
@@ -36,20 +36,23 @@ fn colour(s: DisplayState) -> Option<&'static str> {
 }
 
 /// What the status line starts with while moa's agent waits for your answer and no console
-/// would show it.
+/// a user can see would show it.
 const NEEDS_YOU: &str = "#[fg=#ebcb8b,bold]⚠ moa needs you#[nobold]";
 
 /// The status line's summary: a coloured count per live state, most urgent first, after
-/// [`NEEDS_YOU`] while moa's agent waits for an answer no console shows.
+/// [`NEEDS_YOU`] while moa's agent waits for an answer no console a user can see shows, and
+/// after moa's unread replies while there are any.
 pub fn counts_text(state: &State) -> String {
     let mut n: BTreeMap<DisplayState, usize> = BTreeMap::new();
     for s in state.sessions() {
         *n.entry(display_state(s, state.now).0).or_default() += 1;
     }
-    let needs_you = !state.central.asking.is_empty() && !console_attached(state);
+    let needs_you = !state.central.asking.is_empty() && !console_visible(state);
+    let unread = unread(state);
     needs_you
         .then(|| NEEDS_YOU.to_string())
         .into_iter()
+        .chain((unread > 0).then(|| format!("#[fg=#88c0d0]moa {unread}")))
         .chain(n.into_iter().filter_map(|(s, n)| {
             let c = colour(s)?;
             Some(format!("#[fg={c}]{} {n}", s.glyph()))

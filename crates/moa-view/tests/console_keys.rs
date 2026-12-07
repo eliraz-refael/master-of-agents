@@ -3,12 +3,13 @@
 
 use moa_core::UtcMs;
 use moa_core::central::NOT_OFFERED;
+use moa_core::live::DisplayState;
 use moa_core::op::{Done, NoParams, Op};
 use moa_core::panel::View;
 use moa_core::publish::{BarRow, FeedRow, LayoutRow, MoaRow};
 use moa_view::ctx::Ctx;
 use moa_view::data::Data;
-use moa_view::fixture::lantern;
+use moa_view::fixture::{lantern, session};
 use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::line::Line;
@@ -72,6 +73,7 @@ impl C {
             queued: 0,
             asking: Vec::new(),
             auto: true,
+            unread: 0,
         });
         data.touch();
         let mut c = C {
@@ -1899,4 +1901,152 @@ fn copy_takes_a_whole_turns_reply() {
     c.typed("/copy");
     assert!(c.key(Key::Enter).is_empty());
     assert_eq!(c.footer(), "no reply to copy");
+}
+
+/// Tall enough for moa's inbox: its strip, the head line and some feed.
+const INBOX: Size = Size { w: 80, h: 24 };
+
+impl C {
+    /// The console as moa's inbox draws it: in a popup (`--once`), every session idle but
+    /// `waiting`'s, which wait on you, and `asking`'s, which ask you something.
+    fn inbox(rows: Vec<FeedRow>, waiting: &[u8], asking: &[u8]) -> C {
+        let mut c = C::new(rows, INBOX);
+        c.panel.set_popup(true);
+        for (id, row) in c.data.sessions.iter_mut() {
+            let n = (1..=11)
+                .find(|n| session(*n) == *id)
+                .expect("a fixture session");
+            row.display_state = if waiting.contains(&n) {
+                DisplayState::Waiting
+            } else if asking.contains(&n) {
+                DisplayState::Question
+            } else {
+                DisplayState::Idle
+            };
+        }
+        c.data.touch();
+        c.screen();
+        c
+    }
+
+    fn heads(&mut self) -> Vec<String> {
+        self.screen().head.iter().map(text).collect()
+    }
+}
+
+/// Review focus 5: in moa's inbox Esc closes, even while moa thinks, and sends no cancel; a
+/// draft is cleared by the first Esc, which keeps it open. Ctrl-c closes it too. The head
+/// line says `/stop` cancels there. In the cockpit's console Esc while moa thinks still
+/// cancels its turn.
+#[test]
+fn esc_closes_the_inbox_even_while_thinking() {
+    let mut c = C::inbox(vec![row(1, "you", "go")], &[], &[]);
+    c.phase("thinking");
+    assert!(
+        c.head().ends_with("thinking… /stop cancels"),
+        "{}",
+        c.head()
+    );
+    assert_eq!(c.key(Key::Esc), vec![Out::Close]);
+    c.typed("next");
+    assert!(c.key(Key::Esc).is_empty(), "the first Esc clears the draft");
+    assert_eq!(c.input(), "› ask moa, or / for commands");
+    assert_eq!(c.key(Key::Esc), vec![Out::Close]);
+    assert_eq!(c.key(Key::Ctrl('c')), vec![Out::Close]);
+
+    let mut cockpit = C::new(vec![row(1, "you", "go")], SIZE);
+    cockpit.phase("thinking");
+    assert!(cockpit.head().ends_with("thinking… Esc cancels"));
+    assert_eq!(
+        cockpit.key(Key::Esc),
+        vec![Out::Send(Op::ConsoleCancel(NoParams))]
+    );
+}
+
+/// moa's inbox draws, above its head line, a dim `needs you`, then a line for each session
+/// waiting on you or asking you something, most urgent first, at most 5, then `N more`.
+#[test]
+fn the_inbox_strip_lists_what_needs_you() {
+    let mut c = C::inbox(Vec::new(), &[1, 2, 3, 4, 5, 6, 7], &[]);
+    let heads = c.heads();
+    assert_eq!(heads[0], "needs you");
+    let lines: Vec<&String> = heads.iter().filter(|l| l.contains("[↩ answer]")).collect();
+    assert_eq!(lines.len(), 5, "{heads:#?}");
+    assert_eq!(heads[6], "2 more");
+    assert!(
+        heads[7].starts_with("thread "),
+        "the head line after it: {heads:#?}"
+    );
+    let head = &c.screen().head[0];
+    assert_eq!(head.spans[0].tone, moa_view::line::Tone::Dim);
+
+    // None waiting: no strip.
+    let mut c = C::inbox(Vec::new(), &[], &[]);
+    assert_eq!(c.heads().len(), 1, "{:#?}", c.heads());
+    assert!(!c.head().contains("needs you"));
+
+    // Only the popup: the cockpit's console has the tree beside it.
+    let mut c = C::new(Vec::new(), INBOX);
+    assert_eq!(c.heads().len(), 1);
+}
+
+/// A strip button jumps to its session: a click on the first (the most urgent: waiting
+/// comes before asking) or Tab and Enter send its `/focus`, and the inbox closes once moa
+/// says it went. A refused one keeps the inbox open, the refusal in its footer.
+#[test]
+fn a_strip_button_focuses_its_session_and_closes() {
+    let focus = |n: u8| {
+        Out::Send(Op::ConsoleCommand {
+            line: format!("/focus {}", session(n)),
+        })
+    };
+    let mut c = C::inbox(Vec::new(), &[5], &[3]);
+    let screen = c.screen();
+    let heads: Vec<String> = screen.head.iter().map(text).collect();
+    assert!(heads[1].contains("[↩ answer]"), "{heads:#?}");
+    let col = moa_view::text::width(&heads[1][..heads[1].find("[↩ answer]").unwrap()]);
+    let head = screen.geometry.head.unwrap();
+    let x = head.x + u16::try_from(col).unwrap();
+    let outs = c.mouse(Mouse::Click { x, y: head.y + 1 });
+    assert_eq!(outs, vec![focus(5)]);
+    let (tag, _) = c.send(outs);
+    assert_eq!(
+        c.panel.replied(tag, Ok(done("went to it"))),
+        Some(Out::Close)
+    );
+
+    let mut c = C::inbox(Vec::new(), &[5], &[3]);
+    assert!(c.key(Key::Tab).is_empty());
+    assert_eq!(c.key(Key::Enter), vec![focus(5)]);
+
+    let mut c = C::inbox(Vec::new(), &[5], &[3]);
+    assert!(c.key(Key::Tab).is_empty());
+    assert!(c.key(Key::Tab).is_empty());
+    let outs = c.key(Key::Enter);
+    assert_eq!(outs, vec![focus(3)]);
+    let (tag, _) = c.send(outs);
+    let refused = Err("no session matches".to_string());
+    assert_eq!(c.panel.replied(tag, refused), None, "it stays open");
+    assert_eq!(c.footer(), "no session matches");
+}
+
+/// Any `/focus` sent from moa's inbox closes it once it went, a feed's or one typed as well
+/// as the strip's; in the cockpit's console it closes nothing.
+#[test]
+fn any_focus_from_the_inbox_closes_it() {
+    for popup in [true, false] {
+        let mut c = C::inbox(Vec::new(), &[], &[]);
+        c.panel.set_popup(popup);
+        c.typed("/focus Kite");
+        let outs = c.key(Key::Enter);
+        let (tag, op) = c.send(outs);
+        assert_eq!(
+            op,
+            Op::ConsoleCommand {
+                line: "/focus Kite".into()
+            }
+        );
+        let closes = c.panel.replied(tag, Ok(done("went to Kite")));
+        assert_eq!(closes, popup.then_some(Out::Close), "popup: {popup}");
+    }
 }

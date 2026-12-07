@@ -49,6 +49,7 @@ use crate::op::{ConnId, Done, OpError, PermAnswer, ReqId};
 use crate::panel::View;
 use crate::publish::{CoreEvent, MoaRow};
 use crate::state::{Caller, State};
+use crate::tmux::focus::visible_sessions;
 use crate::tmux::link::log;
 use crate::{Now, UtcMs};
 
@@ -119,6 +120,8 @@ pub struct Pending {
     pub reopen_failed: bool,
     /// The brief, for the first prompt of the new thread asked for.
     pub brief: Option<String>,
+    /// It was sent from a popup's console: see [`Turn::from_popup`].
+    pub from_popup: bool,
 }
 
 /// A prompt sent, its row saved with it: moa is answering.
@@ -133,6 +136,12 @@ pub struct Turn {
     pub waiter: Option<Waiter>,
     /// Why moa's agent went away during the turn. Its end may still come after.
     pub exited: Option<String>,
+    /// Its reply counts as unread when it ends with nobody looking at a console. Not for an
+    /// answer to an agent's ask, or a wake-up only about sessions a user is looking at.
+    pub counts: bool,
+    /// It was sent from a popup's console (a `once` panel): its reply toasts when it ends
+    /// with no console on screen, even once the popup has closed.
+    pub from_popup: bool,
 }
 
 /// A permission request of moa's agent that waits for your answer, by its `feed` row's id.
@@ -214,9 +223,9 @@ pub struct Moa {
 }
 
 impl Moa {
-    /// The `state` row of the `feed` topic: `queued` reports wait, and `auto` says whether
-    /// wake-ups read them.
-    pub fn row(&self, queued: u32, auto: bool) -> MoaRow {
+    /// The `state` row of the `feed` topic: `queued` reports wait, `auto` says whether
+    /// wake-ups read them, and `unread` of moa's replies nobody has seen.
+    pub fn row(&self, queued: u32, auto: bool, unread: u32) -> MoaRow {
         let (phase, why) = match &self.phase {
             Phase::Off => ("off", None),
             Phase::Starting => ("starting", None),
@@ -231,6 +240,7 @@ impl Moa {
             queued,
             asking: self.asking.keys().copied().collect(),
             auto,
+            unread,
         }
     }
 
@@ -280,6 +290,11 @@ pub fn send(
         },
     };
     let message_id = (state.deps().new_uuid)(now.wall).to_string();
+    // Recorded now: the popup may close before moa answers.
+    let from_popup = waiter
+        .as_ref()
+        .and_then(|w| state.panels.get(&w.conn))
+        .is_some_and(|p| p.once && p.view == View::Console);
     let moa = &mut state.central;
     moa.prompts += 1;
     moa.pending = Some(Pending {
@@ -291,6 +306,7 @@ pub fn send(
         reopening: false,
         reopen_failed: std::mem::take(&mut moa.reopen_failed),
         brief: None,
+        from_popup,
     });
     let mut fx = match start {
         Some((account, spec)) => {
@@ -479,9 +495,36 @@ pub fn start_new(state: &mut State, conn: ConnId, req: ReqId) -> Vec<Effect> {
     vec![Effect::Reply { conn, req, result }]
 }
 
-/// Whether a console is attached: some registered panel shows [`View::Console`].
-pub fn console_attached(state: &State) -> bool {
-    state.panels.values().any(|p| p.view == View::Console)
+/// Whether a user can see a console: a [`View::Console`] panel in a pane a user client can
+/// see ([`crate::tmux::topology::Topology::visible`]), or a popup's (`once`), which is on
+/// screen while it is open.
+pub fn console_visible(state: &State) -> bool {
+    let consoles = || state.panels.values().filter(|p| p.view == View::Console);
+    if consoles().any(|p| p.once) {
+        return true;
+    }
+    let visible = state.tmux().topology.visible();
+    consoles().any(|p| p.pane.is_some_and(|pane| visible.contains(&pane)))
+}
+
+/// The `meta` key of moa's unread replies: their count, in decimal. Absent when there are
+/// none.
+pub const UNREAD_KEY: &str = "moa.unread";
+
+/// How many of moa's replies ended while no console a user could see was on screen, and
+/// haven't been on screen since.
+pub fn unread(state: &State) -> u32 {
+    state
+        .meta(UNREAD_KEY)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Saves `n` as the unread count, in `tx`.
+pub(crate) fn set_unread(state: &mut State, tx: &mut Tx, n: u32) -> Result<(), OpError> {
+    let key = UNREAD_KEY.to_string();
+    let value = (n > 0).then(|| n.to_string());
+    tx.commit(state, vec![Change::Meta { key, value }])
 }
 
 /// What moa's agent said, from the run the core listens to; any other run's is dropped.
@@ -858,6 +901,8 @@ struct Carried {
     opens: bool,
     /// The items its look block tells ([`look::told`] records them in the same commit).
     looked: look::Looked,
+    /// Its reply counts as unread ([`Turn::counts`]).
+    counts: bool,
 }
 
 /// What prompt `p` carries, other than an ask's ([`Carried`]). What waits goes with it (D1), in
@@ -902,13 +947,20 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     };
     let idle_block = (!idle.is_empty()).then(|| idle::block(state, now, &idle));
     let idle_told = idle.last().map(|t| idle::mark(state, t));
-    // The reports' room is what the other blocks leave of the prompt.
+    // A wake-up's reports end with the sessions a user is looking at.
+    let looking = if wake {
+        reports::looking_at(state)
+    } else {
+        None
+    };
+    // The reports' room is what the other blocks, and that line, leave of the prompt.
     let used: usize = [
         &opening_block,
         &yes_block,
         &due_block,
         &look_block,
         &idle_block,
+        &looking,
     ]
     .into_iter()
     .flatten()
@@ -932,14 +984,25 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
     // The blocks before your text, in D1's order; an automatic prompt is only them.
     let mut blocks: Vec<String> = opening_block.into_iter().chain(yes_block).collect();
     if n > 0 {
-        blocks.push(match automatic {
+        let text = match automatic {
             true => reports::wake_text(state, now, &reports),
             false => reports::prefix_text(state, now, &reports),
+        };
+        blocks.push(match &looking {
+            Some(line) => format!("{text}\n\n{line}"),
+            None => text,
         });
     }
     blocks.extend(due_block);
     blocks.extend(look_block);
     blocks.extend(idle_block);
+    // A wake-up that carries only the reports of sessions a user is looking at tells the
+    // user nothing new: its reply isn't unread.
+    let in_sight = visible_sessions(state);
+    let quiet = wake
+        && n > 0
+        && blocks.len() == 1
+        && reports.iter().all(|r| in_sight.contains(&r.session_id));
     let carried = blocks.join(PART_GAP);
     let mut body = serde_json::Map::new();
     let row_text = if automatic { &carried } else { &p.text };
@@ -971,6 +1034,7 @@ fn waiting(state: &State, now: &Now, p: &Pending) -> Option<Carried> {
         idle_told,
         opens,
         looked,
+        counts: !quiet,
     })
 }
 
@@ -992,6 +1056,8 @@ fn asked(state: &State, now: &Now, id: AskId) -> Option<Carried> {
         idle_told: None,
         opens: false,
         looked: look::Looked::default(),
+        // moa's answer goes to the asking agent, not to the user.
+        counts: false,
     })
 }
 
@@ -1087,6 +1153,8 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
         source: p.source,
         waiter: p.waiter.filter(|w| w.wait),
         exited: None,
+        counts: carried.counts,
+        from_popup: p.from_popup,
     });
     let generation = moa.generation;
     let mut fx = post_commit(state, tx);
