@@ -32,7 +32,8 @@ find any conversation and bring it back into moa, by picking it or by asking moa
 and only in folders an account may use (its `only` list). A private brain never lists work
 conversations, and the other way round. Conversations in temporary folders (`/tmp`,
 `/private/tmp`, `/var/folders`) are hidden: on this machine most of them are moa's own test
-runs and scratch areas.
+runs and scratch areas. The hidden folders are a setting, `[conversations] hide`, with
+those four as its default.
 
 **The index.** For each `<store>/projects/<slot>/<id>.jsonl`, moa keeps:
 - the conversation id and the account;
@@ -45,7 +46,8 @@ runs and scratch areas.
 moa reads only the start of a file: the folder and both titles sit in its first lines, and
 some transcripts are over 100 MB. A file whose size and modified time haven't changed isn't
 read again. A file moa can't make sense of is left out, never a failure. The index is
-refreshed when the daemon starts and each time the picker opens.
+refreshed when the daemon starts and every 30 seconds after: a pass over unchanged files is
+only a directory listing, so the picker is never more than half a minute behind.
 
 **In the picker (`Ctrl-a n`).**
 - The list as it is today stays first: live sessions, terminals, the rest.
