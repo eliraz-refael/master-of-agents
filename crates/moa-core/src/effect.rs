@@ -48,7 +48,8 @@ pub enum TimerKey {
     /// one is due.
     Toast,
     /// When the stores are scanned for conversations again (`conversations`): every
-    /// [`crate::conversations::SCAN_EVERY_MS`], always armed.
+    /// [`crate::conversations::SCAN_EVERY_MS`], armed only while the config has a Claude
+    /// store to scan.
     Conversations,
 }
 
