@@ -363,7 +363,20 @@ impl Panel {
             self.reset_pick();
         }
         self.open = row.sheet;
+        let was = self.ui.spot;
         self.ui.spot = row.spot;
+        // A cursor on the old spot's row follows the spot to its new one. The tree's Enter
+        // focuses the agent in the same chain that swaps it in: the tree loses focus (and
+        // its cursor goes back to the old spot) before the new spot's row arrives.
+        if row.spot != was
+            && self.shown() == View::Tree
+            && !self.typing()
+            && let Some(old) = tree::marked(data, was)
+            && self.selected() == Some(&old)
+            && let Some(new) = tree::marked(data, row.spot)
+        {
+            self.select(&new);
+        }
         changed
     }
 

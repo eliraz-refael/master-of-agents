@@ -1337,7 +1337,8 @@ fn leaving_the_tree_puts_the_cursor_on_the_spot() {
     assert_eq!(got[0].1, Mark::Selected);
     // Already there: nothing changes.
     assert!(!t.panel.blur(&t.data));
-    // The spot moves on: the next leave follows it.
+    // The cursor walks away, and the spot moves on: the next leave follows it.
+    t.char('g');
     spot_row(&mut t, "c7", "%3", Some(OLD_SPIKE));
     t.panel.follow(&t.data, "c7");
     t.panel.screen(&t.data, &t.ctx, SIZE);
@@ -1411,6 +1412,24 @@ fn another_panels_spot_is_not_ours() {
     assert!(bars(&mut t).is_empty());
     assert!(!t.panel.blur(&t.data));
     assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)));
+}
+
+/// Enter swaps another session in and focuses it in one chain: the tree loses focus (its
+/// cursor back on the old spot) before the row names the new spot. The cursor follows it.
+#[test]
+fn a_cursor_on_the_old_spot_follows_the_new_one() {
+    let mut t = spotted(on(OLD_SPIKE), Some(RELEASE_NOTES));
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(RELEASE_NOTES)));
+    spot_row(&mut t, "c7", "%3", Some(OLD_SPIKE));
+    t.panel.follow(&t.data, "c7");
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    // A cursor elsewhere stays where it is.
+    t.char('g');
+    let top = t.panel.selected().cloned();
+    spot_row(&mut t, "c7", "%3", Some(RELEASE_NOTES));
+    t.panel.follow(&t.data, "c7");
+    assert_eq!(t.panel.selected().cloned(), top);
 }
 
 /// Another view and back: the spot the row last said stays.
