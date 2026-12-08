@@ -7,11 +7,21 @@
 //! A *stretch of work* runs from the moment any brain starts working until every brain has
 //! been idle for `idle_minutes`. moa asks (or in `auto` turns the switch on) once at its start,
 //! and turns the switch off at its end.
+//!
+//! [`run`] and [`by_hand`] are the core's side: they feed [`Caffeinate`] after every input and
+//! turn what it says into effects.
 
 use serde::{Deserialize, Serialize};
 
-use crate::UtcMs;
+use crate::central::Phase;
 pub use crate::config::{CaffeinateConfig, CaffeinateMode};
+use crate::effect::{CaffeinateFile, Effect, TimerKey, rearm};
+use crate::live::{DisplayState, display_state};
+use crate::op::{Done, OpError};
+use crate::publish::Topic;
+use crate::state::State;
+use crate::tmux::toast;
+use crate::{Now, UtcMs};
 
 /// The toast when work starts in `ask`.
 pub const TOAST_ASK: &str = "agents are working: keep the machine awake? (Ctrl-a i)";
@@ -21,6 +31,14 @@ pub const TOAST_AUTO: &str = "keeping the machine awake while agents work";
 pub const TOAST_OFF: &str = "agents are idle: the machine may sleep again";
 /// Why the switch can't be turned on: no keep-awake program here.
 pub const UNAVAILABLE: &str = "can't keep this machine awake here";
+/// What `/caffeinate` and `moactl caffeinate` say to a word that isn't one.
+pub const USAGE: &str = "usage: caffeinate [on|off|no]";
+/// What a hand on the switch answers once it is on.
+pub const SAID_ON: &str = "the machine stays awake while agents work";
+/// Once it is off.
+pub const SAID_OFF: &str = "the machine may sleep";
+/// Once "not now" holds.
+pub const SAID_NO: &str = "not now: moa won't ask again until agents are idle";
 
 /// What the shared folder says, as this brain's daemon read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +82,20 @@ pub enum Hand {
     Off,
     /// "Not now", for this stretch of work.
     No,
+}
+
+impl Hand {
+    /// The hand the word after `caffeinate` asks for: none toggles; `on`, `off` and `no` set
+    /// it. Any other word is told [`USAGE`].
+    pub fn from_word(word: Option<&str>) -> Result<Hand, &'static str> {
+        match word {
+            None => Ok(Hand::Toggle),
+            Some("on") => Ok(Hand::On),
+            Some("off") => Ok(Hand::Off),
+            Some("no") => Ok(Hand::No),
+            Some(_) => Err(USAGE),
+        }
+    }
 }
 
 /// What the status line and the inbox show.
@@ -191,6 +223,11 @@ impl Caffeinate {
         Ok(out)
     }
 
+    /// The shared folder has been read once.
+    pub fn read(&self) -> bool {
+        self.seen
+    }
+
     pub fn view(&self) -> CaffeinateView {
         CaffeinateView {
             on: self.shared.on,
@@ -284,4 +321,115 @@ impl Caffeinate {
 
 fn deadline(since: UtcMs, cfg: &CaffeinateConfig) -> UtcMs {
     UtcMs(since.0.saturating_add(cfg.idle_ms))
+}
+
+/// Whether this brain has working agents: a session working, quiet or not, or moa's own turn
+/// under way. A session waiting on you, or asking you something, isn't working.
+fn busy(state: &State) -> bool {
+    state.central.phase == Phase::Thinking
+        || state.sessions().any(|s| {
+            matches!(
+                display_state(s, state.now).0,
+                DisplayState::Working | DisplayState::Quiet
+            )
+        })
+}
+
+/// After every input: the shared folder it read (`read`), the idle deadline that fired
+/// (`fired`), and this brain's work as the input left it, fed to the switch; what it says
+/// added to `fx`, and the status topic published when the view moved since `shown`. This
+/// brain's work counts only once the folder has been read: work under way then starts a
+/// stretch, and asks. After every commit, so the status topic's publish follows the `Persist`.
+pub(crate) fn run(
+    state: &mut State,
+    now: &Now,
+    read: Option<Shared>,
+    fired: bool,
+    shown: &CaffeinateView,
+    fx: &mut Vec<Effect>,
+) {
+    let cfg = state.config().caffeinate;
+    let mut dos = Vec::new();
+    if let Some(s) = read {
+        dos.extend(state.caffeinate.shared(s, &cfg, now.wall));
+    }
+    if fired {
+        dos.extend(state.caffeinate.idle_due(&cfg, now.wall));
+    }
+    if state.caffeinate.read() {
+        let busy = busy(state);
+        dos.extend(state.caffeinate.local(busy, &cfg, now.wall));
+    }
+    carry_out(state, dos, fired, fx);
+    if state.caffeinate.view() != *shown {
+        fx.extend(
+            state
+                .publish_changed(Topic::Status)
+                .map(|m| Effect::Publish(crate::effect::Publish::Model(m))),
+        );
+    }
+}
+
+/// `caffeinate [on|off|no]`: a hand on the switch, its effects added to `fx`. It saves
+/// nothing of the brain's. The answer says the state it leaves.
+pub(crate) fn by_hand(
+    state: &mut State,
+    now: &Now,
+    word: Option<&str>,
+    fx: &mut Vec<Effect>,
+) -> Result<Done, OpError> {
+    let hand = Hand::from_word(word).map_err(|why| OpError(why.into()))?;
+    let cfg = state.config().caffeinate;
+    let dos = state
+        .caffeinate
+        .by_hand(hand, &cfg, now.wall)
+        .map_err(|why| OpError(why.into()))?;
+    carry_out(state, dos, false, fx);
+    let view = state.caffeinate.view();
+    let text = match hand {
+        Hand::No => SAID_NO,
+        _ if view.on => SAID_ON,
+        _ => SAID_OFF,
+    };
+    Ok(Done {
+        text: text.into(),
+        data: serde_json::to_value(&view).unwrap_or_default(),
+    })
+}
+
+/// A reload may have lost the idle timer: it is armed again while the countdown runs.
+pub(crate) fn reload(state: &State) -> Option<Effect> {
+    state.caffeinate_at.map(|at| Effect::SetTimer {
+        key: TimerKey::Caffeinate,
+        at,
+    })
+}
+
+/// `dos` as effects, in order: the shared folder's files, the keep-awake process and the
+/// toasts as they come, and the idle timer once, as the last of them leaves it. A deadline
+/// that `fired` is spent.
+fn carry_out(state: &mut State, dos: Vec<Do>, fired: bool, fx: &mut Vec<Effect>) {
+    let file = |file, present| Effect::CaffeinateFile { file, present };
+    let mut next = if fired { None } else { state.caffeinate_at };
+    for d in dos {
+        match d {
+            Do::WriteOn => fx.push(file(CaffeinateFile::On, true)),
+            Do::RemoveOn => fx.push(file(CaffeinateFile::On, false)),
+            Do::WriteDeclined => fx.push(file(CaffeinateFile::Declined, true)),
+            Do::RemoveDeclined => fx.push(file(CaffeinateFile::Declined, false)),
+            Do::WriteBusy => fx.push(file(CaffeinateFile::Busy, true)),
+            Do::RemoveBusy => fx.push(file(CaffeinateFile::Busy, false)),
+            Do::Hold => fx.push(Effect::KeepAwake(true)),
+            Do::Release => fx.push(Effect::KeepAwake(false)),
+            Do::Toast(headline) => toast::push(state, headline.to_string()),
+            Do::ArmIdle(at) => next = Some(at),
+            Do::CancelIdle => next = None,
+        }
+    }
+    fx.extend(rearm(
+        &mut state.caffeinate_at,
+        TimerKey::Caffeinate,
+        next,
+        fired,
+    ));
 }

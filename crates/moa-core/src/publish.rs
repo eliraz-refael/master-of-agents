@@ -370,7 +370,14 @@ impl State {
             row.insert(word(state), n.into());
         }
         row.insert("key".into(), "counts".into());
-        BTreeMap::from([("counts".to_string(), Value::Object(row))])
+        BTreeMap::from([
+            ("counts".to_string(), Value::Object(row)),
+            // The keep-awake switch: whether it is on, asks, and can be had here.
+            (
+                "caffeinate".to_string(),
+                keyed("caffeinate", &self.caffeinate.view()),
+            ),
+        ])
     }
 
     fn brain_rows(&self) -> BTreeMap<String, Value> {

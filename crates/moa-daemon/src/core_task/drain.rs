@@ -446,7 +446,9 @@ impl Core {
                 | Effect::Log(_)
                 | Effect::TmuxConnect { .. }
                 | Effect::TmuxConf
-                | Effect::ScanConversations { .. } => {}
+                | Effect::ScanConversations { .. }
+                | Effect::CaffeinateFile { .. }
+                | Effect::KeepAwake(_) => {}
             }
         }
         Stepped::Done
@@ -495,6 +497,8 @@ impl Core {
                     }
                 });
             }
+            // Task 3
+            Effect::CaffeinateFile { .. } | Effect::KeepAwake(_) => {}
             _ => {}
         }
     }
@@ -753,5 +757,6 @@ fn kind(input: &Input) -> &'static str {
         Input::LayoutsChanged => "LayoutsChanged",
         Input::InstructionsChanged => "InstructionsChanged",
         Input::Conversations(_) => "Conversations",
+        Input::Caffeinate(_) => "Caffeinate",
     }
 }

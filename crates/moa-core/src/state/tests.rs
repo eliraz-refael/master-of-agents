@@ -177,7 +177,7 @@ fn load_then_publish_builds_every_topic() {
     assert_eq!(keys(Topic::Tasks), ["1", "2"]);
     assert_eq!(keys(Topic::Groups), ["Driftwood"]);
     assert_eq!(keys(Topic::Activity), ["7"]);
-    assert_eq!(keys(Topic::Status), ["counts"]);
+    assert_eq!(keys(Topic::Status), ["caffeinate", "counts"]);
     assert!(keys(Topic::Suggestions).is_empty());
     assert!(keys(Topic::Asks).is_empty());
     assert_eq!(

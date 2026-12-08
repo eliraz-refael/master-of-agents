@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::UtcMs;
 use crate::asks::AsksMem;
+use crate::caffeinate::Caffeinate;
 use crate::central::Moa;
 use crate::change::Change;
 use crate::cockpit::run::CockpitRun;
@@ -483,6 +484,11 @@ pub struct State {
     /// Every conversation the last scan of the stores found, whichever brain's
     /// ([`crate::conversations`]). Kept in memory: a reload keeps it, a restart scans again.
     pub(crate) found: Vec<FoundConversation>,
+    /// The machine-wide keep-awake switch, as this brain sees it ([`crate::caffeinate`]).
+    /// Kept in memory: a restart reads the shared folder again.
+    pub(crate) caffeinate: Caffeinate,
+    /// The idle deadline its timer is armed at, if any, as `sleep_at` is.
+    pub(crate) caffeinate_at: Option<UtcMs>,
 }
 
 impl State {
@@ -545,6 +551,8 @@ impl State {
             upgrade: None,
             notice: None,
             found: Vec::new(),
+            caffeinate: Caffeinate::default(),
+            caffeinate_at: None,
         }
     }
 

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::json;
 
+use crate::caffeinate::{self, Hand};
 use crate::model::SuggestionAction;
 use crate::op::{Done, NoParams, Op, PermAnswer};
 use crate::ops::suggestions::split;
@@ -59,6 +60,10 @@ pub const COMMANDS: &[Command] = &[
         "[on|off|HOURS]: idle sessions go to sleep after HOURS",
     ),
     shown("account", "[NAME]: switch moa to another of your accounts"),
+    shown(
+        "caffeinate",
+        "[on|off|no]: keep the machine awake while agents work",
+    ),
     shown("suggestions", "moa's open suggestions"),
     shown("setup", "track your accounts' sessions (later)"),
     shown("copy", "[N]: copy moa's last reply (or the Nth from last)"),
@@ -163,6 +168,17 @@ fn parse_with(line: &str, cwd: Option<&Path>, deps: &Deps, button: bool) -> Resu
             commands: args,
             user: true,
         })),
+        // The strip's buttons send `on` and `no`. A word that isn't one is told so here, so
+        // a button that can't run isn't set.
+        "caffeinate" => {
+            let to = match args.as_slice() {
+                [] => None,
+                [word] => Some(word.clone()),
+                _ => return Err(caffeinate::USAGE.into()),
+            };
+            Hand::from_word(to.as_deref())?;
+            Ok(Parsed::Run(Op::Caffeinate { to }))
+        }
         // A permission card's buttons send it.
         "permission" => match permission_args(&args) {
             Some((id, answer)) => Ok(Parsed::Run(Op::ConsolePermission {

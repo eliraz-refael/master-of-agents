@@ -51,12 +51,15 @@ pub enum TimerKey {
     /// [`crate::conversations::SCAN_EVERY_MS`], armed only while the config has a Claude
     /// store to scan.
     Conversations,
+    /// When every brain has been idle long enough for the keep-awake switch to turn off
+    /// ([`crate::caffeinate`]). Armed only while that countdown runs.
+    Caffeinate,
 }
 
 /// Timer `key`, armed at `armed`, at its next deadline `next`: set, or cancelled when there
 /// is none, but only when that changed or when this input is the timer firing (`fired`: the
 /// scheduler has forgotten it). `armed` becomes `next`. Sleep's, the terminals', the
-/// wake-up's, the watchdog's and the asks' timers are kept this way.
+/// wake-up's, the watchdog's, the asks' and the keep-awake switch's timers are kept this way.
 pub(crate) fn rearm(
     armed: &mut Option<UtcMs>,
     key: TimerKey,
@@ -121,6 +124,19 @@ pub enum Input {
     /// What a scan of the stores found ([`Effect::ScanConversations`]): every conversation
     /// in them, whichever brain's it is ([`crate::conversations`]).
     Conversations(Vec<crate::model::FoundConversation>),
+    /// The keep-awake switch's shared folder, as the daemon read it ([`crate::caffeinate`]).
+    Caffeinate(crate::caffeinate::Shared),
+}
+
+/// A file in the keep-awake switch's shared folder, `<state dir>/caffeinate/`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaffeinateFile {
+    /// `on`: the switch is on.
+    On,
+    /// `declined`: "not now" holds for this stretch of work.
+    Declined,
+    /// `busy/<brain>`: this brain has working agents. It holds the daemon's pid.
+    Busy,
 }
 
 /// What the tmux link reports. `conn` numbers the link's connections; anything from an
@@ -265,11 +281,21 @@ pub enum Effect {
     ScanConversations {
         stores: Vec<PathBuf>,
     },
+    /// Writes (`present`) or removes `file` in the keep-awake switch's shared folder
+    /// ([`crate::caffeinate`]). It is the machine's, not the brain's saved state, so it runs at
+    /// once.
+    CaffeinateFile {
+        file: CaffeinateFile,
+        present: bool,
+    },
+    /// Starts (`true`) or stops the program that keeps the machine awake. At once, as
+    /// [`Effect::CaffeinateFile`] is.
+    KeepAwake(bool),
 }
 
 impl Effect {
-    /// Timers, logs, scans, the link's plumbing and moa's agent's commands but a prompt don't
-    /// wait for a commit; everything else does. The plumbing reveals nothing about saved
+    /// Timers, logs, scans, the keep-awake switch, the link's plumbing and moa's agent's
+    /// commands but a prompt don't wait for a commit; everything else does. The plumbing reveals nothing about saved
     /// state, and held behind a failed commit it would be lost while the link waits for its
     /// answer.
     /// An `open`'s new window is not plumbing: the agent it starts sends events for a
@@ -285,6 +311,8 @@ impl Effect {
                 | Effect::TmuxConnect { .. }
                 | Effect::TmuxConf
                 | Effect::ScanConversations { .. }
+                | Effect::CaffeinateFile { .. }
+                | Effect::KeepAwake(_)
                 | Effect::Tmux {
                     token: Some(
                         TmuxToken::Refresh

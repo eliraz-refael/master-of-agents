@@ -39,9 +39,13 @@ fn colour(s: DisplayState) -> Option<&'static str> {
 /// a user can see would show it.
 const NEEDS_YOU: &str = "#[fg=#ebcb8b,bold]⚠ moa needs you#[nobold]";
 
+/// What the status line shows while the keep-awake switch is on ([`crate::caffeinate`]).
+const CUP: &str = "#[fg=#ebcb8b]☕";
+
 /// The status line's summary: a coloured count per live state, most urgent first, after
 /// [`NEEDS_YOU`] while moa's agent waits for an answer no console a user can see shows, and
-/// after moa's unread replies while there are any.
+/// after moa's unread replies while there are any, and after [`CUP`] while the keep-awake
+/// switch is on.
 pub fn counts_text(state: &State) -> String {
     let mut n: BTreeMap<DisplayState, usize> = BTreeMap::new();
     for s in state.sessions() {
@@ -53,6 +57,7 @@ pub fn counts_text(state: &State) -> String {
         .then(|| NEEDS_YOU.to_string())
         .into_iter()
         .chain((unread > 0).then(|| format!("#[fg=#88c0d0]moa {unread}")))
+        .chain(state.caffeinate.view().on.then(|| CUP.to_string()))
         .chain(n.into_iter().filter_map(|(s, n)| {
             let c = colour(s)?;
             Some(format!("#[fg={c}]{} {n}", s.glyph()))
