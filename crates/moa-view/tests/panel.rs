@@ -1034,6 +1034,7 @@ fn panels_row(key: &str, view: View, managed: bool) -> Data {
             view,
             managed,
             sheet: None,
+            spot: None,
         },
     );
     data

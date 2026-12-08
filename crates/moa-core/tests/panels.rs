@@ -14,7 +14,7 @@ use moa_core::effect::{Down, Effect, Input, LogLevel, Publish, TmuxIn, TmuxToken
 use moa_core::model::{Activity, AgentKind, Lifecycle, Location, PaneBinding, Session, SessionId};
 use moa_core::op::{ConnId, Done, Op, OpError};
 use moa_core::panel::View;
-use moa_core::publish::{BrainRow, FOLDED_KEY, Model, Topic, folded};
+use moa_core::publish::{BrainRow, FOLDED_KEY, Model, PanelRow, Topic, folded};
 use moa_core::state::{Deps, State};
 use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::{ClientName, Generation, PaneId};
@@ -1505,4 +1505,114 @@ fn a_popup_registers_without_a_tab() {
         published_panels(&st),
         json!({"c7": {"key": "c7", "pane": null, "view": "picker", "managed": false}})
     );
+}
+
+// --- Each panel is told which session its window's spot shows ---
+
+/// A brain with sessions A and B, live and bound to `%7` and `%8`, the link up, and conn 7
+/// the tree panel on `%3`.
+fn spot_brain() -> (TypicalBrain, State) {
+    let b = TypicalBrain::new();
+    let mut snapshot = b.snapshot();
+    snapshot
+        .sessions
+        .extend([session(A, Lifecycle::Live), session(B, Lifecycle::Live)]);
+    snapshot
+        .pane_bindings
+        .extend([binding(A, "%7", true), binding(B, "%8", true)]);
+    let st = with_panel(&b, deps(&b), snapshot);
+    (b, st)
+}
+
+/// The `spot` of panel `key`'s row in `m`'s `panels` (`null` when absent).
+fn spot_of(m: &Model, key: &str) -> Value {
+    m.topics[&Topic::Panels][key]
+        .get("spot")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The tree in the cockpit, beside Lantern's agent in the spot: its row names that session.
+#[test]
+fn a_panel_row_names_its_windows_spot_session() {
+    let (b, mut st) = spot_brain();
+    let tree = "P %3 @1 $0 1 1 0 1  0 tree".to_string();
+    let spot = format!("P %7 @1 $0 0 1 0 1 {A} 0 agent");
+    link_listed(&b, &mut st, &[tree, spot]);
+    assert_eq!(spot_of(&st.model(), "c7"), json!(A));
+}
+
+/// Two windows, each with a tree beside an agent in its spot (the cockpit, and a sheet's
+/// window): each tree's row names its own window's spot, never the other's.
+#[test]
+fn two_cockpits_each_name_their_own_spot() {
+    let (b, mut st) = spot_brain();
+    send_on(&b, &mut st, 8, 1, panel(Some("%4"), Some(View::Tree)));
+    let lines = [
+        "P %3 @1 $0 1 1 0 1  0 tree".to_string(),
+        format!("P %7 @1 $0 0 1 0 1 {A} 0 agent"),
+        "P %4 @2 $0 1 0 0 0  0 tree".to_string(),
+        format!("P %8 @2 $0 0 0 0 0 {B} 0 agent"),
+    ];
+    link_listed(&b, &mut st, &lines);
+    let m = st.model();
+    assert_eq!(spot_of(&m, "c7"), json!(A));
+    assert_eq!(spot_of(&m, "c8"), json!(B));
+}
+
+/// The empty slot in the spot: no session, and the row has no `spot` at all. A window with
+/// no spot is the same.
+#[test]
+fn an_empty_slot_names_none() {
+    let (b, mut st) = spot_brain();
+    let tree = "P %3 @1 $0 1 1 0 1  0 tree".to_string();
+    let slot = "P %9 @1 $0 0 1 0 1  0 empty-slot".to_string();
+    link_listed(&b, &mut st, &[tree.clone(), slot]);
+    let row = &st.model().topics[&Topic::Panels]["c7"];
+    assert!(row.get("spot").is_none(), "{row}");
+
+    let (b, mut st) = spot_brain();
+    link_listed(&b, &mut st, &[tree]);
+    let row = &st.model().topics[&Topic::Panels]["c7"];
+    assert!(row.get("spot").is_none(), "{row}");
+}
+
+/// A listing that puts another session in the spot republishes the panel's row with it; one
+/// that leaves the spot as it was publishes nothing for `panels`.
+#[test]
+fn the_panels_topic_republishes_when_the_spot_changes() {
+    let (b, mut st) = spot_brain();
+    let tree = "P %3 @1 $0 1 1 0 1  0 tree".to_string();
+    let a_in_spot = format!("P %7 @1 $0 0 1 0 1 {A} 0 agent");
+    let b_tab = format!("P %8 @5 $0 1 0 0 0 {B} 0 ");
+    link_listed(&b, &mut st, &[tree.clone(), a_in_spot, b_tab]);
+    assert_eq!(spot_of(&st.model(), "c7"), json!(A));
+
+    // Lantern B swapped into the spot, A to B's old tab.
+    let b_in_spot = format!("P %8 @1 $0 0 1 0 1 {B} 0 agent");
+    let a_tab = format!("P %7 @5 $0 1 0 0 0 {A} 0 ");
+    let fx = link_listed(
+        &b,
+        &mut st,
+        &[tree.clone(), b_in_spot.clone(), a_tab.clone()],
+    );
+    let spots: Vec<Value> = models(&fx).iter().map(|m| spot_of(m, "c7")).collect();
+    assert!(spots.contains(&json!(B)), "{fx:?}");
+    assert_eq!(spot_of(&st.model(), "c7"), json!(B));
+
+    // A shell opened in another tab: the spot hasn't moved, `panels` isn't republished.
+    let before = st.model().topics[&Topic::Panels].clone();
+    let shell = "P %20 @6 $0 1 0 0 0  0 ".to_string();
+    let fx = link_listed(&b, &mut st, &[tree, b_in_spot, a_tab, shell]);
+    for m in models(&fx) {
+        assert!(Arc::ptr_eq(&m.topics[&Topic::Panels], &before), "{fx:?}");
+    }
+}
+
+/// An older daemon's panel row has no `spot`: it reads as none.
+#[test]
+fn an_older_daemons_panel_row_reads_as_no_spot() {
+    let row: PanelRow =
+        serde_json::from_value(json!({"pane": "%3", "view": "tree", "managed": true})).unwrap();
+    assert_eq!(row.spot, None);
 }

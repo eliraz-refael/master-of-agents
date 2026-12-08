@@ -96,6 +96,9 @@ pub(crate) const MOA: &str = "moa";
 /// The hidden session where panels wait, parked.
 pub(crate) const HIDDEN: &str = "_moa";
 
+/// The `@moa_view` of the agent in the spot.
+pub(crate) const AGENT: &str = "agent";
+
 /// What [`Topology::sessions_of`] gives a window the lists don't hold.
 static NO_SESSIONS: BTreeSet<TmuxSessionId> = BTreeSet::new();
 
@@ -617,6 +620,14 @@ impl Topology {
     /// The moa session a pane was tagged with (`@moa_session`), if any.
     pub fn moa_session(&self, p: PaneId) -> Option<SessionId> {
         self.moa_sessions.get(&p).copied()
+    }
+
+    /// The session in window `w`'s agent spot: that of its pane tagged `@moa_view` `agent`
+    /// and `@moa_session`. None for an empty slot, or a window with no spot.
+    pub fn spot_session(&self, w: WindowId) -> Option<SessionId> {
+        self.panes_in(w)
+            .filter(|p| self.view_of(*p) == Some(AGENT))
+            .find_map(|p| self.moa_session(p))
     }
 
     /// The active pane of the window a user client is looking at.

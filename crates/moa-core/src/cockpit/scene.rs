@@ -4,10 +4,7 @@ use crate::model::SessionId;
 use crate::panel::View;
 use crate::tmux::ids::{PaneId, WindowId};
 use crate::tmux::topology::Topology;
-pub(crate) use crate::tmux::topology::{HIDDEN, MOA};
-
-/// The `@moa_view` of the agent in the spot.
-pub(crate) const AGENT: &str = "agent";
+pub(crate) use crate::tmux::topology::{AGENT, HIDDEN, MOA};
 
 /// What a pane is to the cockpit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

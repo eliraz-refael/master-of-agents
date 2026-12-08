@@ -152,6 +152,7 @@ fn a_reconnect_sends_the_view_it_last_followed() {
             view: View::Status,
             managed: true,
             sheet: None,
+            spot: None,
         },
     );
     assert!(panel.follow(&data, "c7"));
