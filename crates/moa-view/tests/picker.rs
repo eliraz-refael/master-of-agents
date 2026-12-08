@@ -1179,6 +1179,7 @@ fn row(t: &mut T, managed: bool, sheet: Option<i64>) {
             view: View::Picker,
             managed,
             sheet,
+            spot: None,
         },
     );
     t.panel.follow(&t.data, "c7");

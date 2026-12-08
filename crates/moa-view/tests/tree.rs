@@ -283,3 +283,113 @@ fn moa_s_row_opens_the_inbox() {
     let click = Mouse::Click { x: b.x, y: b.y };
     assert_eq!(panel.mouse(click, &data, &ctx, size).out, vec![Out::Inbox]);
 }
+
+/// The tree with `spot` as the session in its window's agent spot.
+fn tree_with_spot(data: &Data, ctx: &Ctx, spot: Option<moa_core::model::SessionId>) -> Vec<Line> {
+    let ui = ViewUi {
+        spot,
+        ..ViewUi::default()
+    };
+    views::tree::build(data, ctx, &ui, 80)
+}
+
+/// The lines whose first column holds the spot's bar.
+fn marked(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| l.text().starts_with('▌'))
+        .map(Line::text)
+        .collect()
+}
+
+/// The session in the spot gets a bar in the accent tone in its first column, in place of
+/// its guide; its own text and tone stay. No spot marks nothing.
+#[test]
+fn the_spot_session_is_marked_whatever_the_cursor() {
+    let (data, ctx) = lantern();
+    assert!(marked(&tree_with_spot(&data, &ctx, None)).is_empty());
+    let plain = tree(&data, &ctx, 80);
+    let lines = tree_with_spot(&data, &ctx, Some(session(3)));
+    assert_eq!(marked(&lines).len(), 1, "{}", debug_lines(&lines));
+    let line = line_with(&lines, "Release notes");
+    let was = line_with(&plain, "Release notes");
+    assert!(
+        line.text().starts_with("▌  ├─ ? Release notes"),
+        "{:?}",
+        line.text()
+    );
+    assert_eq!(text::width(&line.text()), text::width(&was.text()));
+    assert_eq!(line.spans[0].text, "▌");
+    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!(
+        (line.spans[1].tone, line.spans[1].bold),
+        (was.spans[0].tone, was.spans[0].bold)
+    );
+    assert_eq!(line.item, Some(Item::Session(session(3))));
+    // Every other line is as it was.
+    for (got, want) in lines.iter().zip(&plain) {
+        if got.item != Some(Item::Session(session(3))) {
+            assert_eq!(got, want);
+        }
+    }
+    // An archived session isn't listed: nothing is marked.
+    let mut gone = data.clone();
+    let mut row = serde_json::to_value(&gone.sessions[&session(3)]).expect("a row");
+    row["key"] = serde_json::json!(session(3).to_string());
+    row["display_state"] = serde_json::json!("archived");
+    gone.upsert(Topic::Sessions, vec![row]);
+    assert!(marked(&tree_with_spot(&gone, &ctx, Some(session(3)))).is_empty());
+}
+
+/// A spot hidden in a collapsed group marks the outermost collapsed group it is under.
+#[test]
+fn a_spot_in_a_collapsed_group_marks_the_group() {
+    let (mut data, ctx) = lantern();
+    data.brain.as_mut().expect("a brain row").folded = vec!["Private/Kite".to_string()];
+    data.touch();
+    let lines = tree_with_spot(&data, &ctx, Some(session(3)));
+    assert_eq!(marked(&lines), vec!["▌─ ▸ Kite  3 · 2 live".to_string()]);
+    let line = line_with(&lines, "Kite");
+    assert_eq!(line.item, Some(Item::Group("Private/Kite".to_string())));
+    assert_eq!(line.spans[0].tone, Tone::Head);
+
+    // Both folded: the top one. Its bar takes column 0 and its `▸` moves into the blank
+    // after it, so the name stays where it was.
+    data.brain.as_mut().expect("a brain row").folded =
+        vec!["Private/Kite".to_string(), "Private".to_string()];
+    data.touch();
+    let plain = tree(&data, &ctx, 80);
+    let lines = tree_with_spot(&data, &ctx, Some(session(3)));
+    assert_eq!(marked(&lines), vec!["▌▸Private  8 · 7 live ⠸".to_string()]);
+    let was = line_with(&plain, "Private");
+    let line = line_with(&lines, "Private");
+    assert!(line.text().contains('▸'), "the fold glyph stays");
+    assert_eq!(text::width(&line.text()), text::width(&was.text()));
+    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!(
+        (line.spans[1].tone, line.spans[1].bold),
+        (was.spans[0].tone, was.spans[0].bold)
+    );
+    assert_eq!(
+        line_with(&lines, "Private").item,
+        Some(Item::Group("Private".to_string()))
+    );
+}
+
+/// The bar fits any width the tree is built at.
+#[test]
+fn the_spots_bar_fits_any_width() {
+    let (data, ctx) = lantern();
+    let ui = ViewUi {
+        spot: Some(session(3)),
+        ..ViewUi::default()
+    };
+    for width in [0u16, 1, 2, 5, 10, 33, 200] {
+        for line in views::tree::build(&data, &ctx, &ui, width) {
+            assert!(
+                text::width(&line.text()) <= usize::from(width),
+                "{width}: {line:?}"
+            );
+        }
+    }
+}

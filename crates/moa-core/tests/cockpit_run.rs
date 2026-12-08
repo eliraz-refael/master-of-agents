@@ -1433,6 +1433,90 @@ fn the_terminal_key_follows_the_swap_at_once() {
     assert_eq!(argv[at + 1], "/r/work/a");
 }
 
+/// The `spot` of the panel's `panels` row (conn 1) in each model `fx` publishes (`null`
+/// when absent).
+fn published_spots(fx: &[Effect]) -> Vec<serde_json::Value> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Publish(Publish::Model(m)) => Some(
+                m.topics[&Topic::Panels]["c1"]
+                    .get("spot")
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tree's `panels` row follows the spot as each swap's `Ok` comes, before any listing:
+/// the empty slot, then Lantern, then Kite. A focus that leaves the spot as it was publishes
+/// nothing for `panels`.
+#[test]
+fn a_swap_into_the_spot_republishes_the_panels_spot() {
+    let mut st = with_agents(&focus_and_tabs());
+    send(
+        &mut st,
+        9,
+        Op::UiPanel {
+            pane: Some("%2".into()),
+            view: Some(View::Tree),
+            placed: false,
+            once: false,
+        },
+    );
+    assert_eq!(
+        st.model().topics[&Topic::Panels]["c1"].get("spot"),
+        None,
+        "the empty slot in the spot"
+    );
+
+    let n = the_listing(&focus(&mut st, 1, L));
+    let (n, _) = the_chain(&feed(&mut st, answer(n, lists(&focus_and_tabs(), true))));
+    let fx = feed(&mut st, answer(n, vec![Ok(Vec::new())]));
+    assert_eq!(
+        published_spots(&fx).last(),
+        Some(&serde_json::json!(L)),
+        "{fx:?}"
+    );
+
+    // Kite swapped in, Lantern back to the tab Kite leaves.
+    let mut panes = focus_built();
+    panes[3] = agent_spot(9, L);
+    panes.push(parked(5, "empty-slot"));
+    panes.push(agent_tab(8, K));
+    let n = the_listing(&focus(&mut st, 2, K));
+    let (n, chain) = the_chain(&feed(&mut st, answer(n, lists(&panes, true))));
+    assert_eq!(chain[0], "swap-pane -d -s %8 -t %9");
+    let fx = feed(&mut st, answer(n, vec![Ok(Vec::new())]));
+    assert_eq!(
+        published_spots(&fx).last(),
+        Some(&serde_json::json!(K)),
+        "{fx:?}"
+    );
+
+    // Kite again: it is already in the spot, so `panels` isn't published.
+    let mut panes = focus_built();
+    panes[3] = agent_spot(8, K);
+    panes.push(parked(5, "empty-slot"));
+    panes.push(agent_tab(9, L));
+    let before = st.model().topics[&Topic::Panels].clone();
+    let n = the_listing(&focus(&mut st, 3, K));
+    let fx = feed(&mut st, answer(n, lists(&panes, true)));
+    let (n, chain) = the_chain(&fx);
+    assert_eq!(chain, selects("%8"));
+    let mut fxs = fx;
+    fxs.extend(feed(&mut st, answer(n, vec![Ok(Vec::new())])));
+    for e in &fxs {
+        if let Effect::Publish(Publish::Model(m)) = e {
+            assert!(
+                std::sync::Arc::ptr_eq(&m.topics[&Topic::Panels], &before),
+                "{fxs:?}"
+            );
+        }
+    }
+}
+
 /// Another agent in the spot goes back to the tab the newcomer leaves, named by its title,
 /// and loses the spot's tags.
 #[test]

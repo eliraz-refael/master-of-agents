@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{Project, ProjectStatus, TaskStatus};
+use moa_core::model::{Project, ProjectStatus, SessionId, TaskStatus};
 use moa_core::op::{Answer, Done, Op, TaskSet};
 use moa_core::panel::View;
 
@@ -328,22 +328,29 @@ impl Panel {
 
     /// Shows another view, from its top, with nothing asked or said and nothing the console
     /// kept. Whether moa manages the panel, whether it is a popup, and what its row last said
-    /// of its tab and its sheet's open stay as they are.
+    /// of its tab, its sheet's open and its window's spot stay as they are.
     pub fn set_view(&mut self, view: View) {
         if view != self.view {
             let (managed, popup, in_tab, open) = (self.managed, self.popup, self.in_tab, self.open);
+            let spot = self.ui.spot;
             *self = Panel::new(view);
             self.managed = managed;
             self.popup = popup;
             self.in_tab = in_tab;
             self.open = open;
+            self.ui.spot = spot;
         }
+    }
+
+    /// The session in the agent spot of the panel's window, as its own row last said.
+    pub fn spot(&self) -> Option<SessionId> {
+        self.ui.spot
     }
 
     /// Follows the panel's own `panels` row (`key`, from `ui.panel`'s reply): the view moa
     /// gives it, and whether moa manages it (L8); for a sheet, its open (S9), a new one of
-    /// which starts it afresh. A row for another key, or none, changes nothing. True when
-    /// the view changed.
+    /// which starts it afresh; the session in its window's agent spot, which the tree marks.
+    /// A row for another key, or none, changes nothing. True when the view changed.
     pub fn follow(&mut self, data: &Data, key: &str) -> bool {
         let Some(row) = data.panels.get(key) else {
             return false;
@@ -356,6 +363,20 @@ impl Panel {
             self.reset_pick();
         }
         self.open = row.sheet;
+        let was = self.ui.spot;
+        self.ui.spot = row.spot;
+        // A cursor on the old spot's row follows the spot to its new one. The tree's Enter
+        // focuses the agent in the same chain that swaps it in: the tree loses focus (and
+        // its cursor goes back to the old spot) before the new spot's row arrives.
+        if row.spot != was
+            && self.shown() == View::Tree
+            && !self.typing()
+            && let Some(old) = tree::marked(data, was)
+            && self.selected() == Some(&old)
+            && let Some(new) = tree::marked(data, row.spot)
+        {
+            self.select(&new);
+        }
         changed
     }
 
@@ -661,9 +682,20 @@ impl Panel {
             .and_then(|i| self.lines[i].item.clone())
     }
 
-    /// Focus left the panel: the hover mark goes. True when there was one.
-    pub fn blur(&mut self) -> bool {
-        self.hover.take().is_some()
+    /// Focus left the panel: the hover mark goes, and the tree's cursor goes back to the row
+    /// marking the session in the spot ([`tree::marked`]), unless a prompt or a y/N question
+    /// is open under it; the view follows it there, even when the cursor was already on it
+    /// (the wheel may have scrolled it away). With no spot the cursor stays. True when
+    /// either changed.
+    pub fn blur(&mut self, data: &Data) -> bool {
+        let hovered = self.hover.take().is_some();
+        let back = self.shown() == View::Tree && !self.typing();
+        let moved = back
+            && tree::marked(data, self.ui.spot).is_some_and(|item| {
+                let stays = self.selected() == Some(&item) && self.list.tracking;
+                self.select(&item) && !stays
+            });
+        hovered || moved
     }
 
     /// Whether a prompt is being answered: the footer is its editor, and the terminal's

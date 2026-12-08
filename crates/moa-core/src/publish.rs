@@ -105,6 +105,10 @@ pub struct PanelRow {
     /// open changes; `None` (absent) while it is closed, and for every other panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<i64>,
+    /// The session in the agent spot of this row's tab's window; `None` (absent) for an
+    /// empty slot, a window with no spot, a panel with no tab, and in an older daemon's rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<SessionId>,
 }
 
 /// A `layouts` row (key: its name): its place in the layouts' order (the rows are by name),
@@ -404,6 +408,10 @@ impl State {
                     view: reg.view,
                     managed: reg.managed,
                     sheet: reg.pane.and_then(|p| self.sheets.get(&p).copied()),
+                    spot: reg.pane.and_then(|p| {
+                        let topology = &self.tmux.topology;
+                        topology.spot_session(topology.window_of(p)?)
+                    }),
                 };
                 let v = keyed(&key, &row);
                 (key, v)

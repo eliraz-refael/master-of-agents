@@ -706,9 +706,9 @@ fn focus_out_clears_the_hover_mark() {
         x: 10,
         y: RELEASE_ROW,
     });
-    assert!(t.panel.blur());
+    assert!(t.panel.blur(&t.data));
     assert!(!t.marks().contains(&Mark::Hovered));
-    assert!(!t.panel.blur());
+    assert!(!t.panel.blur(&t.data));
 }
 
 #[test]
@@ -1034,6 +1034,7 @@ fn panels_row(key: &str, view: View, managed: bool) -> Data {
             view,
             managed,
             sheet: None,
+            spot: None,
         },
     );
     data
@@ -1254,4 +1255,188 @@ fn a_click_on_a_button_presses_it() {
         let handled = panel.mouse(Mouse::Click { x, y }, &data, &ctx, SIZE);
         assert!(handled.out.is_empty(), "x {x}");
     }
+}
+
+// ---------- The spot ----------
+
+/// Puts a `panels` row for `key` (its tab `pane`) saying `spot` is in its window's agent
+/// spot into the tree's data.
+fn spot_row(t: &mut T, key: &str, pane: &str, spot: Option<u8>) {
+    t.data.panels.insert(
+        key.to_string(),
+        PanelRow {
+            pane: Some(pane.into()),
+            view: View::Tree,
+            managed: true,
+            sheet: None,
+            spot: spot.map(session),
+        },
+    );
+    t.data.touch();
+}
+
+/// The tree panel `c7` (in tab `%3`) with `item` selected, its row saying `spot` is in its
+/// window's agent spot.
+fn spotted(item: Item, spot: Option<u8>) -> T {
+    let mut t = T::on(item);
+    spot_row(&mut t, "c7", "%3", spot);
+    t.panel.follow(&t.data, "c7");
+    t.panel.screen(&t.data, &t.ctx, SIZE);
+    t
+}
+
+/// The body lines that carry the spot's bar.
+fn bars(t: &mut T) -> Vec<(String, Mark)> {
+    let screen = t.panel.screen(&t.data, &t.ctx, SIZE);
+    screen
+        .body
+        .into_iter()
+        .filter(|(l, _)| l.spans.first().is_some_and(|s| s.text == "▌"))
+        .map(|(l, m)| (l.text(), m))
+        .collect()
+}
+
+#[test]
+fn the_spot_session_is_marked_whatever_the_cursor() {
+    let mut t = spotted(on(FIX_LOGIN), Some(RELEASE_NOTES));
+    assert_eq!(t.panel.spot(), Some(session(RELEASE_NOTES)));
+    let got = bars(&mut t);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].0.contains("Release notes"));
+    assert_eq!(got[0].1, Mark::Plain, "the cursor is elsewhere");
+    assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)));
+    // The cursor walks onto it and past it: the bar stays where it is.
+    t.char('j');
+    t.char('j');
+    t.char('j');
+    t.char('j');
+    let got = bars(&mut t);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].0.contains("Release notes"));
+}
+
+#[test]
+fn a_spot_in_a_collapsed_group_marks_the_group() {
+    let mut t = spotted(on(FIX_LOGIN), Some(RELEASE_NOTES));
+    t.data.brain.as_mut().expect("a brain row").folded = vec!["Private/Kite".to_string()];
+    t.data.touch();
+    let got = bars(&mut t);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].0.starts_with("▌─ ▸ Kite"), "{got:?}");
+    // Leaving puts the cursor on the group.
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&group("Private/Kite")));
+}
+
+#[test]
+fn leaving_the_tree_puts_the_cursor_on_the_spot() {
+    let mut t = spotted(on(FIX_LOGIN), Some(RELEASE_NOTES));
+    assert!(t.panel.blur(&t.data), "the cursor moved");
+    assert_eq!(t.panel.selected(), Some(&on(RELEASE_NOTES)));
+    let got = bars(&mut t);
+    assert_eq!(got[0].1, Mark::Selected);
+    // Already there: nothing changes.
+    assert!(!t.panel.blur(&t.data));
+    // The cursor walks away, and the spot moves on: the next leave follows it.
+    t.char('g');
+    spot_row(&mut t, "c7", "%3", Some(OLD_SPIKE));
+    t.panel.follow(&t.data, "c7");
+    t.panel.screen(&t.data, &t.ctx, SIZE);
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+}
+
+/// The cursor is already on the spot but its row is off screen (the wheel stopped the view
+/// following the cursor, then the panel shrank): leaving scrolls it back into view.
+#[test]
+fn leaving_brings_an_off_screen_spot_into_view() {
+    let tall = Size { w: 80, h: 30 };
+    let short = Size { w: 80, h: 10 };
+    let mut t = spotted(on(FIX_LOGIN), Some(OLD_SPIKE));
+    t.panel.screen(&t.data, &t.ctx, tall);
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    // Everything fits: the wheel scrolls nothing, but the view stops following.
+    t.panel.mouse(Mouse::WheelUp, &t.data, &t.ctx, tall);
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    let shown = |t: &mut T| {
+        let screen = t.panel.screen(&t.data, &t.ctx, short);
+        screen
+            .body
+            .iter()
+            .any(|(l, _)| l.text().contains("Old spike"))
+    };
+    assert!(!shown(&mut t), "the spot's row is off screen");
+    assert!(t.panel.blur(&t.data), "leaving scrolls");
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    assert!(shown(&mut t), "the spot's row is back on screen");
+    assert!(!t.panel.blur(&t.data), "nothing more to do");
+}
+
+#[test]
+fn leaving_with_an_empty_spot_keeps_the_cursor() {
+    let mut t = spotted(on(FIX_LOGIN), None);
+    assert_eq!(t.panel.spot(), None);
+    assert!(bars(&mut t).is_empty());
+    assert!(!t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)));
+    // A hover still goes.
+    t.mouse(Mouse::Move {
+        x: 10,
+        y: RELEASE_ROW,
+    });
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)));
+}
+
+#[test]
+fn leaving_with_a_prompt_open_keeps_the_cursor() {
+    // A prompt (`n`) and a y/N question (`x`) both keep the cursor where they asked it.
+    for k in ['n', 'x'] {
+        let mut t = spotted(on(FIX_LOGIN), Some(RELEASE_NOTES));
+        t.char(k);
+        assert!(t.panel.typing(), "{k} opens a prompt or a question");
+        assert!(!t.panel.blur(&t.data), "{k}");
+        assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)), "{k}");
+        assert!(t.panel.typing(), "{k} is still open");
+    }
+}
+
+#[test]
+fn another_panels_spot_is_not_ours() {
+    let mut t = T::on(on(FIX_LOGIN));
+    spot_row(&mut t, "c7", "%3", None);
+    spot_row(&mut t, "c8", "%4", Some(RELEASE_NOTES));
+    t.panel.follow(&t.data, "c7");
+    assert_eq!(t.panel.spot(), None);
+    assert!(bars(&mut t).is_empty());
+    assert!(!t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(FIX_LOGIN)));
+}
+
+/// Enter swaps another session in and focuses it in one chain: the tree loses focus (its
+/// cursor back on the old spot) before the row names the new spot. The cursor follows it.
+#[test]
+fn a_cursor_on_the_old_spot_follows_the_new_one() {
+    let mut t = spotted(on(OLD_SPIKE), Some(RELEASE_NOTES));
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(RELEASE_NOTES)));
+    spot_row(&mut t, "c7", "%3", Some(OLD_SPIKE));
+    t.panel.follow(&t.data, "c7");
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    // A cursor elsewhere stays where it is.
+    t.char('g');
+    let top = t.panel.selected().cloned();
+    spot_row(&mut t, "c7", "%3", Some(RELEASE_NOTES));
+    t.panel.follow(&t.data, "c7");
+    assert_eq!(t.panel.selected().cloned(), top);
+}
+
+/// Another view and back: the spot the row last said stays.
+#[test]
+fn the_spot_stays_across_a_view_change() {
+    let mut t = spotted(on(FIX_LOGIN), Some(RELEASE_NOTES));
+    t.panel.set_view(View::Plan);
+    t.panel.set_view(View::Tree);
+    assert_eq!(t.panel.spot(), Some(session(RELEASE_NOTES)));
 }

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use moa_core::live::DisplayState;
-use moa_core::model::ProjectId;
+use moa_core::model::{ProjectId, SessionId};
 use moa_core::panel::View;
 
 use crate::ctx::Ctx;
@@ -28,13 +28,15 @@ pub mod tree;
 /// What a view keeps in the panel rather than in the brain: the projects opened in the
 /// projects view, the groups opened in the big picture (kept while the panel runs, not
 /// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
-/// picker's query, as typed.
+/// picker's query, as typed. And the session in the agent spot of the panel's window, as its
+/// own `panels` row last said: the tree marks it.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
     pub plan_open: BTreeSet<plan::Group>,
     pub tab: usize,
     pub query: String,
+    pub spot: Option<SessionId>,
 }
 
 /// The lines of `view`, `width` cells wide.

@@ -1022,7 +1022,7 @@ impl Loop {
                 self.size = Size { w, h };
                 true
             }
-            Event::FocusLost => self.panel.blur(),
+            Event::FocusLost => self.panel.blur(&self.data),
             // The redraw measures the deadline again (M7): it may have lapsed while the
             // panel was out of sight (a laptop that slept, say).
             Event::FocusGained => true,

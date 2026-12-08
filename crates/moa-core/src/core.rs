@@ -82,6 +82,9 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
             .publish_changed(Topic::Terms)
             .map(|m| Effect::Publish(Publish::Model(m))),
     );
+    // So is each panel's `spot`, the session in its window's agent spot: a listing, a swap's
+    // `Ok` or a tag moves it. The panels hear of it when it moved.
+    fx.extend(panel::publish_panels(state));
     // Session events are kept in memory only: whatever this input committed, the views hear
     // of the new ones.
     fx.extend(

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moa_core::UtcMs;
 use moa_core::live::DisplayState;
-use moa_core::model::normalize_group_path;
+use moa_core::model::{SessionId, normalize_group_path};
 
 use crate::ctx::Ctx;
 use crate::data::{Data, SessionRow};
@@ -59,6 +59,63 @@ pub fn listed(data: &Data) -> impl Iterator<Item = &SessionRow> {
     data.sessions
         .values()
         .filter(|r| r.display_state != DisplayState::Archived)
+}
+
+/// The row that marks the session in the agent spot (`spot`): its own, or, when a collapsed
+/// group hides it, the outermost such group's. `None` with no spot, or one the tree doesn't
+/// list.
+pub fn marked(data: &Data, spot: Option<SessionId>) -> Option<Item> {
+    let row = listed(data).find(|r| Some(r.session.id) == spot)?;
+    let folded = data
+        .brain
+        .as_ref()
+        .map(|b| b.folded.as_slice())
+        .unwrap_or_default();
+    // The node's paths from the top, as `walk` names them.
+    let mut path = String::new();
+    for part in node_of(row).splitn(MAX_DEPTH, '/') {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(part);
+        if folded.contains(&path) {
+            return Some(Item::Group(path));
+        }
+    }
+    Some(Item::Session(row.session.id))
+}
+
+/// The spot's bar, in the accent tone: it takes the first column of the line it marks.
+const BAR: &str = "▌";
+
+/// A collapsed group's fold glyph.
+const FOLDED: char = '▸';
+
+/// Puts the spot's bar in `line`'s first column, in place of what was there: a guide or a
+/// blank. A top-level group (marked only while collapsed) starts with its `▸` and a blank:
+/// the `▸` moves into the blank, so the group keeps its cue and its name its column. A line
+/// too narrow to hold the bar stays as it is.
+fn bar(line: &mut Line) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
+    };
+    let Some(c) = first.text.chars().next() else {
+        return;
+    };
+    if text::width(&c.to_string()) != 1 {
+        return;
+    }
+    first.text.drain(..c.len_utf8());
+    if c == FOLDED
+        && let Some(rest) = first.text.strip_prefix(' ')
+    {
+        first.text = format!("{FOLDED}{rest}");
+    }
+    let rest = (!first.text.is_empty()).then(|| first.clone());
+    *first = Span::new(BAR, Tone::Head);
+    if let Some(rest) = rest {
+        line.spans.insert(1, rest);
+    }
 }
 
 /// What a prompt calls a session: its title, else its handle; cleaned.
@@ -133,11 +190,15 @@ struct Cx<'c> {
     ctx: &'c Ctx,
     width: usize,
     folded: BTreeSet<&'c str>,
+    /// The row the spot's bar marks.
+    marked: Option<Item>,
 }
 
 /// The tree's lines, none wider than `width` cells (a cut never splits a wide character):
-/// moa's row, the counts, then the groups and their sessions.
-pub fn build(data: &Data, ctx: &Ctx, _ui: &ViewUi, width: u16) -> Vec<Line> {
+/// moa's row, the counts, then the groups and their sessions; the row of the session in the
+/// agent spot (`ui.spot`), or of the collapsed group hiding it, with a bar in its first
+/// column.
+pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     let shown: Vec<&SessionRow> = listed(data).collect();
     let mut lines = vec![
         moa_row(data, usize::from(width)),
@@ -160,6 +221,7 @@ pub fn build(data: &Data, ctx: &Ctx, _ui: &ViewUi, width: u16) -> Vec<Line> {
         ctx,
         width: usize::from(width),
         folded,
+        marked: marked(data, ui.spot),
     };
     walk(&root, "", "", 0, &cx, &mut lines);
     lines
@@ -248,6 +310,9 @@ fn walk(node: &Node, prefix: &str, path: &str, depth: usize, cx: &Cx, out: &mut 
         let mut line = Line::new(vec![Span::bold(cut(&label, cx.width), tone)])
             .with_item(Item::Group(here.clone()));
         line.animated = sum.busy;
+        if folded && line.item == cx.marked {
+            bar(&mut line);
+        }
         out.push(line);
         if !folded {
             walk(child, &format!("{prefix}{cont}"), &here, depth + 1, cx, out);
@@ -268,6 +333,9 @@ fn walk(node: &Node, prefix: &str, path: &str, depth: usize, cx: &Cx, out: &mut 
             .session
             .last_seen_at
             .map(|seen| text::next_ago_change(seen, cx.ctx.now));
+        if line.item == cx.marked {
+            bar(&mut line);
+        }
         out.push(line);
     }
 }

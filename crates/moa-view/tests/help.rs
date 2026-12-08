@@ -468,6 +468,7 @@ fn row(panel: &mut Panel, data: &mut Data, sheet: Option<i64>) {
             view: View::Help,
             managed: true,
             sheet,
+            spot: None,
         },
     );
     panel.follow(data, "c7");
