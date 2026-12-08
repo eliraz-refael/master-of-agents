@@ -437,32 +437,38 @@ async fn a_cancel_in_its_prompts_drain_follows_the_prompt() {
         .expect("the core stops");
 }
 
-/// The ids of the conversations `moactl conversations --json` lists, sorted, once they are
-/// `want` (sorted): the scan runs off the core task, so its result comes in a later drain.
-async fn listed(core: &CoreHandle, want: &[&str]) -> Vec<String> {
+/// The ids of the conversations `moactl conversations --json` lists now, sorted.
+async fn listed_now(core: &CoreHandle) -> Vec<String> {
     let (conn, mut replies) = core.open_conn();
+    let op = Op::Conversations { words: Vec::new() };
+    core.send(conn, ReqId(1), CallerInfo::default(), op);
+    let (_, reply) = timeout(PATIENCE, replies.recv())
+        .await
+        .expect("an answer in time")
+        .expect("the connection stays");
+    core.close_conn(conn);
+    let data = reply.expect("conversations answers").data;
+    let mut ids: Vec<String> = data
+        .as_array()
+        .expect("an array of rows")
+        .iter()
+        .map(|r| r["id"].as_str().expect("an id").to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The listed ids, sorted, once they are `want` (sorted): the scan runs off the core task, so
+/// its result comes in a later drain.
+async fn listed(core: &CoreHandle, want: &[&str]) -> Vec<String> {
     let mut ids = Vec::new();
-    for req in 1..=200 {
-        let op = Op::Conversations { words: Vec::new() };
-        core.send(conn, ReqId(req), CallerInfo::default(), op);
-        let (_, reply) = timeout(PATIENCE, replies.recv())
-            .await
-            .expect("an answer in time")
-            .expect("the connection stays");
-        let data = reply.expect("conversations answers").data;
-        ids = data
-            .as_array()
-            .expect("an array of rows")
-            .iter()
-            .map(|r| r["id"].as_str().expect("an id").to_string())
-            .collect();
-        ids.sort();
+    for _ in 0..200 {
+        ids = listed_now(core).await;
         if ids == want {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    core.close_conn(conn);
     ids
 }
 
@@ -503,8 +509,11 @@ async fn the_daemon_scans_the_claude_stores_at_start_and_every_30s() {
         second,
         &[moa_testkit::user_line("/w/kite", "renew the domain")],
     );
-    // Not before the timer.
-    assert_eq!(listed(&core, &[first]).await, [first]);
+    // Not before the timer: the listing stays as it was for a while of polls and ops.
+    for _ in 0..10 {
+        assert_eq!(listed_now(&core).await, [first]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     time.advance(Duration::from_millis(30_000));
     assert_eq!(listed(&core, &[first, second]).await, [first, second]);
     timeout(PATIENCE, core.stop())

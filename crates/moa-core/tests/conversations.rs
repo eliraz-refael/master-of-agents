@@ -761,3 +761,29 @@ fn conversations_is_a_read() {
     assert_eq!(op.method(), "conversations");
     assert!(moa_core::op::Op::METHODS.contains(&"conversations"));
 }
+
+/// A folder named with a newline, a tab, a colour and a terminal-title escape, and no title
+/// to show instead: the row is still one clean line, the title falling back to the folder's
+/// last part cleaned too, while the data keeps the folder as it is.
+#[test]
+fn conversations_prints_one_clean_line_per_row() {
+    let (b, mut st, _) = start(OPEN);
+    let o = store(&b, ".claude-o");
+    let raw = "/w/x\x1b]0;owned\x07y\n\tz \x1b[31mred";
+    told(
+        &b,
+        &mut st,
+        vec![
+            found_ago(&b, &o, "dirty", raw, "", 1),
+            found_ago(&b, &o, "plain", "/w/p", "a\ttitle", 2),
+        ],
+    );
+    let done = conversations(&b, &mut st, &[]);
+    assert_eq!(
+        done.text,
+        "dirty  1m  xy z red · /w/xy z red · acct-o\n\
+         plain  2m  a title · /w/p · acct-o"
+    );
+    assert!(!done.text.chars().any(|c| c.is_control() && c != '\n'));
+    assert_eq!(done.data[0]["folder"], raw);
+}

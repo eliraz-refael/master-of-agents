@@ -29,6 +29,7 @@ use crate::op::Done;
 use crate::publish::Topic;
 use crate::route::{Route, is_under_any, route};
 use crate::state::State;
+use crate::text::clean_line;
 use crate::time::age;
 use crate::{Now, UtcMs};
 
@@ -209,7 +210,9 @@ pub fn search<'a>(rows: &'a [IndexRow], words: &[String]) -> Vec<&'a IndexRow> {
 pub const LIST_SHOWN: usize = 30;
 
 /// `moactl conversations WORDS…`: the rows that hold every word ([`search`]), newest first,
-/// as data, and as one line each, up to [`LIST_SHOWN`] and then how many more.
+/// as data, and as one line each, up to [`LIST_SHOWN`] and then how many more. A line shows
+/// the title and folder cleaned ([`clean_line`]): a folder may be named with anything, and
+/// a title falls back to it. The data keeps them as they are.
 pub(crate) fn list(state: &State, now: &Now, words: &[String]) -> Done {
     let rows = state.conversation_index();
     let hits = search(&rows, words);
@@ -227,8 +230,8 @@ pub(crate) fn list(state: &State, now: &Now, words: &[String]) -> Done {
             let mut line = format!(
                 "{short}  {}  {} · {} · {}",
                 age(Some(r.last_used), now.wall),
-                r.title,
-                r.folder,
+                clean_line(&r.title),
+                clean_line(&r.folder),
                 r.account
             );
             if let Some(handle) = &r.session {
