@@ -353,12 +353,23 @@ fn a_spot_in_a_collapsed_group_marks_the_group() {
     assert_eq!(line.item, Some(Item::Group("Private/Kite".to_string())));
     assert_eq!(line.spans[0].tone, Tone::Head);
 
-    // Both folded: the top one, whose bar stands in for its ▸.
+    // Both folded: the top one. Its bar takes column 0 and its `▸` moves into the blank
+    // after it, so the name stays where it was.
     data.brain.as_mut().expect("a brain row").folded =
         vec!["Private/Kite".to_string(), "Private".to_string()];
     data.touch();
+    let plain = tree(&data, &ctx, 80);
     let lines = tree_with_spot(&data, &ctx, Some(session(3)));
-    assert_eq!(marked(&lines), vec!["▌ Private  8 · 7 live ⠸".to_string()]);
+    assert_eq!(marked(&lines), vec!["▌▸Private  8 · 7 live ⠸".to_string()]);
+    let was = line_with(&plain, "Private");
+    let line = line_with(&lines, "Private");
+    assert!(line.text().contains('▸'), "the fold glyph stays");
+    assert_eq!(text::width(&line.text()), text::width(&was.text()));
+    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!(
+        (line.spans[1].tone, line.spans[1].bold),
+        (was.spans[0].tone, was.spans[0].bold)
+    );
     assert_eq!(
         line_with(&lines, "Private").item,
         Some(Item::Group("Private".to_string()))

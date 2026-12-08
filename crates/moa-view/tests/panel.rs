@@ -1345,6 +1345,33 @@ fn leaving_the_tree_puts_the_cursor_on_the_spot() {
     assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
 }
 
+/// The cursor is already on the spot but its row is off screen (the wheel stopped the view
+/// following the cursor, then the panel shrank): leaving scrolls it back into view.
+#[test]
+fn leaving_brings_an_off_screen_spot_into_view() {
+    let tall = Size { w: 80, h: 30 };
+    let short = Size { w: 80, h: 10 };
+    let mut t = spotted(on(FIX_LOGIN), Some(OLD_SPIKE));
+    t.panel.screen(&t.data, &t.ctx, tall);
+    assert!(t.panel.blur(&t.data));
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    // Everything fits: the wheel scrolls nothing, but the view stops following.
+    t.panel.mouse(Mouse::WheelUp, &t.data, &t.ctx, tall);
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    let shown = |t: &mut T| {
+        let screen = t.panel.screen(&t.data, &t.ctx, short);
+        screen
+            .body
+            .iter()
+            .any(|(l, _)| l.text().contains("Old spike"))
+    };
+    assert!(!shown(&mut t), "the spot's row is off screen");
+    assert!(t.panel.blur(&t.data), "leaving scrolls");
+    assert_eq!(t.panel.selected(), Some(&on(OLD_SPIKE)));
+    assert!(shown(&mut t), "the spot's row is back on screen");
+    assert!(!t.panel.blur(&t.data), "nothing more to do");
+}
+
 #[test]
 fn leaving_with_an_empty_spot_keeps_the_cursor() {
     let mut t = spotted(on(FIX_LOGIN), None);

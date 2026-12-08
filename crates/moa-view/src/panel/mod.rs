@@ -671,13 +671,17 @@ impl Panel {
 
     /// Focus left the panel: the hover mark goes, and the tree's cursor goes back to the row
     /// marking the session in the spot ([`tree::marked`]), unless a prompt or a y/N question
-    /// is open under it. With no spot the cursor stays. True when either changed.
+    /// is open under it; the view follows it there, even when the cursor was already on it
+    /// (the wheel may have scrolled it away). With no spot the cursor stays. True when
+    /// either changed.
     pub fn blur(&mut self, data: &Data) -> bool {
         let hovered = self.hover.take().is_some();
         let back = self.shown() == View::Tree && !self.typing();
         let moved = back
-            && tree::marked(data, self.ui.spot)
-                .is_some_and(|item| self.selected() != Some(&item) && self.select(&item));
+            && tree::marked(data, self.ui.spot).is_some_and(|item| {
+                let stays = self.selected() == Some(&item) && self.list.tracking;
+                self.select(&item) && !stays
+            });
         hovered || moved
     }
 
