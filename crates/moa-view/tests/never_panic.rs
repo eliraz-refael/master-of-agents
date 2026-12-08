@@ -1001,7 +1001,7 @@ proptest! {
                     panel.mouse(*m, &data, &ctx, size);
                 }
                 Input::Blur => {
-                    panel.blur();
+                    panel.blur(&data);
                 }
                 Input::Paste(text) => panel.paste(text),
                 Input::Reply(text) => {
@@ -1035,7 +1035,7 @@ proptest! {
                         panel.mouse(*m, &data, &ctx, size);
                     }
                     Input::Blur => {
-                        panel.blur();
+                        panel.blur(&data);
                     }
                     Input::Paste(text) => panel.paste(text),
                     Input::Reply(text) => {
