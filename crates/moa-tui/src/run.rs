@@ -178,6 +178,7 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
             Topic::Projects,
             Topic::Terms,
             Topic::Brain,
+            Topic::Conversations,
         ],
         (true, View::Terms) => &[Topic::Terms, Topic::Brain],
         (true, View::Help) => &[Topic::Brain, Topic::Layouts],

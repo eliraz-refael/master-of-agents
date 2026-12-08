@@ -962,6 +962,7 @@ impl Panel {
             Item::Term { pane } => {
                 Some(data.terms.get(pane)?.folder.clone()).filter(|f| !f.is_empty())
             }
+            Item::Conversation(id) => Some(data.conversations.get(id)?.folder.clone()),
             Item::Group(_) | Item::NoProject | Item::Suggestion(_) | Item::Moa => None,
         }
     }
@@ -981,7 +982,11 @@ impl Panel {
             Item::Task(id) => data.tasks.get(id)?.project_id,
             Item::Project(id) => Some(*id),
             Item::NoProject => None,
-            Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } | Item::Moa => return None,
+            Item::Group(_)
+            | Item::Suggestion(_)
+            | Item::Term { .. }
+            | Item::Moa
+            | Item::Conversation(_) => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
     }
@@ -1085,6 +1090,8 @@ impl Panel {
                         Some(Vec::new())
                     }
                     Item::Moa => Some(vec![Out::Inbox]),
+                    // Brought back by its id, as the picker's pick does.
+                    Item::Conversation(id) => Some(vec![Out::Send(Op::SessionFocus { q: id })]),
                     Item::NoProject | Item::Suggestion(_) | Item::Term { .. } => None,
                 };
             }

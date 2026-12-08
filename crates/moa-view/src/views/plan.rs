@@ -75,7 +75,11 @@ pub fn group_of(item: &Item, data: &Data) -> Option<Group> {
         Item::NoProject => Some(Group::None),
         Item::Task(id) => Some(group_by_id(data.tasks.get(id)?.project_id, data)),
         Item::Session(id) => Some(session_group(data.sessions.get(id)?, data)),
-        Item::Group(_) | Item::Suggestion(_) | Item::Term { .. } | Item::Moa => None,
+        Item::Group(_)
+        | Item::Suggestion(_)
+        | Item::Term { .. }
+        | Item::Moa
+        | Item::Conversation(_) => None,
     }
 }
 

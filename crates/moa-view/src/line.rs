@@ -133,6 +133,9 @@ pub enum Item {
     },
     /// The tree's moa row: it opens moa's inbox.
     Moa,
+    /// A conversation of the index no session holds yet (the picker's older ones), by its
+    /// id.
+    Conversation(String),
 }
 
 impl Item {
@@ -147,6 +150,7 @@ impl Item {
             Item::Suggestion(_) => "suggestion",
             Item::Term { .. } => "term",
             Item::Moa => "moa",
+            Item::Conversation(_) => "conversation",
         }
     }
 }

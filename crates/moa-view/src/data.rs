@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use moa_core::conversations::IndexRow;
 use moa_core::live::DisplayState;
 use moa_core::model::{
     ActivityId, ActivityRow, Group, Project, ProjectId, Session, SessionId, Suggestion,
@@ -29,6 +30,7 @@ pub const TOPICS: &[Topic] = &[
     Topic::Layouts,
     Topic::Terms,
     Topic::Feed,
+    Topic::Conversations,
 ];
 
 /// A `sessions` row: the session and what the core adds to it.
@@ -77,6 +79,8 @@ pub struct Data {
     pub bar: Option<BarRow>,
     /// The session events the daemon keeps (the `feed` rows `ev:<seq>`), by seq.
     pub events: BTreeMap<u64, EventRow>,
+    /// The brain's Claude conversations on disk (the index), by id.
+    pub conversations: BTreeMap<String, IndexRow>,
     /// The keys of rows that didn't decode, by topic.
     unreadable: BTreeSet<(Topic, String)>,
     /// See [`Data::revision`].
@@ -173,6 +177,7 @@ impl Data {
             Topic::Brain => self.brain = None,
             Topic::Panels => self.panels.clear(),
             Topic::Terms => self.terms.clear(),
+            Topic::Conversations => self.conversations.clear(),
             Topic::Layouts => {
                 self.layouts.clear();
                 self.layouts_error = None;
@@ -184,7 +189,7 @@ impl Data {
                 self.events.clear();
             }
             // Not followed (`TOPICS`).
-            Topic::Asks | Topic::Status | Topic::Conversations => {}
+            Topic::Asks | Topic::Status => {}
         }
         self.unreadable.retain(|(t, _)| *t != topic);
         self.upsert(topic, rows);
@@ -220,6 +225,7 @@ impl Data {
             }
             Topic::Panels => put(&mut self.panels, Some(key.to_string()), row),
             Topic::Terms => put(&mut self.terms, Some(key.to_string()), row),
+            Topic::Conversations => put(&mut self.conversations, Some(key.to_string()), row),
             // The file's row, there while `layouts.json` doesn't parse.
             Topic::Layouts if key.is_empty() => {
                 let file: Option<LayoutFileRow> = serde_json::from_value(row).ok();
@@ -240,7 +246,7 @@ impl Data {
                 }
                 None => false,
             },
-            Topic::Asks | Topic::Status | Topic::Conversations => true,
+            Topic::Asks | Topic::Status => true,
         }
     }
 
@@ -264,6 +270,7 @@ impl Data {
                 Topic::Brain => self.brain = None,
                 Topic::Panels => drop_key(&mut self.panels, Some(key.clone())),
                 Topic::Terms => drop_key(&mut self.terms, Some(key.clone())),
+                Topic::Conversations => drop_key(&mut self.conversations, Some(key.clone())),
                 Topic::Layouts if key.is_empty() => self.layouts_error = None,
                 Topic::Layouts => drop_key(&mut self.layouts, Some(key.clone())),
                 Topic::Feed => match feed_key(key) {
@@ -273,7 +280,7 @@ impl Data {
                     Some(FeedKey::Bar) => self.bar = None,
                     None => {}
                 },
-                Topic::Asks | Topic::Status | Topic::Conversations => {}
+                Topic::Asks | Topic::Status => {}
             }
             self.unreadable.remove(&(topic, key.clone()));
         }

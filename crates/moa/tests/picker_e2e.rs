@@ -10,7 +10,9 @@ mod common;
 use std::fs;
 
 use moa_core::layout::{leaves, parse, presets};
-use moa_testkit::{FakeStep, TempBrain, wait_for, write_script};
+use moa_testkit::{
+    FakeStep, TempBrain, custom_title, user_line, wait_for, write_script, write_transcript,
+};
 use serde_json::{Map, Value};
 
 use common::screen::Screen;
@@ -228,6 +230,91 @@ fn the_popup_picker_finds_and_focuses() {
     r.picker_popup_goes();
     one_popup_logged(&r.tb, logged, QUIT);
     assert_eq!(r.counts(), counts, "the popup started something");
+}
+
+/// A Claude conversation moa never saw: its transcript is in `acct-a`'s store, for a folder
+/// under the brain's own. The picker lists it under its older conversations once the scan
+/// at start found it; typing finds it, and Enter makes its session, named after its title,
+/// and resumes the conversation in its folder: fake-claude starts on it and its hook comes.
+#[test]
+fn the_popup_picker_brings_back_an_older_conversation() {
+    const ID: &str = "5ca9e700-1111-4000-8000-000000000001";
+    let tb = TempBrain::new(None);
+    moa_toml_with_fake_account(&tb);
+    // The rig's folders are all under /tmp, which the index hides by default.
+    let file = tb.paths().config_file();
+    let toml = fs::read_to_string(&file).unwrap() + "\n[conversations]\nhide = []\n";
+    fs::write(&file, toml).unwrap();
+    let dir = tb.root().join("work").join("scraper");
+    fs::create_dir_all(&dir).unwrap();
+    let dir = moa_platform::canonical(&dir);
+    write_script(&dir, &[resume_hook(), FakeStep::Hang]);
+    let folder = dir.display().to_string();
+    let store = moa_platform::canonical(&tb.root().join(".claude-a"));
+    write_transcript(
+        &store,
+        "-scraper",
+        ID,
+        &[
+            user_line(&folder, "log in to the scraper"),
+            custom_title("Scraper login"),
+        ],
+    );
+    let r = Rig {
+        term: cockpit_up_sized(&tb, TERM_SIZE),
+        tb,
+    };
+    let titled = |title: &str| -> Vec<Value> {
+        let o = run(&r.tb, &["--json", "ls", "--all"], &[]);
+        let rows: Value = serde_json::from_str(&out(&o)).unwrap_or_default();
+        rows.as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row["title"] == title)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        titled("Scraper login"),
+        Vec::<Value>::new(),
+        "no session yet"
+    );
+
+    r.open_picker_popup(&["older conversations", "Scraper login", "older"]);
+    r.term.press(b"scraper");
+    r.popup_query_becomes("scraper");
+    r.term.press(ENTER);
+    r.picker_popup_goes();
+    // Its session, running fake-claude resumed on the conversation: its hook came, as
+    // `--resume ID` makes it send.
+    let id = wait_for(SHOWS, || {
+        let rows = titled("Scraper login");
+        let row = rows.first()?;
+        (row["display"] == "idle").then(|| row["id"].as_str().map(str::to_string))?
+    });
+    let Some(id) = id else {
+        panic!(
+            "no running session titled Scraper login: {}\n{}",
+            out(&run(&r.tb, &["ls", "--all"], &[])),
+            what_happened(&r.tb, &r.term)
+        )
+    };
+    let rows = titled("Scraper login");
+    assert_eq!(rows.len(), 1, "one session: {rows:#?}");
+    assert_eq!(rows[0]["cwd"].as_str(), Some(folder.as_str()));
+    let query = format!("select conversation_id from conversations where session_id = '{id}'");
+    let o = run(&r.tb, &["sql", &query], &[]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let ids: Vec<String> = out(&o).lines().skip(1).map(str::to_string).collect();
+    assert_eq!(ids, [ID], "its conversation");
+    assert!(
+        events(&r.tb, &id, "session.started") > 0,
+        "fake-claude's hook never came\n{}",
+        what_happened(&r.tb, &r.term)
+    );
+    session_pane(&r.tb, &r.term, &id);
 }
 
 /// S9: the first `Ctrl-a s` starts the picker's panel, parked in `_moa`, and links its tab
