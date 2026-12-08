@@ -379,6 +379,13 @@ pub enum Op {
     /// session nor moa).
     #[serde(rename = "asks")]
     Asks(NoParams),
+    /// The brain's past Claude conversations, newest first: those whose title or folder holds
+    /// every one of `words`, ignoring case (all of them when there are none).
+    #[serde(rename = "conversations")]
+    Conversations {
+        #[serde(default)]
+        words: Vec<String>,
+    },
     /// Hands `text` to agent session `session` as its next prompt and returns at once: typed
     /// into a live session's tab, or the first prompt of a resume; `new` opens a session in
     /// task `task`'s project folder. With `task`, a `handed` row names the session.
@@ -643,6 +650,7 @@ impl Op {
         "ask",
         "reply",
         "asks",
+        "conversations",
         "send",
     ];
 
@@ -718,6 +726,7 @@ impl Op {
             | Op::Peers(_)
             | Op::Reply { .. }
             | Op::Asks(_)
+            | Op::Conversations { .. }
             | Op::DebugPanic => false,
         }
     }
@@ -787,6 +796,7 @@ impl Op {
             Op::Ask { .. } => "ask",
             Op::Reply { .. } => "reply",
             Op::Asks(_) => "asks",
+            Op::Conversations { .. } => "conversations",
             Op::Send { .. } => "send",
             Op::DebugPanic => "debug.panic",
         }

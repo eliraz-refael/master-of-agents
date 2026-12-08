@@ -103,6 +103,7 @@ pub(crate) fn run(
         Op::TermTimeout { target, after_ms } => term::timeout(state, tx, now, &target, after_ms),
         Op::Peers(_) => crate::asks::peers(state, caller, now),
         Op::Asks(_) => crate::asks::list(state, caller, now),
+        Op::Conversations { words } => Ok(crate::conversations::list(state, now, &words)),
         Op::Send {
             session,
             text,

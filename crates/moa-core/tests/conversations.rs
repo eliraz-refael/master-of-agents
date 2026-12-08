@@ -610,3 +610,154 @@ fn find_by_id_or_8_char_prefix() {
     assert!(matches!(find(&rows, ""), Found::None));
     assert!(matches!(find(&rows, "99999999"), Found::None));
 }
+
+// ---------- `moactl conversations` ----------
+
+/// `moactl conversations WORDS…`, as request 7: its answer.
+fn conversations(b: &TypicalBrain, st: &mut State, w: &[&str]) -> moa_core::op::Done {
+    let op = moa_core::op::Op::Conversations { words: words(w) };
+    match &replies(&send(b, st, 7, op))[..] {
+        [(_, Ok(done))] => done.clone(),
+        other => panic!("not one answer: {other:?}"),
+    }
+}
+
+/// `found`, last used `minutes` before the typical now.
+fn found_ago(
+    b: &TypicalBrain,
+    store: &Path,
+    id: &str,
+    folder: &str,
+    title: &str,
+    minutes: i64,
+) -> FoundConversation {
+    FoundConversation {
+        last_used: UtcMs(b.now().wall.0 - minutes * 60_000),
+        ..found(store, id, folder, title, 0)
+    }
+}
+
+#[test]
+fn conversations_lists_newest_first_and_filters_by_words() {
+    let (b, mut st, _) = start(OPEN);
+    let o = store(&b, ".claude-o");
+    told(
+        &b,
+        &mut st,
+        vec![
+            found_ago(&b, &o, "11111111-aaaa", "/w/site", "login page", 90),
+            found_ago(
+                &b,
+                &o,
+                "22222222-bbbb",
+                "/w/crawler",
+                "Scraper login flow",
+                5,
+            ),
+            found_ago(
+                &b,
+                &o,
+                "33333333-cccc",
+                "/w/scraper",
+                "fix the build",
+                3 * 24 * 60,
+            ),
+        ],
+    );
+    let all = conversations(&b, &mut st, &[]);
+    assert_eq!(
+        all.text,
+        "22222222  5m  Scraper login flow · /w/crawler · acct-o\n\
+         11111111  1h  login page · /w/site · acct-o\n\
+         33333333  3d  fix the build · /w/scraper · acct-o"
+    );
+    let rows: Vec<IndexRow> = serde_json::from_value(all.data).unwrap();
+    assert_eq!(rows, st.conversation_index());
+
+    let some = conversations(&b, &mut st, &["scraper", "LOGIN"]);
+    assert_eq!(
+        some.text,
+        "22222222  5m  Scraper login flow · /w/crawler · acct-o"
+    );
+    let rows: Vec<IndexRow> = serde_json::from_value(some.data).unwrap();
+    assert_eq!(ids(&rows), ["22222222-bbbb"]);
+}
+
+#[test]
+fn conversations_says_when_nothing_matches() {
+    let (b, mut st, _) = start(OPEN);
+    // Nothing found yet.
+    let none = conversations(&b, &mut st, &[]);
+    assert_eq!(none.text, "no conversation matches");
+    assert_eq!(none.data, serde_json::json!([]));
+
+    let o = store(&b, ".claude-o");
+    told(&b, &mut st, vec![found_ago(&b, &o, "1", "/w/a", "one", 1)]);
+    let none = conversations(&b, &mut st, &["nowhere"]);
+    assert_eq!(none.text, "no conversation matches");
+    assert_eq!(none.data, serde_json::json!([]));
+    // A short id is shown whole.
+    assert_eq!(
+        conversations(&b, &mut st, &[]).text,
+        "1  1m  one · /w/a · acct-o"
+    );
+}
+
+#[test]
+fn conversations_marks_one_that_is_a_session() {
+    let b = TypicalBrain::new();
+    let snap = b.snapshot();
+    let held: Conversation = snap
+        .conversations
+        .iter()
+        .find(|c| c.agent_kind == AgentKind::Claude)
+        .cloned()
+        .expect("the typical brain has a Claude conversation");
+    let (mut st, _) = started_at(&b, OPEN, deps(&b), snap, b.now());
+    let o = store(&b, ".claude-o");
+    told(
+        &b,
+        &mut st,
+        vec![
+            found_ago(&b, &o, &held.conversation_id, "/w/held", "held", 2),
+            found_ago(&b, &o, "not-held", "/w/free", "free", 4),
+        ],
+    );
+    let short: String = held.conversation_id.chars().take(8).collect();
+    let handle = st.handle_of(held.session_id);
+    assert_eq!(
+        conversations(&b, &mut st, &[]).text,
+        format!(
+            "{short}  2m  held · /w/held · acct-o · session {handle}\n\
+             not-held  4m  free · /w/free · acct-o"
+        )
+    );
+}
+
+#[test]
+fn conversations_shows_30_then_how_many_more() {
+    let (b, mut st, _) = start(OPEN);
+    let o = store(&b, ".claude-o");
+    let rows = (0..32)
+        .map(|n| found_ago(&b, &o, &format!("c{n:02}"), "/w/a", "t", n))
+        .collect();
+    told(&b, &mut st, rows);
+    let done = conversations(&b, &mut st, &[]);
+    let lines: Vec<&str> = done.text.lines().collect();
+    assert_eq!(lines.len(), 31);
+    assert_eq!(lines[0], "c00  0m  t · /w/a · acct-o");
+    assert_eq!(lines[29], "c29  29m  t · /w/a · acct-o");
+    assert_eq!(lines[30], "2 more");
+    // The data has every row that matches.
+    assert_eq!(done.data.as_array().unwrap().len(), 32);
+}
+
+#[test]
+fn conversations_is_a_read() {
+    let op = moa_core::op::Op::Conversations {
+        words: words(&["a"]),
+    };
+    assert!(!op.writes());
+    assert_eq!(op.method(), "conversations");
+    assert!(moa_core::op::Op::METHODS.contains(&"conversations"));
+}

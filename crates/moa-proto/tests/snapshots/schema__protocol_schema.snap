@@ -1933,6 +1933,32 @@ expression: all
             ]
           },
           {
+            "description": "The brain's past Claude conversations, newest first: those whose title or folder holds\nevery one of `words`, ignoring case (all of them when there are none).",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "conversations"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "words": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "default": []
+                  }
+                }
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "description": "Hands `text` to agent session `session` as its next prompt and returns at once: typed\ninto a live session's tab, or the first prompt of a resume; `new` opens a session in\ntask `task`'s project folder. With `task`, a `handed` row names the session.",
             "type": "object",
             "properties": {

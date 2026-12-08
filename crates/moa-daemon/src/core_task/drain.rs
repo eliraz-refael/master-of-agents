@@ -63,6 +63,8 @@ pub(super) struct Core {
     pub(super) start_drained_again: bool,
     /// Where unapplied hooks are kept when the core stops.
     pub(super) spool: Option<PathBuf>,
+    /// The conversation scans, run off this task one at a time.
+    pub(super) scans: super::scan::Scans,
     pub(super) panic_next: Arc<AtomicU32>,
     pub(super) finished_tx: watch::Sender<Option<Result<(), String>>>,
     /// Goes up when the daemon should upgrade.
@@ -484,8 +486,15 @@ impl Core {
             } => self.to_link(conn, cmds, Some(token)),
             Effect::Acp(cmd) => self.to_agent(cmd),
             Effect::TmuxConf => self.tmux_conf(),
-            // Task 4 runs the scan.
-            Effect::ScanConversations { .. } => {}
+            // What the scan found comes back through the inbox, as an input of its own.
+            Effect::ScanConversations { stores } => {
+                let inbox = self.inbox.clone();
+                self.scans.ask(stores, move |found| {
+                    if let Some(inbox) = inbox.upgrade() {
+                        let _ = inbox.send(Item::Input(Input::Conversations(found)));
+                    }
+                });
+            }
             _ => {}
         }
     }

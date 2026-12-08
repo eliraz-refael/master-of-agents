@@ -22,13 +22,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::UtcMs;
 use crate::config::{AccountName, Config};
 use crate::effect::{Effect, Publish, TimerKey};
 use crate::model::{AgentKind, FoundConversation};
+use crate::op::Done;
 use crate::publish::Topic;
 use crate::route::{Route, is_under_any, route};
 use crate::state::State;
+use crate::time::age;
+use crate::{Now, UtcMs};
 
 /// How often the stores are scanned again, in milliseconds.
 pub const SCAN_EVERY_MS: i64 = 30_000;
@@ -201,6 +203,47 @@ pub fn search<'a>(rows: &'a [IndexRow], words: &[String]) -> Vec<&'a IndexRow> {
                 .all(|w| title.contains(w.as_str()) || folder.contains(w.as_str()))
         })
         .collect()
+}
+
+/// The most rows `moactl conversations` writes a line for.
+pub const LIST_SHOWN: usize = 30;
+
+/// `moactl conversations WORDS…`: the rows that hold every word ([`search`]), newest first,
+/// as data, and as one line each, up to [`LIST_SHOWN`] and then how many more.
+pub(crate) fn list(state: &State, now: &Now, words: &[String]) -> Done {
+    let rows = state.conversation_index();
+    let hits = search(&rows, words);
+    if hits.is_empty() {
+        return Done {
+            text: "no conversation matches".into(),
+            data: serde_json::Value::Array(Vec::new()),
+        };
+    }
+    let mut lines: Vec<String> = hits
+        .iter()
+        .take(LIST_SHOWN)
+        .map(|r| {
+            let short: String = r.id.chars().take(PREFIX_CHARS).collect();
+            let mut line = format!(
+                "{short}  {}  {} · {} · {}",
+                age(Some(r.last_used), now.wall),
+                r.title,
+                r.folder,
+                r.account
+            );
+            if let Some(handle) = &r.session {
+                line.push_str(&format!(" · session {handle}"));
+            }
+            line
+        })
+        .collect();
+    if hits.len() > LIST_SHOWN {
+        lines.push(format!("{} more", hits.len() - LIST_SHOWN));
+    }
+    Done {
+        text: lines.join("\n"),
+        data: serde_json::to_value(&hits).unwrap_or_default(),
+    }
 }
 
 /// What an id, or the start of one, names among the rows.
