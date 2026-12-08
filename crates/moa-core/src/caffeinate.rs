@@ -86,6 +86,8 @@ pub struct Caffeinate {
     /// When the all-idle countdown started; `None` while none runs.
     idle_since: Option<UtcMs>,
     asking: bool,
+    /// The shared folder has been read once.
+    seen: bool,
 }
 
 /// What changes are measured against.
@@ -99,9 +101,17 @@ impl Caffeinate {
     /// The shared folder, read again.
     pub fn shared(&mut self, s: Shared, cfg: &CaffeinateConfig, now: UtcMs) -> Vec<Do> {
         let before = self.before();
-        // Answered elsewhere.
-        if s.on || s.declined {
+        // Answered elsewhere, or no longer answerable here.
+        if s.on || s.declined || !s.available {
             self.asking = false;
+        }
+        // An `on` found at start while nobody works is left over from a stretch that ended
+        // (a crash, a reboot, a quit mid-countdown): it counts down like one.
+        if !self.seen {
+            self.seen = true;
+            if s.on && !self.busy && !s.others_busy {
+                self.worked = true;
+            }
         }
         self.shared = s;
         let mut out = Vec::new();

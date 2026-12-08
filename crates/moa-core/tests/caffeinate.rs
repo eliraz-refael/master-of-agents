@@ -84,9 +84,13 @@ fn auto_turns_on_when_work_starts() {
     // The folder catching up says nothing new.
     assert_eq!(k.shared(on(), &c, at(2)), vec![]);
 
-    // Already on: work starting only marks this brain busy.
+    // Already on: work starting only marks this brain busy (and stops the leftover's
+    // countdown).
     let mut k = fresh(on(), &c);
-    assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+    assert_eq!(
+        k.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
 }
 
 #[test]
@@ -109,8 +113,14 @@ fn off_never_asks_or_turns_on() {
 
     // Switched on by hand, it still goes off once the work has been idle a while.
     let mut k = Caffeinate::default();
-    assert_eq!(k.shared(on(), &c, at(0)), vec![Do::Hold]);
-    assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+    assert_eq!(
+        k.shared(on(), &c, at(0)),
+        vec![Do::ArmIdle(at(IDLE)), Do::Hold]
+    );
+    assert_eq!(
+        k.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
     assert_eq!(
         k.local(false, &c, at(2)),
         vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
@@ -374,14 +384,14 @@ fn unavailable_never_asks_and_refuses_on() {
         assert_eq!(k.by_hand(Hand::Toggle, &c, at(2)), Err(UNAVAILABLE));
         assert!(!k.view().on);
     }
-    // A stray `on` holds nothing here.
+    // A stray `on` holds nothing here, and counts down all the same.
     let c = cfg(CaffeinateMode::Ask);
     let mut k = Caffeinate::default();
     let stray = Shared {
         on: true,
         ..Shared::default()
     };
-    assert_eq!(k.shared(stray, &c, at(0)), vec![]);
+    assert_eq!(k.shared(stray, &c, at(0)), vec![Do::ArmIdle(at(IDLE))]);
     assert_eq!(UNAVAILABLE, "can't keep this machine awake here");
 }
 
@@ -393,7 +403,7 @@ fn another_brain_busy_keeps_it_on() {
         others_busy: true,
         ..on()
     };
-    assert_eq!(k.shared(others.clone(), &c, at(1)), vec![]);
+    assert_eq!(k.shared(others.clone(), &c, at(1)), vec![Do::CancelIdle]);
     assert_eq!(k.local(true, &c, at(2)), vec![Do::WriteBusy]);
     // This brain is done; the other still works: no countdown.
     assert_eq!(k.local(false, &c, at(3)), vec![Do::RemoveBusy]);
@@ -496,4 +506,58 @@ fn a_bad_mode_names_the_key() {
             .unwrap_err()
             .contains("did you mean [caffeinate]?")
     );
+}
+
+#[test]
+fn a_leftover_on_at_start_counts_down() {
+    // A crash, reboot or quit left `on` behind: the first read counts it down.
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = Caffeinate::default();
+    assert_eq!(
+        k.shared(on(), &c, at(0)),
+        vec![Do::ArmIdle(at(IDLE)), Do::Hold]
+    );
+    assert!(!k.view().asking);
+    assert_eq!(
+        k.idle_due(&c, at(IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+    // Only the first read: an `on` that shows up later, while nothing works, holds until the
+    // next stretch of work has ended.
+    let mut k = fresh(here(), &c);
+    assert_eq!(k.shared(on(), &c, at(1)), vec![Do::Hold]);
+    assert_eq!(k.idle_due(&c, at(1 + IDLE)), vec![]);
+    // With work under way at start, the stretch is still running: no countdown.
+    let mut k = Caffeinate::default();
+    let busy = Shared {
+        others_busy: true,
+        ..on()
+    };
+    assert_eq!(k.shared(busy, &c, at(0)), vec![Do::Hold]);
+    assert_eq!(k.idle_due(&c, at(IDLE)), vec![]);
+}
+
+#[test]
+fn losing_the_program_withdraws_the_question() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert!(k.view().asking);
+    assert_eq!(k.shared(Shared::default(), &c, at(2)), vec![]);
+    assert_eq!(
+        k.view(),
+        CaffeinateView {
+            on: false,
+            asking: false,
+            available: false
+        }
+    );
+    // It coming back mid-stretch doesn't ask again.
+    assert_eq!(k.shared(here(), &c, at(3)), vec![]);
+    assert!(!k.view().asking);
 }
