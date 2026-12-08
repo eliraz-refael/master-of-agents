@@ -1,0 +1,499 @@
+//! The keep-awake switch's decisions: when moa asks, turns it on, lets it go, and what a hand
+//! on the switch does. Pure: every input comes through the arguments.
+
+use std::path::Path;
+
+use moa_core::UtcMs;
+use moa_core::caffeinate::{
+    Caffeinate, CaffeinateConfig, CaffeinateMode, CaffeinateView, Do, Hand, Shared, TOAST_ASK,
+    TOAST_AUTO, TOAST_OFF, UNAVAILABLE,
+};
+use moa_core::config::Config;
+
+const IDLE: i64 = 600_000;
+
+fn cfg(mode: CaffeinateMode) -> CaffeinateConfig {
+    CaffeinateConfig {
+        mode,
+        idle_ms: IDLE,
+    }
+}
+
+fn at(ms: i64) -> UtcMs {
+    UtcMs(1_000_000 + ms)
+}
+
+/// The switch can work here; nothing else is on.
+fn here() -> Shared {
+    Shared {
+        available: true,
+        ..Shared::default()
+    }
+}
+
+fn on() -> Shared {
+    Shared { on: true, ..here() }
+}
+
+/// A fresh decider that has seen the shared folder once, holding nothing yet.
+fn fresh(s: Shared, c: &CaffeinateConfig) -> Caffeinate {
+    let mut k = Caffeinate::default();
+    k.shared(s, c, at(0));
+    k
+}
+
+#[test]
+fn ask_asks_once_when_work_starts() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = Caffeinate::default();
+    assert_eq!(k.shared(here(), &c, at(0)), vec![]);
+    assert_eq!(
+        k.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+    );
+    assert_eq!(
+        k.view(),
+        CaffeinateView {
+            on: false,
+            asking: true,
+            available: true
+        }
+    );
+    // Another brain joining the work doesn't ask again.
+    let others = Shared {
+        others_busy: true,
+        ..here()
+    };
+    assert_eq!(k.shared(others.clone(), &c, at(2)), vec![]);
+    // Nor does this brain stopping and starting while the other still works.
+    assert_eq!(k.local(false, &c, at(3)), vec![Do::RemoveBusy]);
+    assert_eq!(k.local(true, &c, at(4)), vec![Do::WriteBusy]);
+    assert!(k.view().asking);
+}
+
+#[test]
+fn auto_turns_on_when_work_starts() {
+    let c = cfg(CaffeinateMode::Auto);
+    let mut k = fresh(here(), &c);
+    assert_eq!(
+        k.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::WriteOn, Do::Toast(TOAST_AUTO), Do::Hold]
+    );
+    assert!(k.view().on);
+    assert!(!k.view().asking);
+    // The folder catching up says nothing new.
+    assert_eq!(k.shared(on(), &c, at(2)), vec![]);
+
+    // Already on: work starting only marks this brain busy.
+    let mut k = fresh(on(), &c);
+    assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+}
+
+#[test]
+fn off_never_asks_or_turns_on() {
+    let c = cfg(CaffeinateMode::Off);
+    let mut k = fresh(here(), &c);
+    assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+    assert_eq!(
+        k.view(),
+        CaffeinateView {
+            on: false,
+            asking: false,
+            available: true
+        }
+    );
+    assert_eq!(
+        k.local(false, &c, at(2)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
+    );
+
+    // Switched on by hand, it still goes off once the work has been idle a while.
+    let mut k = Caffeinate::default();
+    assert_eq!(k.shared(on(), &c, at(0)), vec![Do::Hold]);
+    assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+    assert_eq!(
+        k.local(false, &c, at(2)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
+    );
+    assert_eq!(
+        k.idle_due(&c, at(2 + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+}
+
+#[test]
+fn an_answer_elsewhere_clears_the_question() {
+    let c = cfg(CaffeinateMode::Ask);
+
+    // Another brain said keep awake.
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert!(k.view().asking);
+    assert_eq!(k.shared(on(), &c, at(2)), vec![Do::Hold]);
+    assert!(!k.view().asking);
+
+    // Another brain said not now: the question goes and doesn't come back this stretch.
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    let declined = Shared {
+        declined: true,
+        ..here()
+    };
+    assert_eq!(k.shared(declined, &c, at(2)), vec![]);
+    assert!(!k.view().asking);
+    k.local(false, &c, at(3));
+    assert_eq!(
+        k.local(true, &c, at(4)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+    assert!(!k.view().asking);
+}
+
+#[test]
+fn declined_holds_until_the_stretch_ends() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert_eq!(k.by_hand(Hand::No, &c, at(2)), Ok(vec![Do::WriteDeclined]));
+    assert!(!k.view().asking);
+    assert_eq!(
+        k.local(false, &c, at(3)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(3 + IDLE))]
+    );
+    // Work again within the stretch: no question.
+    assert_eq!(
+        k.local(true, &c, at(4)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+    assert_eq!(
+        k.local(false, &c, at(5)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(5 + IDLE))]
+    );
+    // The stretch ends: the "not now" goes with it.
+    assert_eq!(k.idle_due(&c, at(5 + IDLE)), vec![Do::RemoveDeclined]);
+    // The next stretch asks again.
+    assert_eq!(
+        k.local(true, &c, at(6 + IDLE)),
+        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+    );
+}
+
+#[test]
+fn idle_minutes_after_the_last_work_turns_it_off() {
+    let c = cfg(CaffeinateMode::Auto);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert_eq!(
+        k.local(false, &c, at(2)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
+    );
+    // Early: not yet, and the deadline stands.
+    assert_eq!(
+        k.idle_due(&c, at(1 + IDLE)),
+        vec![Do::ArmIdle(at(2 + IDLE))]
+    );
+    assert!(k.view().on);
+    assert_eq!(
+        k.idle_due(&c, at(2 + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+    assert!(!k.view().on);
+    // Nothing more is due.
+    assert_eq!(k.idle_due(&c, at(3 + IDLE)), vec![]);
+    // The next stretch turns it on again.
+    assert_eq!(
+        k.local(true, &c, at(4 + IDLE)),
+        vec![Do::WriteBusy, Do::WriteOn, Do::Toast(TOAST_AUTO), Do::Hold]
+    );
+}
+
+#[test]
+fn flapping_within_idle_minutes_keeps_it_on() {
+    let c = cfg(CaffeinateMode::Auto);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert_eq!(
+        k.local(false, &c, at(2)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
+    );
+    // Back to work halfway: no toast, nothing turned on again.
+    assert_eq!(
+        k.local(true, &c, at(2 + IDLE / 2)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+    let last = 3 + IDLE / 2;
+    assert_eq!(
+        k.local(false, &c, at(last)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(last + IDLE))]
+    );
+    // The first deadline passing is no reason to stop: the countdown started again.
+    assert_eq!(
+        k.idle_due(&c, at(2 + IDLE)),
+        vec![Do::ArmIdle(at(last + IDLE))]
+    );
+    assert!(k.view().on);
+    assert_eq!(
+        k.idle_due(&c, at(last + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+
+    // In ask, an unanswered question isn't asked again while the work flaps.
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    assert_eq!(
+        k.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+    );
+    k.local(false, &c, at(2));
+    assert_eq!(
+        k.local(true, &c, at(3)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+    assert!(k.view().asking);
+    // Unanswered, the stretch's end is a "not now": the question goes.
+    k.local(false, &c, at(4));
+    assert_eq!(k.idle_due(&c, at(4 + IDLE)), vec![Do::RemoveDeclined]);
+    assert!(!k.view().asking);
+}
+
+#[test]
+fn on_by_hand_while_idle_waits_for_work_to_end() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    assert_eq!(
+        k.by_hand(Hand::On, &c, at(1)),
+        Ok(vec![Do::WriteOn, Do::RemoveDeclined, Do::Hold])
+    );
+    assert!(k.view().on);
+    // Nothing has worked yet, so nothing counts down.
+    assert_eq!(k.idle_due(&c, at(1 + IDLE)), vec![]);
+    // Work starts: it's on already, so no question.
+    assert_eq!(k.local(true, &c, at(2 + IDLE)), vec![Do::WriteBusy]);
+    let end = 3 + IDLE;
+    assert_eq!(
+        k.local(false, &c, at(end)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(end + IDLE))]
+    );
+    assert_eq!(
+        k.idle_due(&c, at(end + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+
+    // On by hand while the last stretch's countdown runs: the countdown stops, and it
+    // waits for the next stretch to end.
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    k.local(false, &c, at(2));
+    assert_eq!(
+        k.by_hand(Hand::On, &c, at(3)),
+        Ok(vec![
+            Do::CancelIdle,
+            Do::WriteOn,
+            Do::RemoveDeclined,
+            Do::Hold
+        ])
+    );
+    assert!(!k.view().asking);
+    assert_eq!(k.idle_due(&c, at(2 + IDLE)), vec![]);
+    assert!(k.view().on);
+}
+
+#[test]
+fn off_by_hand_during_work_is_not_now() {
+    let c = cfg(CaffeinateMode::Auto);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert_eq!(
+        k.by_hand(Hand::Off, &c, at(2)),
+        Ok(vec![Do::RemoveOn, Do::WriteDeclined, Do::Release])
+    );
+    assert!(!k.view().on);
+    // Within the stretch, auto doesn't turn it back on.
+    k.local(false, &c, at(3));
+    assert_eq!(
+        k.local(true, &c, at(4)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+
+    // Toggle is Off when on, On when off.
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    assert_eq!(
+        k.by_hand(Hand::Toggle, &c, at(2)),
+        Ok(vec![Do::RemoveOn, Do::WriteDeclined, Do::Release])
+    );
+    assert_eq!(
+        k.by_hand(Hand::Toggle, &c, at(3)),
+        Ok(vec![Do::WriteOn, Do::RemoveDeclined, Do::Hold])
+    );
+
+    // Off while nothing works is just off.
+    let mut k = fresh(on(), &c);
+    assert_eq!(
+        k.by_hand(Hand::Off, &c, at(1)),
+        Ok(vec![Do::RemoveOn, Do::Release])
+    );
+}
+
+#[test]
+fn unavailable_never_asks_and_refuses_on() {
+    let none = Shared::default();
+    for mode in [CaffeinateMode::Ask, CaffeinateMode::Auto] {
+        let c = cfg(mode);
+        let mut k = fresh(none.clone(), &c);
+        assert_eq!(k.local(true, &c, at(1)), vec![Do::WriteBusy]);
+        assert_eq!(
+            k.view(),
+            CaffeinateView {
+                on: false,
+                asking: false,
+                available: false
+            }
+        );
+        assert_eq!(k.by_hand(Hand::On, &c, at(2)), Err(UNAVAILABLE));
+        assert_eq!(k.by_hand(Hand::Toggle, &c, at(2)), Err(UNAVAILABLE));
+        assert!(!k.view().on);
+    }
+    // A stray `on` holds nothing here.
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = Caffeinate::default();
+    let stray = Shared {
+        on: true,
+        ..Shared::default()
+    };
+    assert_eq!(k.shared(stray, &c, at(0)), vec![]);
+    assert_eq!(UNAVAILABLE, "can't keep this machine awake here");
+}
+
+#[test]
+fn another_brain_busy_keeps_it_on() {
+    let c = cfg(CaffeinateMode::Auto);
+    let mut k = fresh(on(), &c);
+    let others = Shared {
+        others_busy: true,
+        ..on()
+    };
+    assert_eq!(k.shared(others.clone(), &c, at(1)), vec![]);
+    assert_eq!(k.local(true, &c, at(2)), vec![Do::WriteBusy]);
+    // This brain is done; the other still works: no countdown.
+    assert_eq!(k.local(false, &c, at(3)), vec![Do::RemoveBusy]);
+    assert_eq!(k.idle_due(&c, at(3 + IDLE)), vec![]);
+    assert!(k.view().on);
+    // The other brain stops (or its daemon died, so its busy file counts as absent).
+    let t = 4 + IDLE;
+    assert_eq!(k.shared(on(), &c, at(t)), vec![Do::ArmIdle(at(t + IDLE))]);
+    assert_eq!(
+        k.idle_due(&c, at(t + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::Release
+        ]
+    );
+
+    // Work starting in another brain is work starting here too.
+    let mut k = fresh(here(), &c);
+    let others = Shared {
+        others_busy: true,
+        ..here()
+    };
+    assert_eq!(
+        k.shared(others, &c, at(1)),
+        vec![Do::WriteOn, Do::Toast(TOAST_AUTO), Do::Hold]
+    );
+}
+
+#[test]
+fn hold_and_release_follow_on() {
+    let c = cfg(CaffeinateMode::Off);
+    let mut k = Caffeinate::default();
+    assert_eq!(k.shared(here(), &c, at(0)), vec![]);
+    assert_eq!(k.shared(on(), &c, at(1)), vec![Do::Hold]);
+    assert_eq!(k.shared(on(), &c, at(2)), vec![]);
+    let gone = Shared {
+        available: false,
+        ..on()
+    };
+    assert_eq!(k.shared(gone, &c, at(3)), vec![Do::Release]);
+    assert_eq!(k.shared(on(), &c, at(4)), vec![Do::Hold]);
+    assert_eq!(k.shared(here(), &c, at(5)), vec![Do::Release]);
+}
+
+fn parse(text: &str) -> Result<CaffeinateConfig, String> {
+    Config::parse(text, Path::new("/h"))
+        .map(|c| c.caffeinate)
+        .map_err(|e| e.0)
+}
+
+#[test]
+fn caffeinate_defaults_to_ask_10() {
+    let ask10 = CaffeinateConfig {
+        mode: CaffeinateMode::Ask,
+        idle_ms: 600_000,
+    };
+    assert_eq!(parse(""), Ok(ask10));
+    assert_eq!(parse("[caffeinate]\n"), Ok(ask10));
+    assert_eq!(CaffeinateConfig::default(), ask10);
+    assert_eq!(
+        parse("[caffeinate]\nmode = \"auto\"\nidle_minutes = 3\n"),
+        Ok(CaffeinateConfig {
+            mode: CaffeinateMode::Auto,
+            idle_ms: 180_000
+        })
+    );
+    assert_eq!(
+        parse("[caffeinate]\nmode = \"off\"\nidle_minutes = 1\n"),
+        Ok(CaffeinateConfig {
+            mode: CaffeinateMode::Off,
+            idle_ms: 60_000
+        })
+    );
+}
+
+#[test]
+fn a_bad_mode_names_the_key() {
+    let mode = r#"moa.toml: mode in [caffeinate] must be "ask", "auto" or "off""#;
+    for bad in [r#""sometimes""#, r#""Ask""#, "1", "true"] {
+        assert_eq!(
+            parse(&format!("[caffeinate]\nmode = {bad}\n")),
+            Err(mode.to_string()),
+            "{bad}"
+        );
+    }
+    let idle =
+        "moa.toml: idle_minutes in [caffeinate] must be a whole number of minutes, 1 or more";
+    for bad in ["0", "-1", "1.5", r#""10""#] {
+        assert_eq!(
+            parse(&format!("[caffeinate]\nidle_minutes = {bad}\n")),
+            Err(idle.to_string()),
+            "{bad}"
+        );
+    }
+    // A misspelt table is caught, not skipped.
+    assert!(
+        parse("[cafeinate]\nmode = \"auto\"\n")
+            .unwrap_err()
+            .contains("did you mean [caffeinate]?")
+    );
+}

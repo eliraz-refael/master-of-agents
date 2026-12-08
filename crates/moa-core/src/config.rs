@@ -258,6 +258,38 @@ pub enum Form {
     Tab,
 }
 
+/// `[caffeinate]`'s `mode`: what moa does about keeping the machine awake when agents start
+/// working.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaffeinateMode {
+    /// Asks once per stretch of work.
+    #[default]
+    Ask,
+    /// Turns it on by itself.
+    Auto,
+    /// Never turns it on by itself; it can still be switched by hand.
+    Off,
+}
+
+/// `[caffeinate]`: the machine-wide keep-awake switch ([`crate::caffeinate`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CaffeinateConfig {
+    pub mode: CaffeinateMode,
+    /// How long every agent in every brain must be idle before the switch turns off
+    /// (`idle_minutes`, 1 or more), in milliseconds.
+    pub idle_ms: i64,
+}
+
+impl Default for CaffeinateConfig {
+    fn default() -> CaffeinateConfig {
+        CaffeinateConfig {
+            mode: CaffeinateMode::Ask,
+            idle_ms: 10 * 60_000,
+        }
+    }
+}
+
 /// `[moa]`: how moa's agent is woken and watched, in milliseconds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MoaConfig {
@@ -322,6 +354,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub moa: MoaConfig,
     pub conversations: ConversationsConfig,
+    pub caffeinate: CaffeinateConfig,
     /// Top-level tables moa doesn't know, for the caller to log as a warning.
     pub skipped_tables: Vec<String>,
 }
@@ -340,6 +373,16 @@ struct RawConfig {
     moa: RawMoa,
     #[serde(default)]
     conversations: RawConversations,
+    #[serde(default)]
+    caffeinate: RawCaffeinate,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawCaffeinate {
+    /// Each is checked by hand, so any value gets the one plain line.
+    mode: Option<toml::Value>,
+    idle_minutes: Option<toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -468,7 +511,15 @@ fn expand_one(s: &str, what: &str, place: &str, home: &Path) -> Result<PathBuf, 
     expand(s, what, place, home)
 }
 
-const TABLES: [&str; 6] = ["brains", "accounts", "setup", "ui", "moa", "conversations"];
+const TABLES: [&str; 7] = [
+    "brains",
+    "accounts",
+    "setup",
+    "ui",
+    "moa",
+    "conversations",
+    "caffeinate",
+];
 
 /// Edit distance (insert, delete, change, or swap two neighbours), for catching a misspelt
 /// table name: `mao` is one edit from `moa`.
@@ -656,6 +707,28 @@ impl Config {
             Some(v) => units_ms(v, 1_000.0).ok_or_else(|| {
                 problem("toast_seconds in [ui] must be a number of seconds, 0 or more")
             })?,
+        };
+        config.caffeinate = CaffeinateConfig {
+            mode: match &raw.caffeinate.mode {
+                None => CaffeinateConfig::default().mode,
+                Some(toml::Value::String(s)) if s == "ask" => CaffeinateMode::Ask,
+                Some(toml::Value::String(s)) if s == "auto" => CaffeinateMode::Auto,
+                Some(toml::Value::String(s)) if s == "off" => CaffeinateMode::Off,
+                Some(_) => {
+                    return Err(problem(
+                        r#"mode in [caffeinate] must be "ask", "auto" or "off""#,
+                    ));
+                }
+            },
+            idle_ms: match &raw.caffeinate.idle_minutes {
+                None => CaffeinateConfig::default().idle_ms,
+                Some(toml::Value::Integer(n)) if *n >= 1 => n.saturating_mul(60_000),
+                Some(_) => {
+                    return Err(problem(
+                        "idle_minutes in [caffeinate] must be a whole number of minutes, 1 or more",
+                    ));
+                }
+            },
         };
         let moa = &raw.moa;
         let default = MoaConfig::default();
