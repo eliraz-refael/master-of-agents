@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use moa_core::UtcMs;
 use moa_core::model::{FoundConversation, safe_id};
+use moa_core::text::clean_line;
 use serde_json::Value;
 
 /// How much of a transcript's start `read_head` reads.
@@ -146,15 +147,10 @@ fn prompt(v: &Value) -> Option<String> {
     Some(clean(text))
 }
 
-/// One line: whitespace runs become one space, control chars go, and past `TITLE_CHARS`
-/// it's cut and ends in `…`.
+/// One line ([`clean_line`]): a terminal escape sequence goes whole, other control chars
+/// and whitespace runs become one space, and past `TITLE_CHARS` it's cut and ends in `…`.
 fn clean(text: &str) -> String {
-    let words: Vec<String> = text
-        .split_whitespace()
-        .map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let line = words.join(" ");
+    let line = clean_line(text);
     if line.chars().count() <= TITLE_CHARS {
         return line;
     }

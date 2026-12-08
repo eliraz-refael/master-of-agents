@@ -26,6 +26,7 @@ use crate::reconcile::{ServerRule, ThisServer};
 use crate::route::{Route, route};
 use crate::sleep::kill_tab;
 use crate::state::State;
+use crate::text::clean_line;
 use crate::tmux::cmd::{Cmd, literal_format};
 use crate::tmux::focus::{bound_pane, bound_session};
 use crate::tmux::ids::PaneId;
@@ -499,7 +500,13 @@ fn target(state: &State, q: &str) -> Result<Target, OpError> {
                 rows.len()
             );
             for r in rows {
-                text.push_str(&format!("\n  {}  {}  ({})", r.id, r.title, r.folder));
+                // A folder may be named with anything, and a title falls back to it.
+                text.push_str(&format!(
+                    "\n  {}  {}  ({})",
+                    r.id,
+                    clean_line(&r.title),
+                    clean_line(&r.folder)
+                ));
             }
             Err(OpError(text))
         }
@@ -509,7 +516,8 @@ fn target(state: &State, q: &str) -> Result<Target, OpError> {
 
 /// Whether conversation `row` of the index can be imported to be resumed, checked before
 /// anything is saved so a refusal leaves nothing behind: its id is safe, its account has a
-/// launcher, its folder is there and its transcript is in its account's store.
+/// launcher, its folder is there and this brain's (as [`check`] routes it), and its
+/// transcript is in its account's store.
 fn importable(state: &State, row: &IndexRow) -> Result<(), OpError> {
     if !safe_id(&row.id) {
         return Err(OpError(UNSAFE_ID.into()));
@@ -523,6 +531,19 @@ fn importable(state: &State, row: &IndexRow) -> Result<(), OpError> {
     let deps = state.deps();
     if !(deps.is_dir)(Path::new(&row.folder)) {
         return Err(OpError(format!("its folder {} is gone", row.folder)));
+    }
+    let account = AccountName::parse(name).map_err(|_| OpError(NOT_LISTED.into()))?;
+    let routed = (deps.canonical)(Path::new(&row.folder));
+    match route(state.config(), Some(&account), &routed, Some(state.brain())) {
+        Route::Brain(b) if b != *state.brain() => {
+            return Err(OpError(format!(
+                "that folder belongs to the {b} brain; resume it there"
+            )));
+        }
+        Route::Brain(_) => {}
+        Route::NotAvailable => {
+            return Err(OpError(format!("{name} can't run sessions in that folder")));
+        }
     }
     match (deps.transcript)(Path::new(&row.store), &row.id) {
         TranscriptCheck::Present(_) => Ok(()),
@@ -544,9 +565,11 @@ pub(crate) fn import_found(
 ) -> Result<SessionId, OpError> {
     let now = tx.wall;
     let folder = Path::new(&row.folder);
-    let title = Some(row.title.clone())
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| folder.file_name().map(|f| f.to_string_lossy().into_owned()))
+    // The index keeps a title as it is, and it may be a folder's name: one clean line.
+    let title = Some(clean_line(&row.title))
+        .filter(|t| !t.is_empty())
+        .or_else(|| folder.file_name().map(|f| clean_line(&f.to_string_lossy())))
+        .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "agent".to_string());
     let id = SessionId((state.deps().new_uuid)(now));
     let session = Session {

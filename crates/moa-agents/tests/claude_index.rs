@@ -81,7 +81,7 @@ fn a_title_loses_control_chars() {
         user_line("/w", "hi"),
         custom_title("red\u{1b}[31m\r\nline\u{7}"),
     ]);
-    assert_eq!(title, "red[31m line");
+    assert_eq!(title, "red line");
 }
 
 #[test]

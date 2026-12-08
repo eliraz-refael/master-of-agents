@@ -142,7 +142,10 @@ impl State {
             if is_under_any(&f.folder, &config.conversations.hide) {
                 continue;
             }
-            match route(config, Some(&account), &f.folder, Some(brain)) {
+            // Routed as a resume routes it: the canonical folder, which the config's folders
+            // are too. A transcript's `cwd` may be a symlink's spelling.
+            let routed = (self.deps().canonical)(&f.folder);
+            match route(config, Some(&account), &routed, Some(brain)) {
                 Route::Brain(b) if b == *brain => {}
                 _ => continue,
             }
@@ -262,7 +265,7 @@ pub enum Found<'a> {
 pub const PREFIX_CHARS: usize = 8;
 
 /// The row whose id is `q`, else the rows whose id starts with `q` when `q` has at least
-/// [`PREFIX_CHARS`] chars.
+/// [`PREFIX_CHARS`] chars, ignoring case as a session's name does.
 pub fn find<'a>(rows: &'a [IndexRow], q: &str) -> Found<'a> {
     if let Some(row) = rows.iter().find(|r| r.id == q) {
         return Found::One(row);
@@ -270,7 +273,11 @@ pub fn find<'a>(rows: &'a [IndexRow], q: &str) -> Found<'a> {
     if q.chars().count() < PREFIX_CHARS {
         return Found::None;
     }
-    let mut hits: Vec<&IndexRow> = rows.iter().filter(|r| r.id.starts_with(q)).collect();
+    let q = q.to_lowercase();
+    let mut hits: Vec<&IndexRow> = rows
+        .iter()
+        .filter(|r| r.id.to_lowercase().starts_with(&q))
+        .collect();
     match hits.len() {
         0 => Found::None,
         1 => Found::One(hits.remove(0)),
