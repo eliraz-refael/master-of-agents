@@ -7,7 +7,8 @@
 //!   A file that is gone keeps the last one too ([`MOA_TOML_GONE`]): no file is the default
 //!   config only at start. A good one replaces it, the views hear of what it changed, and a
 //!   `[ui]` change has the shell write moa's tmux config again and source it
-//!   ([`Effect::TmuxConf`]). Everything else reads the config when it needs it, so it follows
+//!   ([`Effect::TmuxConf`]); other Claude stores are scanned for conversations at once
+//!   ([`crate::conversations`]). Everything else reads the config when it needs it, so it follows
 //!   from the next input: the next `open`, the next wake-up, the deadlines armed at the end of
 //!   this one. What runs already keeps what it was started with: a session's agent, and moa's
 //!   own, whose account and program apply from its next start (a reload never restarts it).
@@ -20,6 +21,7 @@
 
 use crate::Now;
 use crate::config::{Config, skipped_warning};
+use crate::conversations;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel, Publish};
 use crate::ops;
@@ -85,9 +87,12 @@ pub(crate) fn config(state: &mut State, read: Result<Config, Unread>) -> Vec<Eff
         return Vec::new();
     }
     let ui_changed = config.ui != state.config().ui;
+    let stores = conversations::stores(state.config());
     let mut fx = vec![log(LogLevel::Info, "moa.toml was read again".into())];
     fx.extend(skipped_warning(&config).map(|message| log(LogLevel::Warn, message)));
     state.set_config(config);
+    // Other Claude stores are scanned at once, not at the next tick.
+    fx.extend(conversations::config_changed(state, &stores, state.now));
     fx.extend(
         state
             .publish_all_changed()

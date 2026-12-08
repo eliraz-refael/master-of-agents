@@ -480,6 +480,9 @@ pub struct State {
     /// What this start says about the upgrade before it, if anything ([`crate::upgrade`],
     /// L7). `None` when the shell gave no facts (tests that don't need them).
     pub(crate) notice: Option<crate::upgrade::Notice>,
+    /// Every conversation the last scan of the stores found, whichever brain's
+    /// ([`crate::conversations`]). Kept in memory: a reload keeps it, a restart scans again.
+    pub(crate) found: Vec<FoundConversation>,
 }
 
 impl State {
@@ -541,6 +544,7 @@ impl State {
             asks_mem: AsksMem::default(),
             upgrade: None,
             notice: None,
+            found: Vec::new(),
         }
     }
 

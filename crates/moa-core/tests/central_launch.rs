@@ -343,6 +343,13 @@ fn the_embedded_constitution_is_short_and_anonymous() {
     assert!(CONSTITUTION.starts_with("# You are moa"));
 }
 
+/// moa is told it can find a past conversation and bring it back.
+#[test]
+fn the_constitution_names_the_conversations_verb() {
+    assert!(CONSTITUTION.contains("`moactl conversations [WORDS]`"));
+    assert!(CONSTITUTION.contains("`moactl resume ID`"));
+}
+
 /// A wake-up names the sessions the user is looking at; the constitution says what to do
 /// with them, within its cap.
 #[test]

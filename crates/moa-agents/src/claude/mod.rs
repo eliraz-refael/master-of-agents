@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use moa_core::UtcMs;
 
 pub mod agent;
+pub mod index;
 pub mod normalize;
 pub mod plugin;
 

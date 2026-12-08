@@ -60,10 +60,10 @@ impl Panel {
     }
 
     /// Enter or a click in the picker: the selected session is focused, a terminal shown,
-    /// and the footer says what is opening; its reply decides whether the picker closes.
-    /// While a pick waits for its reply, another does nothing but say so again: two in
-    /// flight could close the picker on the wrong one's answer. With no row listed, the
-    /// picker closes, as the spike's did.
+    /// an older conversation brought back, and the footer says what is opening; its reply
+    /// decides whether the picker closes. While a pick waits for its reply, another does
+    /// nothing but say so again: two in flight could close the picker on the wrong one's
+    /// answer. With no row listed, the picker closes, as the spike's did.
     pub(super) fn pick(&mut self, data: &Data) -> Vec<Out> {
         if let Some(title) = &self.picking {
             let line = opening(title);
@@ -80,6 +80,9 @@ impl Panel {
         let op = match &item {
             Item::Session(id) => Op::SessionFocus { q: id.to_string() },
             Item::Term { pane } => Op::TermShow { pane: pane.clone() },
+            // A conversation no session holds: the focus finds it by its id in the index,
+            // makes its session and resumes it.
+            Item::Conversation(id) => Op::SessionFocus { q: id.clone() },
             Item::Group(_)
             | Item::Task(_)
             | Item::Project(_)

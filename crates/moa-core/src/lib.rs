@@ -8,6 +8,7 @@ pub mod cockpit;
 pub mod config;
 pub mod config_reload;
 pub mod console;
+pub mod conversations;
 mod core;
 pub mod due;
 pub mod effect;

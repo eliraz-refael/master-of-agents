@@ -33,6 +33,9 @@ pub enum Topic {
     Layouts,
     Terms,
     Feed,
+    // The index of the brain's conversations (`crate::conversations`), keyed by id. A plain
+    // comment: a doc comment on one variant would make the schema's topic a `oneOf`.
+    Conversations,
 }
 
 impl Topic {
@@ -50,6 +53,7 @@ impl Topic {
         Topic::Layouts,
         Topic::Terms,
         Topic::Feed,
+        Topic::Conversations,
     ];
 }
 
@@ -533,6 +537,10 @@ impl State {
             Topic::Layouts => self.layouts_rows(),
             Topic::Terms => self.terms_rows(),
             Topic::Feed => self.feed_rows(),
+            Topic::Conversations => {
+                let rows = self.conversation_index();
+                by_key(rows.iter().map(|r| (r.id.clone(), r)))
+            }
             Topic::Sessions => self.sessions_rows(),
             Topic::Status => self.status_rows(),
             Topic::Groups => by_key(self.groups().map(|g| (g.path.clone(), g))),

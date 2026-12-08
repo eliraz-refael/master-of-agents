@@ -394,6 +394,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["ask", "x", "y"],
     &["reply", "1"],
     &["asks"],
+    &["conversations"],
     &["send", "x", "y"],
     &["setup"],
     &["import-herdr"],
@@ -575,6 +576,13 @@ fn coach_verbs_are_in_the_help() {
 fn ask_verbs_parse() {
     assert_eq!(op(&["peers"]), Op::Peers(NoParams));
     assert_eq!(op(&["asks"]), Op::Asks(NoParams));
+    assert_eq!(
+        op(&["conversations", "scraper", "login"]),
+        Op::Conversations {
+            words: vec!["scraper".into(), "login".into()]
+        }
+    );
+    assert_eq!(op(&["conversations"]), Op::Conversations { words: vec![] });
     assert_eq!(
         op(&["ask", "Kite", "Is the domain renewed?"]),
         Op::Ask {

@@ -136,6 +136,7 @@ pub const RESERVED_BRAIN_NAMES: &[&str] = &[
     "ask",
     "reply",
     "asks",
+    "conversations",
     "send",
     "setup",
     "import-herdr",
@@ -287,6 +288,32 @@ impl Default for MoaConfig {
     }
 }
 
+/// The folders whose conversations the index leaves out, by default.
+pub const HIDDEN_FOLDERS: [&str; 4] = [
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/private/var/folders",
+];
+
+/// `[conversations]`: which conversations the index of the brain's conversations lists
+/// ([`crate::conversations`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ConversationsConfig {
+    /// A conversation in one of these folders, or under one, is left out (`hide`), by whole
+    /// components: test runs and scratch areas. Absolute, and kept as written, never made
+    /// canonical: `/tmp` and `/private/tmp` are each a spelling a transcript may carry.
+    pub hide: Vec<PathBuf>,
+}
+
+impl Default for ConversationsConfig {
+    fn default() -> ConversationsConfig {
+        ConversationsConfig {
+            hide: HIDDEN_FOLDERS.map(PathBuf::from).to_vec(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Config {
     pub brains: BTreeMap<BrainName, BrainConfig>,
@@ -294,6 +321,7 @@ pub struct Config {
     pub setup: SetupConfig,
     pub ui: UiConfig,
     pub moa: MoaConfig,
+    pub conversations: ConversationsConfig,
     /// Top-level tables moa doesn't know, for the caller to log as a warning.
     pub skipped_tables: Vec<String>,
 }
@@ -310,6 +338,14 @@ struct RawConfig {
     ui: RawUi,
     #[serde(default)]
     moa: RawMoa,
+    #[serde(default)]
+    conversations: RawConversations,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawConversations {
+    hide: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -432,7 +468,7 @@ fn expand_one(s: &str, what: &str, place: &str, home: &Path) -> Result<PathBuf, 
     expand(s, what, place, home)
 }
 
-const TABLES: [&str; 5] = ["brains", "accounts", "setup", "ui", "moa"];
+const TABLES: [&str; 6] = ["brains", "accounts", "setup", "ui", "moa", "conversations"];
 
 /// Edit distance (insert, delete, change, or swap two neighbours), for catching a misspelt
 /// table name: `mao` is one edit from `moa`.
@@ -642,6 +678,12 @@ impl Config {
             watchdog_kill_ms: seconds_ms(&moa.watchdog_kill_seconds, "watchdog_kill_seconds", 1)?
                 .unwrap_or(default.watchdog_kill_ms),
         };
+        if let Some(hide) = &raw.conversations.hide {
+            config.conversations.hide = hide
+                .iter()
+                .map(|s| expand_one(s, "folder", "conversations.hide", home))
+                .collect::<Result<_, _>>()?;
+        }
         config.setup.skipped = raw
             .setup
             .skipped
@@ -679,6 +721,7 @@ impl Config {
     }
 
     /// Rewrites every folder, `except`, `only` and `store` path. Empty entries stay empty.
+    /// The hidden folders stay as written ([`ConversationsConfig::hide`]).
     pub fn canonicalize_with(&mut self, f: impl Fn(&Path) -> PathBuf) {
         let one = |p: &mut PathBuf| {
             if !p.as_os_str().is_empty() {

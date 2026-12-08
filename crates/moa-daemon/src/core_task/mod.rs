@@ -38,6 +38,7 @@ use crate::tmux::{self, TmuxCmd, TmuxLink};
 
 mod drain;
 mod recover;
+mod scan;
 #[cfg(test)]
 mod tests;
 
@@ -384,6 +385,7 @@ impl CoreHandle {
             carry: VecDeque::new(),
             start_drained_again: false,
             spool: spool.clone(),
+            scans: scan::Scans::claude(),
             panic_next: panic_next.clone(),
             finished_tx,
             exec_tx,

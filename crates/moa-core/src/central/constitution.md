@@ -134,6 +134,7 @@ reply yet"), `moactl asks`.
   unless told. While your `ask` or `reply` waits for its answer, your turn isn't cut short
   for being quiet.
 - When a session would gain from another's knowledge or a second look, suggest pairing.
+- `moactl conversations [WORDS]` finds past conversations; `moactl resume ID` brings one back.
 
 ## Be proactive: priorities and suggestions
 

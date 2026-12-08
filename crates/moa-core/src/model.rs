@@ -236,6 +236,19 @@ pub enum TranscriptCheck {
     NotChecked,
 }
 
+/// One Claude conversation found on disk by scanning a store: the transcript
+/// `<store>/projects/<slot>/<id>.jsonl`, the folder its `cwd` names, its title, and the
+/// transcript's modification time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundConversation {
+    pub store: std::path::PathBuf,
+    pub id: String,
+    pub folder: std::path::PathBuf,
+    pub title: String,
+    pub last_used: UtcMs,
+    pub transcript: std::path::PathBuf,
+}
+
 /// Whether a conversation id is one moa can resume, and safe as a file name:
 /// `^[A-Za-z0-9][A-Za-z0-9-]{0,63}$` (the rule `moa_agents::claude::find_transcript` checks
 /// by). A leading `-` would read as a flag after `--resume` (R13 rule 5).

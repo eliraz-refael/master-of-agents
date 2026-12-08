@@ -580,6 +580,9 @@ fn op_methods_match_the_variants() {
             timeout_s: 60,
         },
         Op::Asks(NoParams),
+        Op::Conversations {
+            words: vec!["scraper".into()],
+        },
         Op::Send {
             session: "new".into(),
             text: "Renew the domain".into(),

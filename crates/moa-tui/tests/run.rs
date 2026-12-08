@@ -444,7 +444,8 @@ fn a_popup_registers_as_one_and_reads_its_views_topics() {
             Topic::Groups,
             Topic::Projects,
             Topic::Terms,
-            Topic::Brain
+            Topic::Brain,
+            Topic::Conversations
         ]
     );
     assert_eq!(topics(View::Terms, true), [Topic::Terms, Topic::Brain]);

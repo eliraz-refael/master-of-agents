@@ -11,6 +11,7 @@ use crate::change::Change;
 use crate::cockpit;
 use crate::config_reload;
 use crate::console;
+use crate::conversations;
 use crate::effect::{Down, Effect, Input, LogLevel, LogLine, Publish, TimerKey, TmuxIn, TmuxToken};
 use crate::hooks;
 use crate::keys;
@@ -110,6 +111,8 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             state.load(*snapshot);
             let mut fx = vec![Effect::Backup { day: now.local_day }, backup_timer(now)];
             fx.push(quiet_timer(state, now.wall));
+            // The stores are scanned for conversations at once, and every 30 s after.
+            fx.extend(conversations::scan(state, now.wall));
             // A row's notes sit together, one per reason; the line names no reason, so one
             // line per row.
             let mut rows: Vec<&crate::state::LoadNote> = state.unknown().iter().collect();
@@ -167,6 +170,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             // The closes under way may have been half-changed: they are forgotten.
             state.closing.clear();
             let mut fx = vec![backup_timer(now), quiet_timer(state, now.wall)];
+            fx.extend(conversations::timer(state, now.wall));
             fx.extend(publish_all(state));
             fx.extend(state.tmux.reload());
             fx.extend(cockpit::run::reload(state));
@@ -468,6 +472,8 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             fx.push(quiet_timer(state, now.wall));
             fx
         }
+        // The stores are scanned again, with the accounts the config has now.
+        Input::Timer(TimerKey::Conversations) => conversations::scan(state, now.wall),
         // The checks at the end of every input do the work.
         Input::Timer(
             TimerKey::Sleep
@@ -766,6 +772,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         Input::Config(read) => config_reload::config(state, read),
         Input::LayoutsChanged => config_reload::layouts(state),
         Input::InstructionsChanged => config_reload::instructions(state, now),
+        Input::Conversations(found) => conversations::found(state, found),
         // Answered once the ask ends or its wait runs out (A4), or at once when refused.
         Input::Client {
             conn,

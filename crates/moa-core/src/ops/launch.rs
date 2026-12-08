@@ -13,6 +13,7 @@ use crate::change::Change;
 use crate::cockpit::build::tab_name;
 use crate::cockpit::run::{CockpitOp, Held, queue, through_queue};
 use crate::config::{AccountConfig, AccountName};
+use crate::conversations::{Found, IndexRow, find};
 use crate::core::{Tx, finish_op, post_commit};
 use crate::effect::{Effect, LogLevel, TmuxToken};
 use crate::hooks::{asleep, lost_agent};
@@ -25,6 +26,7 @@ use crate::reconcile::{ServerRule, ThisServer};
 use crate::route::{Route, route};
 use crate::sleep::kill_tab;
 use crate::state::State;
+use crate::text::clean_line;
 use crate::tmux::cmd::{Cmd, literal_format};
 use crate::tmux::focus::{bound_pane, bound_session};
 use crate::tmux::ids::PaneId;
@@ -454,8 +456,165 @@ pub(crate) fn resume(
     kind: LaunchKind,
 ) -> Result<Resume, OpError> {
     ready(state)?;
-    let id = state.resolve(q)?;
+    let id = match target(state, q)? {
+        Target::Session(id) => id,
+        Target::Found(row) => {
+            importable(state, &row)?;
+            import_found(state, tx, &row)?
+        }
+    };
     check(state, tx, logs, id, kind)
+}
+
+/// What `resume` or `focus` was asked to bring back.
+enum Target {
+    /// A session moa knows.
+    Session(SessionId),
+    /// A conversation of the index that no session holds yet.
+    Found(IndexRow),
+}
+
+/// The session `q` names (C11). Failing any, the conversation of the index `q` names, by its
+/// id or a start of it ([`find`]): the session holding it, else the conversation. A start
+/// naming more than one conversation is refused, naming them all; one naming none says
+/// what naming no session says. Any other refusal of `q` (a name meaning two sessions) is
+/// not the index's to answer.
+fn target(state: &State, q: &str) -> Result<Target, OpError> {
+    let none = match state.resolve(q) {
+        Ok(id) => return Ok(Target::Session(id)),
+        Err(e) if !q.trim().is_empty() && state.candidates(q).is_empty() => e,
+        Err(e) => return Err(e),
+    };
+    let index = state.conversation_index();
+    match find(&index, q) {
+        Found::One(row) => Ok(
+            match state.conversation_of_agent(AgentKind::Claude, &row.id) {
+                Some(c) => Target::Session(c.session_id),
+                None => Target::Found(row.clone()),
+            },
+        ),
+        Found::Many(rows) => {
+            // They share their first chars: each is named in full.
+            let mut text = format!(
+                "{} conversations start with '{q}'; give more of the id:",
+                rows.len()
+            );
+            for r in rows {
+                // A folder may be named with anything, and a title falls back to it.
+                text.push_str(&format!(
+                    "\n  {}  {}  ({})",
+                    r.id,
+                    clean_line(&r.title),
+                    clean_line(&r.folder)
+                ));
+            }
+            Err(OpError(text))
+        }
+        Found::None => Err(none),
+    }
+}
+
+/// Whether conversation `row` of the index can be imported to be resumed, checked before
+/// anything is saved so a refusal leaves nothing behind: its id is safe, its account has a
+/// launcher, its folder is there and this brain's (as [`check`] routes it), and its
+/// transcript is in its account's store.
+fn importable(state: &State, row: &IndexRow) -> Result<(), OpError> {
+    if !safe_id(&row.id) {
+        return Err(OpError(UNSAFE_ID.into()));
+    }
+    let name = &row.account;
+    let acct = AccountName::parse(name)
+        .ok()
+        .and_then(|a| state.config().accounts.get(&a))
+        .ok_or_else(|| OpError(NOT_LISTED.into()))?;
+    launcher_of(name, acct)?;
+    let deps = state.deps();
+    if !(deps.is_dir)(Path::new(&row.folder)) {
+        return Err(OpError(format!("its folder {} is gone", row.folder)));
+    }
+    let account = AccountName::parse(name).map_err(|_| OpError(NOT_LISTED.into()))?;
+    let routed = (deps.canonical)(Path::new(&row.folder));
+    match route(state.config(), Some(&account), &routed, Some(state.brain())) {
+        Route::Brain(b) if b != *state.brain() => {
+            return Err(OpError(format!(
+                "that folder belongs to the {b} brain; resume it there"
+            )));
+        }
+        Route::Brain(_) => {}
+        Route::NotAvailable => {
+            return Err(OpError(format!("{name} can't run sessions in that folder")));
+        }
+    }
+    match (deps.transcript)(Path::new(&row.store), &row.id) {
+        TranscriptCheck::Present(_) => Ok(()),
+        TranscriptCheck::UnsafeId => Err(OpError(UNSAFE_ID.into())),
+        TranscriptCheck::Missing | TranscriptCheck::NotChecked => Err(OpError(format!(
+            "its conversation isn't in {name}'s folder any more, so it can't be resumed"
+        ))),
+    }
+}
+
+/// Commits conversation `row` of the index as a new session, built as [`open`] builds one,
+/// asleep, for a resume to wake: in the conversation's folder, on the account whose store
+/// holds it, titled by the index (else its folder's last part). The title is the
+/// conversation's, not one given to moa, so it isn't locked.
+pub(crate) fn import_found(
+    state: &mut State,
+    tx: &mut Tx,
+    row: &IndexRow,
+) -> Result<SessionId, OpError> {
+    let now = tx.wall;
+    let folder = Path::new(&row.folder);
+    // The index keeps a title as it is, and it may be a folder's name: one clean line.
+    let title = Some(clean_line(&row.title))
+        .filter(|t| !t.is_empty())
+        .or_else(|| folder.file_name().map(|f| clean_line(&f.to_string_lossy())))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "agent".to_string());
+    let id = SessionId((state.deps().new_uuid)(now));
+    let session = Session {
+        id,
+        agent_kind: AgentKind::Claude,
+        account: Some(row.account.clone()),
+        cwd: Some(row.folder.clone()),
+        start_cwd: Some(row.folder.clone()),
+        project_id: project_for(state, folder),
+        title: Some(title.clone()),
+        title_locked: false,
+        group_path: None,
+        lifecycle: Lifecycle::Ended,
+        activity: Activity::Idle,
+        activity_at: Some(now),
+        activity_why: None,
+        last_prompt: None,
+        last_turn_end_at: None,
+        seen_at: Some(now),
+        asleep_at: Some(now),
+        archived_at: None,
+        location: Location::Here,
+        resume_failed: false,
+        created_at: now,
+        last_seen_at: Some(now),
+    };
+    let conversation = Conversation {
+        agent_kind: AgentKind::Claude,
+        conversation_id: row.id.clone(),
+        session_id: id,
+        store_dir: Some(row.store.clone()),
+        spike_account: None,
+        reason: ConversationReason::Import,
+        first_seen_at: now,
+        last_seen_at: now,
+        transcript_path: Some(row.transcript.clone()),
+        transcript_present: Some(true),
+        transcript_checked_at: Some(now),
+    };
+    tx.ui(
+        state,
+        vec![Change::Session(session), Change::Conversation(conversation)],
+        format!("imported {title} from {}'s conversations", row.account),
+    )?;
+    Ok(id)
 }
 
 /// Steps 1–5 for session `id`, the link up and reconciled. A restart skips step 1: its own
@@ -1311,8 +1470,10 @@ pub(crate) fn focus(
     if let Err(e) = ready(state) {
         return vec![reply(Err(e))];
     }
-    let id = match state.resolve(q) {
-        Ok(id) => id,
+    let id = match target(state, q) {
+        Ok(Target::Session(id)) => id,
+        // No session holds it yet: the resume imports it, and answers once its tab is there.
+        Ok(Target::Found(_)) => return start_resume(state, now, conn, req, q, true, true),
         Err(e) => return vec![reply(Err(e))],
     };
     if let Some(launching) = state.tmux.launching(id) {

@@ -341,6 +341,8 @@ pub enum Verb {
     },
     /// Recent asks between agents.
     Asks,
+    /// Past conversations whose title or folder holds every word.
+    Conversations { words: Vec<String> },
     /// Hand work to an agent session without waiting (`new` opens one for the task).
     Send {
         session: String,
@@ -391,6 +393,7 @@ pub const VERB_NAMES: &[&str] = &[
     "ask",
     "reply",
     "asks",
+    "conversations",
     "send",
     "setup",
     "import-herdr",
@@ -540,6 +543,7 @@ impl Verb {
             Verb::Ask { .. } => "ask",
             Verb::Reply { .. } => "reply",
             Verb::Asks => "asks",
+            Verb::Conversations { .. } => "conversations",
             Verb::Send { .. } => "send",
             Verb::Setup { .. } => "setup",
             Verb::ImportHerdr => "import-herdr",
@@ -908,6 +912,9 @@ impl Verb {
                 timeout_s: *timeout,
             },
             Verb::Asks => Op::Asks(NoParams),
+            Verb::Conversations { words } => Op::Conversations {
+                words: words.clone(),
+            },
             Verb::Send {
                 session,
                 text,

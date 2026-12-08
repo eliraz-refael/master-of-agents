@@ -765,6 +765,319 @@ fn reset_pick_clears_the_query_and_selects_the_first_row() {
     assert_eq!(t.replied(Ok(done(""))), None);
 }
 
+// ---------- older conversations ----------
+
+/// Scraper login, on `work`, half an hour old.
+const SCRAPER: &str = "5ca9e700-1111-4000-8000-000000000001";
+/// Old notes, in `ledger` on `private`, two days old.
+const LEDGER: &str = "1ed9e400-2222-4000-8000-000000000002";
+/// One Fix login's session holds already.
+const HELD: &str = "f1f1f1f1-3333-4000-8000-000000000003";
+
+/// A `conversations` row: `id` titled `title`, in `folder` on `account`, last used `ago`
+/// minutes before `now`; `session` is the handle of the session holding it, if one does.
+fn conversation(
+    id: &str,
+    title: &str,
+    folder: &str,
+    account: &str,
+    ago: i64,
+    session: Option<&str>,
+    now: UtcMs,
+) -> serde_json::Value {
+    json!({
+        "key": id,
+        "id": id,
+        "account": account,
+        "folder": folder,
+        "title": title,
+        "last_used": now.0 - 60_000 * ago,
+        "transcript": format!("/h/.claude/projects/-x/{id}.jsonl"),
+        "store": "/h/.claude",
+        "session": session,
+    })
+}
+
+/// The fixture with three conversations in the index: Scraper login and Old notes, which
+/// no session holds, and one Fix login's session holds.
+fn with_older() -> (Data, Ctx) {
+    let (mut data, ctx) = fixture();
+    data.upsert(
+        Topic::Conversations,
+        vec![
+            conversation(
+                LEDGER,
+                "Old notes",
+                "/h/private/ledger",
+                "private",
+                2 * 24 * 60,
+                None,
+                ctx.now,
+            ),
+            conversation(
+                SCRAPER,
+                "Scraper login",
+                "/h/code/scraper",
+                "work",
+                30,
+                None,
+                ctx.now,
+            ),
+            conversation(
+                HELD,
+                "Fix login",
+                "/h/private/lantern",
+                "private",
+                1,
+                Some("5e550001"),
+                ctx.now,
+            ),
+        ],
+    );
+    (data, ctx)
+}
+
+fn older(id: &str) -> Item {
+    Item::Conversation(id.to_string())
+}
+
+#[test]
+fn older_conversations_come_after_every_session() {
+    let (data, ctx) = with_older();
+    let rows = rows(&data);
+    let items: Vec<Item> = rows.iter().map(|r| r.item.clone()).collect();
+    // The rows as they were, then the conversations, the newest first.
+    assert_eq!(items.len(), 14);
+    assert_eq!(items[11], on(10));
+    assert_eq!(items[12..], [older(SCRAPER), older(LEDGER)]);
+    assert!(rows[12..].iter().all(|r| r.kind == Kind::Older));
+    // Under their heading, each with its title, account, age and folder.
+    let lines = views::build(View::Picker, &data, &ctx, &ViewUi::default(), 80);
+    let at = lines
+        .iter()
+        .position(|l| l.item == Some(older(SCRAPER)))
+        .unwrap();
+    let heading = &lines[at - 1];
+    assert_eq!(heading.item, None);
+    assert!(
+        heading.text().starts_with(" older conversations ─"),
+        "{}",
+        heading.text()
+    );
+    assert_eq!(text::width(&heading.text()), 79);
+    assert_eq!(lines[at - 2].item, Some(on(10)));
+    assert_eq!(
+        lines[at].text(),
+        format!(
+            " ↺ {}{}{}{}  ~/code/scraper",
+            text::fit("Scraper login", 20),
+            text::fit("work", 13),
+            text::fit("older", 10),
+            " 30m"
+        )
+    );
+    assert_eq!(lines[at].spans[0].tone, Tone::Dim);
+    let notes = &lines[at + 1];
+    assert_eq!(notes.item, Some(older(LEDGER)));
+    assert!(
+        notes.text().ends_with("older       2d  ~/private/ledger"),
+        "{}",
+        notes.text()
+    );
+    // Nothing else is a heading.
+    assert_eq!(lines.iter().filter(|l| l.item.is_none()).count(), 1);
+}
+
+#[test]
+fn a_conversation_with_a_session_is_not_listed() {
+    let (data, _) = with_older();
+    let items: Vec<Item> = rows(&data).into_iter().map(|r| r.item).collect();
+    assert!(!items.contains(&older(HELD)));
+    // Its session is listed, once.
+    assert_eq!(items.iter().filter(|i| **i == on(1)).count(), 1);
+}
+
+#[test]
+fn typing_matches_title_folder_account_and_id() {
+    let (data, _) = with_older();
+    let shown = |query: &str| -> Vec<Item> {
+        picker::matched(&data, query)
+            .shown
+            .into_iter()
+            .map(|r| r.item)
+            .filter(|i| matches!(i, Item::Conversation(_)))
+            .collect()
+    };
+    assert_eq!(shown("scraper login"), [older(SCRAPER)], "its title");
+    assert_eq!(shown("ledger"), [older(LEDGER)], "its folder's last part");
+    assert_eq!(shown("work"), [older(SCRAPER)], "its account");
+    assert_eq!(shown("1ed9e400"), [older(LEDGER)], "its id's first 8");
+    assert_eq!(shown("older"), [older(SCRAPER), older(LEDGER)], "its word");
+    assert_eq!(shown("lantern"), [], "held by a session: only the session");
+    // Ranked with every other row: a contiguous hit comes before a spread one, a
+    // terminal's too, and the heading goes, since they no longer come after every row.
+    let (mut data, ctx) = with_older();
+    data.upsert(
+        Topic::Terms,
+        vec![json!({"key": "%9", "name": "sea crab paper"})],
+    );
+    let m = picker::matched(&data, "scraper");
+    let items: Vec<Item> = m.shown.iter().map(|r| r.item.clone()).collect();
+    assert_eq!(items, [older(SCRAPER), term("%9")]);
+    let lines = picker::lines(&m, "scraper", &ctx, 80);
+    assert_eq!(lines[0].item, Some(older(SCRAPER)));
+    assert!(lines.iter().all(|l| l.item.is_some()));
+    // Kept whole at the end, they have it.
+    let m = picker::matched(&data, "1ed9e400");
+    let lines = picker::lines(&m, "1ed9e400", &ctx, 80);
+    assert_eq!(lines.len(), 2, "{}", debug_lines(&lines));
+    assert!(
+        lines[0].text().starts_with(" older conversations"),
+        "{}",
+        debug_lines(&lines)
+    );
+    assert_eq!(lines[1].item, Some(older(LEDGER)));
+    // The query's hits are marked in the title and the account.
+    let lines = picker::lines(&picker::matched(&data, "work"), "work", &ctx, 80);
+    let scraper = lines
+        .iter()
+        .find(|l| l.item == Some(older(SCRAPER)))
+        .unwrap();
+    let hit: Vec<&str> = scraper
+        .spans
+        .iter()
+        .filter(|s| s.tone == Tone::Hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(hit, ["work"]);
+}
+
+#[test]
+fn at_most_300_older_rows() {
+    let (mut data, ctx) = fixture();
+    let many: Vec<serde_json::Value> = (0..400)
+        .map(|n| {
+            let id = format!("{n:08x}-0000-4000-8000-000000000000");
+            conversation(&id, &format!("c{n}"), "/h/w", "work", n, None, ctx.now)
+        })
+        .collect();
+    data.upsert(Topic::Conversations, many);
+    let rows = rows(&data);
+    let older: Vec<_> = rows.iter().filter(|r| r.kind == Kind::Older).collect();
+    assert_eq!(older.len(), picker::OLDER_ROWS);
+    assert_eq!(picker::OLDER_ROWS, 300);
+    // The newest 300, newest first.
+    assert_eq!(older[0].title, "c0");
+    assert_eq!(older[299].title, "c299");
+    assert_eq!(rows.len(), 12 + 300);
+}
+
+#[test]
+fn older_rows_count_but_never_as_live() {
+    let (data, _) = with_older();
+    let m = picker::matched(&data, "");
+    assert_eq!((m.shown.len(), m.rows, m.live), (14, 14, 8));
+    let mut t = T::new();
+    t.data = data;
+    let screen = t.screen();
+    assert_eq!(screen.head[0].chip.as_ref().unwrap().text, "14/14 · 8 live");
+}
+
+#[test]
+fn enter_on_an_older_conversation_focuses_it_by_id() {
+    let mut t = T::new();
+    t.data = with_older().0;
+    t.screen();
+    assert!(t.panel.select(&older(SCRAPER)));
+    assert_eq!(
+        t.key(Key::Enter),
+        [Out::Send(Op::SessionFocus {
+            q: SCRAPER.to_string()
+        })]
+    );
+    assert_eq!(t.footer(), "opening Scraper login…");
+    assert_eq!(
+        t.replied(Ok(done("resumed Scraper login"))),
+        Some(Out::Close)
+    );
+    // A refusal keeps the picker open and says why.
+    let mut t = T::new();
+    t.data = with_older().0;
+    t.typed("scraper");
+    assert_eq!(t.selected(), Some(older(SCRAPER)));
+    t.key(Key::Enter);
+    assert_eq!(
+        t.replied(Err("its folder ~/code/scraper is gone".into())),
+        None
+    );
+    assert_eq!(t.footer(), "its folder ~/code/scraper is gone");
+}
+
+#[test]
+fn a_click_on_an_older_conversation_picks_it() {
+    let mut t = T::new();
+    t.data = with_older().0;
+    t.typed("scraper");
+    // Its heading is the list's first line, screen row 3: a click there picks nothing.
+    let handled = t.panel.mouse(
+        moa_view::panel::Mouse::Click { x: 10, y: 3 },
+        &t.data,
+        &t.ctx,
+        SIZE,
+    );
+    assert_eq!(handled.out, []);
+    // It is under it, on screen row 4.
+    let handled = t.panel.mouse(
+        moa_view::panel::Mouse::Click { x: 10, y: 4 },
+        &t.data,
+        &t.ctx,
+        SIZE,
+    );
+    assert_eq!(
+        handled.out,
+        [Out::Send(Op::SessionFocus {
+            q: SCRAPER.to_string()
+        })]
+    );
+}
+
+#[test]
+fn a_title_with_escapes_draws_as_one_clean_line() {
+    let (mut data, ctx) = fixture();
+    data.upsert(
+        Topic::Conversations,
+        vec![conversation(
+            SCRAPER,
+            "red\u{1b}[31m\r\nline\u{7}\tend\u{1b}]0;owned\u{7}",
+            "/h/co\u{1b}[2Jde/scr\naper",
+            "work",
+            5,
+            None,
+            ctx.now,
+        )],
+    );
+    let rows = rows(&data);
+    let row = rows.iter().find(|r| r.item == older(SCRAPER)).unwrap();
+    assert_eq!(row.title, "red line end");
+    let lines = views::build(View::Picker, &data, &ctx, &ViewUi::default(), 120);
+    let line = lines
+        .iter()
+        .find(|l| l.item == Some(older(SCRAPER)))
+        .unwrap();
+    let drawn = line.text();
+    assert!(!drawn.chars().any(char::is_control), "{drawn:?}");
+    assert!(!drawn.contains("[31m") && !drawn.contains("owned") && !drawn.contains("[2J"));
+    assert!(drawn.contains("red line end"), "{drawn:?}");
+    assert!(drawn.ends_with("~/code/scr aper"), "{drawn:?}");
+    // The footer says it as cleanly.
+    let mut t = T::new();
+    t.data = data;
+    t.screen();
+    assert!(t.panel.select(&older(SCRAPER)));
+    t.key(Key::Enter);
+    assert_eq!(t.footer(), "opening red line end…");
+}
+
 // ---------- never panics (V9) ----------
 
 fn piece() -> impl Strategy<Value = String> {

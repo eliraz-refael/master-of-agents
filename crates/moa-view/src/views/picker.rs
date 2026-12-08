@@ -1,24 +1,33 @@
 //! The session picker (S7, the spike's `picker.py`): type part of a session's name, it
 //! matches as fzf would, and Enter brings that session, or a terminal, to the screen. Live
 //! sessions come first, the most urgent first (the status view's order), then the terminals,
-//! then the rest, the most recently seen first.
+//! then the rest, the most recently seen first. Under them, the older conversations: those of
+//! the brain's index no session holds, the newest first; Enter brings one back.
 
 use moa_core::UtcMs;
+use moa_core::conversations::IndexRow;
 use moa_core::live::{DisplayState, sort_key};
 use moa_core::model::Location;
 use moa_core::publish::TermRow;
+use moa_core::text::clean_line;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ctx::Ctx;
 use crate::data::{Data, SessionRow};
 use crate::line::{Item, Line, Span, Tone};
-use crate::text::{self, clean, cut, fit, fit_right};
+use crate::text::{self, clean, cut, fit, fit_right, short_account};
 use crate::views::{
     ViewUi, animates, folder, label, live, newest_first, state_glyph, status, tree,
 };
 
 /// The most rows listed after the terminals (the spike's `LIMIT 300`).
 pub const OLD_ROWS: usize = 300;
+
+/// The most older conversations listed, after those.
+pub const OLDER_ROWS: usize = 300;
+
+/// The heading over the older conversations.
+pub const OLDER: &str = "older conversations";
 
 /// What the list says when no row matches the query.
 pub const NO_MATCH: &str = "no session matches";
@@ -37,6 +46,8 @@ pub enum Kind {
     Ended,
     /// A session whose agent runs on another machine.
     Elsewhere,
+    /// A conversation of the index no session holds.
+    Older,
 }
 
 impl Kind {
@@ -48,6 +59,7 @@ impl Kind {
             Kind::Asleep => "asleep",
             Kind::Ended => "ended",
             Kind::Elsewhere => "elsewhere",
+            Kind::Older => "older",
         }
     }
 
@@ -59,6 +71,7 @@ impl Kind {
             Kind::Asleep => DisplayState::Asleep.glyph(),
             Kind::Ended => DisplayState::Ended.glyph(),
             Kind::Elsewhere => "◌",
+            Kind::Older => "↺",
         }
     }
 
@@ -68,7 +81,7 @@ impl Kind {
         match self {
             Kind::Live(state) => status::look(state),
             Kind::Term => (Tone::Text, false),
-            Kind::Asleep | Kind::Ended | Kind::Elsewhere => (Tone::Dim, false),
+            Kind::Asleep | Kind::Ended | Kind::Elsewhere | Kind::Older => (Tone::Dim, false),
         }
     }
 }
@@ -80,15 +93,17 @@ pub struct PickRow {
     pub kind: Kind,
     /// What it is called, cleaned.
     pub title: String,
-    /// Its group, else its project's name; cleaned, empty when it has neither.
+    /// Its group, else its project's name; an older conversation's account; cleaned, empty
+    /// when it has none.
     pub group: String,
     /// When its age is from: a live session's last activity, another's last sighting; none
     /// for a terminal.
     pub since: Option<UtcMs>,
     /// A live session's line of context, cleaned.
     pub why: String,
-    /// A terminal's folder and the program in front, as published; empty for a session. Its
-    /// `why` is made from them when drawn, as the home folder is the context's.
+    /// A terminal's folder and the program in front, as published, or an older
+    /// conversation's folder, cleaned; empty for a session. Its `why` is made from them when
+    /// drawn, as the home folder is the context's.
     pub folder: String,
     pub command: String,
     /// What the query matches: the title, the group, the word, the folder's last part, the
@@ -122,11 +137,24 @@ fn term_why(row: &PickRow, ctx: &Ctx) -> String {
         .join(" · ")
 }
 
+/// Text of the index as one clean line: a terminal escape sequence goes whole, a line break
+/// or a tab is a space (`clean_line`), and it is safe to draw ([`clean`]).
+fn one_line(s: &str) -> String {
+    clean(&clean_line(s))
+}
+
+/// An older conversation's folder as its row shows it: `~/folder`, its last two parts when
+/// deeper.
+fn older_folder(folder: &str, ctx: &Ctx) -> String {
+    clean(&text::short_path(folder, &ctx.home))
+}
+
 /// What a pick says it is opening: the row's title.
 pub fn title(data: &Data, item: &Item) -> Option<String> {
     match item {
         Item::Session(id) => data.sessions.get(id).map(label),
         Item::Term { pane } => data.terms.get(pane).map(|t| term_title(pane, t)),
+        Item::Conversation(id) => data.conversations.get(id).map(|r| one_line(&r.title)),
         Item::Group(_)
         | Item::Task(_)
         | Item::Project(_)
@@ -181,7 +209,7 @@ fn is_live(row: &SessionRow) -> bool {
 /// the status view's order, the most recent activity first within one; then the terminals,
 /// by their tab number (tmux's order: `%9` before `%10`); then at most [`OLD_ROWS`] of the
 /// rest (asleep, ended, elsewhere), the most recently seen first. An archived session is never
-/// listed.
+/// listed. Then at most [`OLDER_ROWS`] older conversations ([`older_rows`]).
 pub fn rows(data: &Data) -> Vec<PickRow> {
     let mut live: Vec<&SessionRow> = data.sessions.values().filter(|r| is_live(r)).collect();
     live.sort_by_key(|r| (sort_key(&r.session, r.display_state), r.session.id));
@@ -236,7 +264,55 @@ pub fn rows(data: &Data) -> Vec<PickRow> {
         // Its why is empty, or says `elsewhere` again (the spike's showed none).
         session_row(r, kind, r.session.last_seen_at, String::new())
     }));
+    out.extend(older_rows(data));
     out
+}
+
+/// The conversations of the index no session holds (one that a session holds is listed as
+/// that session), the most recently used first, a tie going to the greater id, as the
+/// index orders them; at most [`OLDER_ROWS`].
+fn older_rows(data: &Data) -> impl Iterator<Item = PickRow> + '_ {
+    let mut older: Vec<&IndexRow> = data
+        .conversations
+        .values()
+        .filter(|r| r.session.is_none())
+        .collect();
+    older.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
+    older.into_iter().take(OLDER_ROWS).map(older_row)
+}
+
+/// An older conversation's row: its title, its account as its group, its folder; found by
+/// those, the folder's last part, the word and the id's first 8 characters.
+fn older_row(r: &IndexRow) -> PickRow {
+    let title = one_line(&r.title);
+    let account = one_line(&r.account);
+    let group = short_account(&account).to_string();
+    let folder = one_line(&r.folder);
+    let last = folder.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
+    let id: String = r.id.chars().take(8).collect();
+    let hay = [
+        title.as_str(),
+        account.as_str(),
+        Kind::Older.word(),
+        last,
+        id.as_str(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_lowercase();
+    PickRow {
+        item: Item::Conversation(r.id.clone()),
+        kind: Kind::Older,
+        title,
+        group,
+        since: Some(r.last_used),
+        why: String::new(),
+        folder,
+        command: String::new(),
+        hay,
+    }
 }
 
 /// A tab id's number (`%12` is 12); one that isn't a number sorts last.
@@ -294,7 +370,7 @@ pub struct Matched {
     pub shown: Vec<PickRow>,
     /// How many rows there are.
     pub rows: usize,
-    /// How many of them are live sessions.
+    /// How many of them are live sessions (an older conversation never is).
     pub live: usize,
 }
 
@@ -328,17 +404,38 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
 }
 
 /// [`build`] from the matches already worked out for `query` (a panel keeps them until the
-/// data or the query changes).
+/// data or the query changes). The older conversations shown come under their heading
+/// while they come after every other row shown, as they do with no query; one the query
+/// ranks above another row is in the list's order, its word saying what it is.
 pub fn lines(m: &Matched, query: &str, ctx: &Ctx, width: u16) -> Vec<Line> {
     let width = usize::from(width);
     if m.shown.is_empty() {
         return vec![Line::plain(cut(&format!("  {NO_MATCH}"), width), Tone::Dim)];
     }
     let terms = terms(query);
-    m.shown
+    let older = m.shown.iter().filter(|r| r.kind == Kind::Older).count();
+    let tail = m
+        .shown
         .iter()
-        .map(|row| row_line(row, &terms, ctx, width))
-        .collect()
+        .rev()
+        .take_while(|r| r.kind == Kind::Older)
+        .count();
+    let heading_at = (older > 0 && tail == older).then(|| m.shown.len() - older);
+    let mut lines = Vec::with_capacity(m.shown.len() + 1);
+    for (i, row) in m.shown.iter().enumerate() {
+        if heading_at == Some(i) {
+            lines.push(older_heading(width));
+        }
+        lines.push(row_line(row, &terms, ctx, width));
+    }
+    lines
+}
+
+/// ` older conversations ────`, a cell short of the width.
+fn older_heading(width: usize) -> Line {
+    let rule = width.saturating_sub(text::width(OLDER) + 3).max(2);
+    let words = format!(" {OLDER} {}", "─".repeat(rule));
+    Line::new(vec![Span::bold(cut(&words, width), Tone::Head)])
 }
 
 /// The picker's head, fixed above its list.
@@ -396,10 +493,10 @@ fn row_line(row: &PickRow, terms: &[String], ctx: &Ctx, width: usize) -> Line {
         fit(row.kind.word(), 10),
         fit_right(&text::ago(row.since, ctx.now), 4)
     );
-    let why = if row.kind == Kind::Term {
-        term_why(row, ctx)
-    } else {
-        row.why.clone()
+    let why = match row.kind {
+        Kind::Term => term_why(row, ctx),
+        Kind::Older => older_folder(&row.folder, ctx),
+        _ => row.why.clone(),
     };
     if !why.trim().is_empty() {
         rest.push_str("  ");

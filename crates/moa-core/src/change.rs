@@ -66,10 +66,11 @@ impl Change {
     pub fn topics(&self) -> &'static [Topic] {
         match self {
             Change::Session(_) => &[Topic::Sessions, Topic::Status],
-            // A session row names its conversation and says whether its binding is adopted.
-            Change::Conversation(_) | Change::PaneBinding(_) | Change::DeletePaneBinding(_) => {
-                &[Topic::Sessions]
-            }
+            // A session row names its conversation, and an index row the session that holds
+            // it.
+            Change::Conversation(_) => &[Topic::Sessions, Topic::Conversations],
+            // A session row says whether its binding is adopted.
+            Change::PaneBinding(_) | Change::DeletePaneBinding(_) => &[Topic::Sessions],
             Change::Project(_) => &[Topic::Projects, Topic::Sessions],
             Change::Activity(_) => &[Topic::Activity],
             Change::Task(_) => &[Topic::Tasks],

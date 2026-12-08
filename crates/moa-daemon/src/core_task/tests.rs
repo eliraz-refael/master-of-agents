@@ -436,3 +436,87 @@ async fn a_cancel_in_its_prompts_drain_follows_the_prompt() {
         .await
         .expect("the core stops");
 }
+
+/// The ids of the conversations `moactl conversations --json` lists now, sorted.
+async fn listed_now(core: &CoreHandle) -> Vec<String> {
+    let (conn, mut replies) = core.open_conn();
+    let op = Op::Conversations { words: Vec::new() };
+    core.send(conn, ReqId(1), CallerInfo::default(), op);
+    let (_, reply) = timeout(PATIENCE, replies.recv())
+        .await
+        .expect("an answer in time")
+        .expect("the connection stays");
+    core.close_conn(conn);
+    let data = reply.expect("conversations answers").data;
+    let mut ids: Vec<String> = data
+        .as_array()
+        .expect("an array of rows")
+        .iter()
+        .map(|r| r["id"].as_str().expect("an id").to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The listed ids, sorted, once they are `want` (sorted): the scan runs off the core task, so
+/// its result comes in a later drain.
+async fn listed(core: &CoreHandle, want: &[&str]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for _ in 0..200 {
+        ids = listed_now(core).await;
+        if ids == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    ids
+}
+
+/// The daemon runs the core's scans: at start, a Claude account's transcript is in the
+/// index, and every 30 s after, so is one written since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_scans_the_claude_stores_at_start_and_every_30s() {
+    let brain = TypicalBrain::new();
+    let home = moa_home();
+    let store = home.path().join(".claude-o");
+    let first = "c0ffee00-0000-4000-8000-0000000000a1";
+    let second = "c0ffee00-0000-4000-8000-0000000000a2";
+    // A made-up folder: the home is under a hidden one.
+    moa_testkit::write_transcript(
+        &store,
+        "-w-lantern",
+        first,
+        &[moa_testkit::user_line("/w/lantern", "fix the login")],
+    );
+    let time = FakeTime::new(brain.now().wall);
+    let mut opts = options(&brain, &time, None);
+    let toml = "[accounts.acct-o]\nkind = \"claude\"\nstore = \"~/.claude-o\"\n";
+    opts.config.accounts = Config::parse(toml, home.path()).unwrap().accounts;
+    let (link, _commands) = mpsc::unbounded_channel();
+    let core = timeout(
+        PATIENCE,
+        CoreHandle::start_inner(opts, brain.store(), vec![], Some(link), None, 0),
+    )
+    .await
+    .expect("the core starts in time")
+    .expect("the core starts");
+
+    assert_eq!(listed(&core, &[first]).await, [first]);
+
+    moa_testkit::write_transcript(
+        &store,
+        "-w-kite",
+        second,
+        &[moa_testkit::user_line("/w/kite", "renew the domain")],
+    );
+    // Not before the timer: the listing stays as it was for a while of polls and ops.
+    for _ in 0..10 {
+        assert_eq!(listed_now(&core).await, [first]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    time.advance(Duration::from_millis(30_000));
+    assert_eq!(listed(&core, &[first, second]).await, [first, second]);
+    timeout(PATIENCE, core.stop())
+        .await
+        .expect("the core stops");
+}

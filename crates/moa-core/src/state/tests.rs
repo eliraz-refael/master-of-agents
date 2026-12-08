@@ -325,7 +325,7 @@ fn changes_name_their_topics() {
     );
     assert_eq!(
         Change::Conversation(conv(1, "x", 1)).topics(),
-        [Topic::Sessions]
+        [Topic::Sessions, Topic::Conversations]
     );
     assert_eq!(
         Change::Project(project(1, "Lantern")).topics(),

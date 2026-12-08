@@ -255,3 +255,38 @@ pub fn write_script(dir: &Path, steps: &[FakeStep]) {
     }
     std::fs::write(dir.join(".fake-claude.jsonl"), text).expect("write fake-claude script");
 }
+
+/// Writes a fake Claude transcript, `<store>/projects/<slot>/<id>.jsonl`, one JSON line per
+/// value, each ending in a newline. Returns the file's path.
+pub fn write_transcript(store: &Path, slot: &str, id: &str, lines: &[Value]) -> PathBuf {
+    let dir = store.join("projects").join(slot);
+    std::fs::create_dir_all(&dir).expect("make the project slot");
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&serde_json::to_string(line).expect("line json"));
+        text.push('\n');
+    }
+    let file = dir.join(format!("{id}.jsonl"));
+    std::fs::write(&file, text).expect("write the transcript");
+    file
+}
+
+/// A transcript's user line, as Claude writes a typed prompt.
+pub fn user_line(cwd: &str, text: &str) -> Value {
+    serde_json::json!({
+        "type": "user",
+        "cwd": cwd,
+        "isMeta": false,
+        "message": {"role": "user", "content": text},
+    })
+}
+
+/// A transcript's title line, as Claude names a conversation by itself.
+pub fn ai_title(t: &str) -> Value {
+    serde_json::json!({"type": "ai-title", "aiTitle": t})
+}
+
+/// A transcript's title line, as `/rename` names a conversation.
+pub fn custom_title(t: &str) -> Value {
+    serde_json::json!({"type": "custom-title", "customTitle": t})
+}
