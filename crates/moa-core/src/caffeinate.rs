@@ -100,6 +100,7 @@ impl Hand {
 
 /// What the status line and the inbox show.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
 pub struct CaffeinateView {
     pub on: bool,
     /// The question is out, unanswered.

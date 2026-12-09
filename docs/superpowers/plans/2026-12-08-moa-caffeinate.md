@@ -34,7 +34,7 @@
   - `/caffeinate` toggles. `/caffeinate on`, `/caffeinate off` and `/caffeinate no` (not now) set it.
   - `moactl caffeinate [on|off|no]` does the same, prints the new state and exits 0.
 - **Toasts, verbatim:**
-  - asking: `agents are working: keep the machine awake? (Ctrl-a i)`;
+  - asking: `agents are working: keep the machine awake?` (the toast frame adds ` · Ctrl-a i`);
   - `auto` turning on: `keeping the machine awake while agents work`;
   - turning off: `agents are idle: the machine may sleep again`;
   - unavailable: no toast.
