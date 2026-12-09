@@ -213,15 +213,18 @@ impl Caffeinate {
                 }
                 self.asking = false;
             }
-            // "Not now" while it's on is off for this stretch.
+            // "Not now" while it's on is off for this stretch. While nothing works there is
+            // no stretch to hold it for: only off, so the next stretch still asks.
             Hand::No => {
                 if self.shared.on {
                     self.shared.on = false;
                     out.push(Do::RemoveOn);
                 }
-                self.shared.declined = true;
+                if self.any() {
+                    self.shared.declined = true;
+                    out.push(Do::WriteDeclined);
+                }
                 self.asking = false;
-                out.push(Do::WriteDeclined);
             }
         }
         self.hold(before, &mut out);

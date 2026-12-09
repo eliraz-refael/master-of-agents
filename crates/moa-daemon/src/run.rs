@@ -753,6 +753,11 @@ async fn keep_up(
             SESSIONS_WAIT.as_millis()
         );
     }
+    // Whatever the wind-down got to (it may have run out of time): nothing of the
+    // keep-awake switch goes into the next image, which keeps this pid.
+    if matches!(outcome, Ok(End::Upgrade)) {
+        core.let_go_of_the_switch();
+    }
     let outcome = match outcome {
         // The next image gets a copy of the listener: tokio keeps its own until it drops.
         Ok(End::Upgrade) => match listener.as_fd().try_clone_to_owned() {

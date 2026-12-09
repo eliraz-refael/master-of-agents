@@ -195,6 +195,30 @@ fn errors_are_one_line_and_exit_1() {
     assert_eq!(out(&o), "");
 }
 
+/// L8's tripwire reaches the keep-awake switch: a daemon a test starts never looks for the
+/// keep-awake program, even with one first on its `PATH` (a stand-in here, never the real
+/// one), so `caffeinate on` is refused and writes nothing.
+#[test]
+fn a_test_daemon_never_keeps_the_machine_awake() {
+    let r = typical();
+    let bin = r.tb.root().join("keep-awake-bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["caffeinate", "systemd-inhibit"] {
+        let program = bin.join(name);
+        fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let o = r.run_as(&r.moactl_path(), &["caffeinate", "on"], &[("PATH", path)]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", out(&o), err(&o));
+    assert_eq!(err(&o), "can't keep this machine awake here\n");
+    assert!(!r.tb.paths().state_dir().join("caffeinate/on").exists());
+}
+
 #[test]
 fn later_verbs_say_so_without_a_daemon() {
     let r = rig(None);

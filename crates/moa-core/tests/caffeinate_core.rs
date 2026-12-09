@@ -398,8 +398,9 @@ fn console_caffeinate_on_writes_on_and_holds() {
     assert_eq!(awake(&fx), [false]);
     assert_eq!(reply(&fx).unwrap().text, "the machine may sleep");
 
+    // Nothing works here: "not now" has no stretch to hold for, so it writes nothing.
     let fx = console(&mut s, "/caffeinate no");
-    assert_eq!(files(&fx), [(Declined, true)]);
+    assert_eq!(files(&fx), []);
     assert_eq!(
         reply(&fx).unwrap().text,
         "not now: moa won't ask again until agents are idle"

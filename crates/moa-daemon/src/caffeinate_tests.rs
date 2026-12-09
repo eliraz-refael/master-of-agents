@@ -221,3 +221,38 @@ async fn on_is_refused_where_nothing_keeps_the_machine_awake() {
         .await
         .expect("the core stops");
 }
+
+/// Minor 1 of the review: at an upgrade the handle lets go of the switch whatever the core
+/// got to, so no keep-awake process outlives the handover (the next image keeps the pid)
+/// and no busy file of this brain is left naming a pid that stays alive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upgrade_lets_go_of_the_switch() {
+    let root = tempfile::Builder::new()
+        .prefix("moa")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = root.path().join("state/caffeinate");
+    let brain = TypicalBrain::new();
+    let keep = FakeKeepAwake::new(true);
+    let a = start(&brain, "a", &dir, &keep).await;
+    // The fixture's sessions work: the brain has its busy file.
+    assert!(dir.join("busy/a").exists());
+    let (conn, mut replies) = a.open_conn();
+    let on = Op::Caffeinate {
+        to: Some("on".into()),
+    };
+    a.send(conn, ReqId(1), CallerInfo::default(), on);
+    let (_, reply) = tokio::time::timeout(PATIENCE, replies.recv())
+        .await
+        .expect("an answer in time")
+        .expect("an answer");
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(keep.holding());
+
+    a.let_go_of_the_switch();
+    assert!(!keep.holding());
+    assert!(!dir.join("busy/a").exists());
+    tokio::time::timeout(PATIENCE, a.stop())
+        .await
+        .expect("the core stops");
+}

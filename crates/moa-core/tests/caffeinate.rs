@@ -223,6 +223,26 @@ fn no_while_on_turns_it_off_for_the_stretch() {
     assert!(!k.view().asking);
 }
 
+/// "Not now" while nothing works is only off: no `declined` is left behind for a stretch that
+/// hasn't started, so the next one asks.
+#[test]
+fn no_while_idle_does_not_silence_the_next_stretch() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    k.by_hand(Hand::On, &c, at(1)).unwrap();
+    assert_eq!(
+        k.by_hand(Hand::No, &c, at(2)),
+        Ok(vec![Do::RemoveOn, Do::Release])
+    );
+    assert!(!k.view().on);
+    // Off already and nothing working: nothing to do.
+    assert_eq!(k.by_hand(Hand::No, &c, at(3)), Ok(vec![]));
+    assert_eq!(
+        k.local(true, &c, at(4)),
+        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+    );
+}
+
 #[test]
 fn idle_minutes_after_the_last_work_turns_it_off() {
     let c = cfg(CaffeinateMode::Auto);

@@ -232,6 +232,8 @@ pub struct CoreHandle {
     spool: Option<PathBuf>,
     /// Asks the spool's drainer for another drain; `None` without a spool.
     drains: Option<mpsc::UnboundedSender<()>>,
+    /// The keep-awake switch the core holds, to let go of at an upgrade.
+    caffeinate: Option<caffeinate::Caff>,
     /// Tests only: the link to moa's agent, to crash it.
     #[cfg(test)]
     acp: mpsc::UnboundedSender<acp::AcpMsg>,
@@ -377,7 +379,7 @@ impl CoreHandle {
             caffeinate::follow(&c.dir, inbox.downgrade());
             caffeinate::Caff::new(c)
         });
-        let reads_caffeinate = caffeinate.is_some();
+        let caffeinate_kept = caffeinate.clone();
         let conns = Conns::default();
         let core = Core {
             inbox: inbox.downgrade(),
@@ -411,7 +413,7 @@ impl CoreHandle {
         let _ = inbox.send(Item::Input(Input::Startup(Box::new(snapshot))));
         // This brain's work counts for the switch only once the core has read the folder:
         // read it straight after the brain has loaded.
-        if reads_caffeinate {
+        if caffeinate_kept.is_some() {
             let _ = inbox.send(Item::CaffeinateRead);
         }
         tokio::spawn(core.run(inbox_rx));
@@ -432,6 +434,7 @@ impl CoreHandle {
             panic_next,
             spool: spool.clone(),
             drains: spool.is_some().then_some(drains),
+            caffeinate: caffeinate_kept,
             #[cfg(test)]
             acp,
         };
@@ -744,6 +747,15 @@ impl CoreHandle {
     #[doc(hidden)]
     pub fn crash_core(&self) {
         let _ = self.inbox.send(Item::Crash);
+    }
+
+    /// The daemon hands over to its next image (same pid, so a keep-awake process tied to it
+    /// would outlive the handover): the keep-awake process is stopped and this brain's busy
+    /// file removed, whether or not the core got as far as doing so itself.
+    pub(crate) fn let_go_of_the_switch(&self) {
+        if let Some(caffeinate) = &self.caffeinate {
+            caffeinate.end();
+        }
     }
 
     /// An input the shell found out about by itself (a config file saved).

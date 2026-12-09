@@ -123,10 +123,12 @@ impl Core {
                 end => break end,
             }
         };
-        self.wait_for_backups().await;
+        // First, before anything that waits: an upgrade whose wind-down runs out of time
+        // must not carry a keep-awake process into the next image.
         if let Some(caffeinate) = &self.caffeinate {
             caffeinate.end();
         }
+        self.wait_for_backups().await;
         // Both links stop at once: neither waits for the other.
         let agent = self.stop_agent();
         tokio::join!(self.stop_link(), agent);

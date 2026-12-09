@@ -3,7 +3,7 @@
 //! and right before the idle deadline acts; the switch's effects carried out.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use moa_core::caffeinate::Shared;
 use moa_core::effect::CaffeinateFile;
@@ -17,14 +17,14 @@ use crate::caffeinate::{
 };
 use crate::settled::Settled;
 
-/// The switch, as one brain's core task holds it.
+/// The switch, as one brain's core task holds it. The handle keeps a copy (the same
+/// process), so a daemon handing over to its next image lets go even when its core is stuck.
+#[derive(Clone)]
 pub(crate) struct Caff {
     dir: PathBuf,
     brain: String,
     pid: u32,
-    /// Behind a lock only so the core task, which is shared across its awaits, stays `Sync`:
-    /// nothing else touches it.
-    keep: Mutex<Box<dyn KeepAwake>>,
+    keep: Arc<Mutex<Box<dyn KeepAwake>>>,
 }
 
 impl Caff {
@@ -33,7 +33,7 @@ impl Caff {
             dir: opts.dir,
             brain: opts.brain,
             pid: opts.pid,
-            keep: Mutex::new(opts.keep_awake),
+            keep: Arc::new(Mutex::new(opts.keep_awake)),
         }
     }
 
@@ -67,8 +67,9 @@ impl Caff {
         }
     }
 
-    /// The core has ended: this brain holds nothing and works no more. Whatever comes next
-    /// (the next image after an upgrade) reads the folder again and takes it up.
+    /// The core has ended, or the daemon hands over to its next image: this brain holds
+    /// nothing and works no more. Whatever comes next (the next image after an upgrade) reads
+    /// the folder again and takes it up. Done twice, the second does nothing.
     pub(crate) fn end(&self) {
         lock(&self.keep).release();
         self.file(CaffeinateFile::Busy, false);
