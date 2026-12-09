@@ -3,6 +3,7 @@
 //! process around them (lock, socket, sessions).
 
 mod acp;
+pub mod caffeinate;
 pub mod clock;
 mod config_watch;
 pub mod core_task;
@@ -18,6 +19,7 @@ pub mod supervise;
 pub mod testing;
 mod tmux;
 
+pub use caffeinate::{CaffeinateOptions, KeepAwake, SystemKeepAwake};
 pub use core_task::{CoreHandle, CoreOptions, DRAIN_CAP, DaemonError, Stats};
 pub use moa_core::state::StatusData;
 pub use run::{

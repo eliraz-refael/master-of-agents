@@ -396,6 +396,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["asks"],
     &["conversations"],
     &["send", "x", "y"],
+    &["caffeinate"],
     &["setup"],
     &["import-herdr"],
 ];
@@ -568,6 +569,25 @@ fn coach_verbs_are_in_the_help() {
     }
     let send = sub("send");
     assert!(send.contains("--task <ID>"), "{send}");
+}
+
+/// `caffeinate` toggles with no word, sets with `on`, `off` or `no`, and refuses anything
+/// else with its usage line.
+#[test]
+fn caffeinate_takes_on_off_or_no() {
+    assert_eq!(op(&["caffeinate"]), Op::Caffeinate { to: None });
+    for word in ["on", "off", "no"] {
+        assert_eq!(
+            op(&["caffeinate", word]),
+            Op::Caffeinate {
+                to: Some(word.into())
+            }
+        );
+    }
+    assert_eq!(
+        err(&["caffeinate", "maybe"]),
+        "usage: caffeinate [on|off|no]"
+    );
 }
 
 /// The asks' verbs (slice 7): the wait is in seconds, 540 when not given; the daemon checks

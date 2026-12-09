@@ -32,6 +32,7 @@ fn options(brain: &TypicalBrain, time: &Arc<FakeTime>, spool: Option<PathBuf>) -
         tmux: None,
         spool,
         facts: None,
+        caffeinate: None,
     }
 }
 

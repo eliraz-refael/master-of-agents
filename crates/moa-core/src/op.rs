@@ -396,6 +396,13 @@ pub enum Op {
         #[serde(default)]
         task: Option<i64>,
     },
+    /// The machine-wide keep-awake switch ([`crate::caffeinate`]): `on`, `off`, or `no`
+    /// ("not now", for this stretch of work). `None` flips it.
+    #[serde(rename = "caffeinate")]
+    Caffeinate {
+        #[serde(default)]
+        to: Option<String>,
+    },
     /// Panics when run, so tests can see the core survive it. Not on the wire: it is not in
     /// [`Op::METHODS`] or the schema, and a client can't send it.
     #[doc(hidden)]
@@ -652,6 +659,7 @@ impl Op {
         "asks",
         "conversations",
         "send",
+        "caffeinate",
     ];
 
     /// Whether this op changes the brain. Exhaustive on purpose: a new op has to be
@@ -702,7 +710,9 @@ impl Op {
             | Op::ConsoleCommand { .. }
             // It saves the ask's row.
             | Op::Ask { .. }
-            | Op::Send { .. } => true,
+            | Op::Send { .. }
+            // It flips the machine's switch, shared by every brain.
+            | Op::Caffeinate { .. } => true,
             Op::SessionLs { .. }
             | Op::SessionFind { .. }
             | Op::TaskLs { .. }
@@ -798,6 +808,7 @@ impl Op {
             Op::Asks(_) => "asks",
             Op::Conversations { .. } => "conversations",
             Op::Send { .. } => "send",
+            Op::Caffeinate { .. } => "caffeinate",
             Op::DebugPanic => "debug.panic",
         }
     }

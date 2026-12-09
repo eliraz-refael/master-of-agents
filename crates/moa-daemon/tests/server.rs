@@ -126,6 +126,7 @@ async fn a_lagging_subscriber_gets_a_fresh_snapshot() {
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     })
     .await
     .expect("the core starts");

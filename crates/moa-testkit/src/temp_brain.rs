@@ -111,7 +111,9 @@ impl TempBrain {
     /// What to give a `moa` process run against this root. `SHELL=/bin/sh` for the same
     /// reason as in [`TempBrain::tmux`]: a `moa` that starts a terminal server passes it on.
     /// `TZDIR` passes through when set: a build sandbox with no system time zone database
-    /// (nix on Linux) points it at one, as a real system has.
+    /// (nix on Linux) points it at one, as a real system has. `NEXTEST` passes through too, so
+    /// a daemon such a `moa` starts keeps L8's tripwire (it never looks for the keep-awake
+    /// program, for one).
     pub fn env(&self) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             ("MOA_ROOT".into(), self.root().into()),
@@ -122,6 +124,7 @@ impl TempBrain {
             ("SHELL".into(), "/bin/sh".into()),
         ];
         env.extend(std::env::var_os("TZDIR").map(|d| ("TZDIR".into(), d)));
+        env.extend(std::env::var_os("NEXTEST").map(|v| ("NEXTEST".into(), v)));
         env
     }
 

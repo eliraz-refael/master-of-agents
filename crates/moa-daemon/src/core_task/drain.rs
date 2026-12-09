@@ -65,6 +65,8 @@ pub(super) struct Core {
     pub(super) spool: Option<PathBuf>,
     /// The conversation scans, run off this task one at a time.
     pub(super) scans: super::scan::Scans,
+    /// The keep-awake switch's folder and process; `None` only in tests that opt out.
+    pub(super) caffeinate: Option<super::caffeinate::Caff>,
     pub(super) panic_next: Arc<AtomicU32>,
     pub(super) finished_tx: watch::Sender<Option<Result<(), String>>>,
     /// Goes up when the daemon should upgrade.
@@ -121,6 +123,11 @@ impl Core {
                 end => break end,
             }
         };
+        // First, before anything that waits: an upgrade whose wind-down runs out of time
+        // must not carry a keep-awake process into the next image.
+        if let Some(caffeinate) = &self.caffeinate {
+            caffeinate.end();
+        }
         self.wait_for_backups().await;
         // Both links stop at once: neither waits for the other.
         let agent = self.stop_agent();
@@ -239,6 +246,13 @@ impl Core {
                     self.tz = tz;
                     self.step(Input::ZoneChanged, &mut batch, &mut held)
                 }
+                Item::CaffeinateRead => match &self.caffeinate {
+                    Some(caffeinate) => {
+                        let read = caffeinate.read();
+                        self.step(Input::Caffeinate(read), &mut batch, &mut held)
+                    }
+                    None => Stepped::Done,
+                },
                 Item::Status { caller, reply } => {
                     let data = self.state.status(&caller, self.clock.wall());
                     held.push(Held::Status(reply, data, caller));
@@ -446,7 +460,9 @@ impl Core {
                 | Effect::Log(_)
                 | Effect::TmuxConnect { .. }
                 | Effect::TmuxConf
-                | Effect::ScanConversations { .. } => {}
+                | Effect::ScanConversations { .. }
+                | Effect::CaffeinateFile { .. }
+                | Effect::KeepAwake(_) => {}
             }
         }
         Stepped::Done
@@ -494,6 +510,19 @@ impl Core {
                         let _ = inbox.send(Item::Input(Input::Conversations(found)));
                     }
                 });
+            }
+            Effect::CaffeinateFile { file, present } => {
+                if let Some(caffeinate) = &self.caffeinate {
+                    caffeinate.file(file, present);
+                }
+            }
+            Effect::KeepAwake(on) => {
+                if let Some(caffeinate) = &self.caffeinate
+                    && !caffeinate.keep_awake(on)
+                    && let Some(inbox) = self.inbox.upgrade()
+                {
+                    let _ = inbox.send(Item::CaffeinateRead);
+                }
             }
             _ => {}
         }
@@ -753,5 +782,6 @@ fn kind(input: &Input) -> &'static str {
         Input::LayoutsChanged => "LayoutsChanged",
         Input::InstructionsChanged => "InstructionsChanged",
         Input::Conversations(_) => "Conversations",
+        Input::Caffeinate(_) => "Caffeinate",
     }
 }

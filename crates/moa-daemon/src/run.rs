@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::caffeinate::{CaffeinateOptions, SystemKeepAwake};
 use crate::clock::Clock;
 use crate::config_watch::{ConfigFile, ConfigWatch};
 use crate::core_task::{CoreHandle, CoreOptions, DaemonError};
@@ -429,6 +430,13 @@ async fn bring_up(
             tmux: Some(tmux),
             spool: Some(paths.spool(b)),
             facts: Some(facts),
+            // Every brain on this machine shares the one switch, through one folder.
+            caffeinate: Some(CaffeinateOptions {
+                dir: paths.state_dir().join("caffeinate"),
+                brain: b.to_string(),
+                pid: std::process::id(),
+                keep_awake: Box::new(SystemKeepAwake::new()),
+            }),
         })
         .await?;
         config_watch.check(&core);
@@ -744,6 +752,11 @@ async fn keep_up(
             "some sessions were still open after {} ms",
             SESSIONS_WAIT.as_millis()
         );
+    }
+    // Whatever the wind-down got to (it may have run out of time): nothing of the
+    // keep-awake switch goes into the next image, which keeps this pid.
+    if matches!(outcome, Ok(End::Upgrade)) {
+        core.let_go_of_the_switch();
     }
     let outcome = match outcome {
         // The next image gets a copy of the listener: tokio keeps its own until it drops.

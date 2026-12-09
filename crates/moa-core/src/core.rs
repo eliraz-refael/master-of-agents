@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::asks;
+use crate::caffeinate;
 use crate::central::channel::{self, Source};
 use crate::central::{self, Waiter};
 use crate::central::{opening, watchdog};
@@ -50,6 +51,12 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     let wake_fired = matches!(input, Input::Timer(TimerKey::Wake));
     let watchdog_fired = matches!(input, Input::Timer(TimerKey::Watchdog));
     let asks_fired = matches!(input, Input::Timer(TimerKey::Asks));
+    let caffeinate_fired = matches!(input, Input::Timer(TimerKey::Caffeinate));
+    let caffeinate_read = match &input {
+        Input::Caffeinate(shared) => Some(shared.clone()),
+        _ => None,
+    };
+    let caffeinate_shown = state.caffeinate.view();
     // A reconcile that was refused or failed is asked again as the next input starts (R10).
     let mut fx: Vec<Effect> = reconcile::ask_if_due(state, &now).into_iter().collect();
     fx.extend(decide(state, input, &now));
@@ -75,6 +82,15 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     upgrade::notice(state, &now, &mut fx);
     // And moa's agent is woken with the session reports once they settle (K4).
     channel::run(state, &now, wake_fired, &mut fx);
+    // The keep-awake switch hears this brain's work as the input left it, after every commit.
+    caffeinate::run(
+        state,
+        &now,
+        caffeinate_read,
+        caffeinate_fired,
+        &caffeinate_shown,
+        &mut fx,
+    );
     // The terminals are the topology's: a listing's, a terminal's own tag, a session's tag
     // (a terminal running an agent is its session). The views hear of them when they changed.
     fx.extend(
@@ -182,6 +198,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             fx.extend(reconcile::ask_if_due(state, now));
             // moa's prompt whose row it lost was never sent.
             fx.extend(central::reload(state));
+            fx.extend(caffeinate::reload(state));
             fx
         }
         Input::Tmux(t) => {
@@ -483,8 +500,11 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             | TimerKey::Terminals
             | TimerKey::Wake
             | TimerKey::Watchdog
-            | TimerKey::Asks,
+            | TimerKey::Asks
+            | TimerKey::Caffeinate,
         ) => Vec::new(),
+        // The shared folder is fed to the switch at the end of `handle`.
+        Input::Caffeinate(_) => Vec::new(),
         // Its waiters are dropped; a launch it asked for goes on, as does moa's turn, and a
         // terminal's tab still gets its tags (R26). A panel on it goes, and `panels` says so;
         // a popup's going may nudge tmux to reap it.

@@ -588,6 +588,9 @@ fn op_methods_match_the_variants() {
             text: "Renew the domain".into(),
             task: Some(12),
         },
+        Op::Caffeinate {
+            to: Some("on".into()),
+        },
     ];
     // `DebugPanic` is the one variant that is not on the wire: it isn't in METHODS and can't
     // be serialized or parsed.
@@ -651,6 +654,7 @@ const WRITES: &[&str] = &[
     "bar.set",
     "ask",
     "send",
+    "caffeinate",
 ];
 
 #[test]

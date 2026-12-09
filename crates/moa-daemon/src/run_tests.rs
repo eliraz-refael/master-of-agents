@@ -41,6 +41,7 @@ async fn up_with(
         tmux: None,
         spool,
         facts: None,
+        caffeinate: None,
     })
     .await
     .expect("the core starts");

@@ -1994,6 +1994,32 @@ expression: all
               "method",
               "params"
             ]
+          },
+          {
+            "description": "The machine-wide keep-awake switch ([`crate::caffeinate`]): `on`, `off`, or `no`\n(\"not now\", for this stretch of work). `None` flips it.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "caffeinate"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  }
+                }
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
           }
         ]
       },

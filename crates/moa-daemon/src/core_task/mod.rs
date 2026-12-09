@@ -17,7 +17,7 @@ use jiff::tz::TimeZone;
 use moa_agents::claude;
 use moa_core::central::wire::AcpCmd;
 use moa_core::config::{BrainName, Config};
-use moa_core::effect::{Input, Publish, TmuxToken};
+use moa_core::effect::{Input, Publish, TimerKey, TmuxToken};
 use moa_core::hook::{HookEnvelope, HookLine};
 use moa_core::model::FeedEntry;
 use moa_core::op::{ConnId, Done, Op, OpError, ReqId};
@@ -36,6 +36,7 @@ use crate::clock::Clock;
 use crate::scheduler::{self, SchedCmd, Wake};
 use crate::tmux::{self, TmuxCmd, TmuxLink};
 
+mod caffeinate;
 mod drain;
 mod recover;
 mod scan;
@@ -89,6 +90,9 @@ pub struct CoreOptions {
     /// What the shell found out about this start, for the upgrade's notice (L7). `None` in
     /// tests that don't need one: then nothing is said or saved about builds.
     pub facts: Option<UpgradeFacts>,
+    /// The keep-awake switch every brain shares (every daemon has it). `None` (tests only):
+    /// the folder is never read, and the switch's files and process are left alone.
+    pub caffeinate: Option<crate::caffeinate::CaffeinateOptions>,
 }
 
 /// Counters for tests and the idle check. Startup counts as an input, a drain and (when it
@@ -141,6 +145,9 @@ enum Item {
         line: Option<Box<HookLine>>,
     },
     Zone(TimeZone),
+    /// Read the keep-awake switch's shared folder and feed it to the core
+    /// (`Input::Caffeinate`).
+    CaffeinateRead,
     Status {
         caller: CallerInfo,
         reply: oneshot::Sender<StatusData>,
@@ -225,6 +232,8 @@ pub struct CoreHandle {
     spool: Option<PathBuf>,
     /// Asks the spool's drainer for another drain; `None` without a spool.
     drains: Option<mpsc::UnboundedSender<()>>,
+    /// The keep-awake switch the core holds, to let go of at an upgrade.
+    caffeinate: Option<caffeinate::Caff>,
     /// Tests only: the link to moa's agent, to crash it.
     #[cfg(test)]
     acp: mpsc::UnboundedSender<acp::AcpMsg>,
@@ -319,6 +328,10 @@ impl CoreHandle {
             move |wake| match wake {
                 Wake::Core(key) => {
                     if let Some(inbox) = fire_inbox.upgrade() {
+                        // The switch's idle deadline acts on the shared folder as it is now.
+                        if key == TimerKey::Caffeinate {
+                            let _ = inbox.send(Item::CaffeinateRead);
+                        }
                         let _ = inbox.send(Item::Input(Input::Timer(key)));
                     }
                 }
@@ -362,6 +375,11 @@ impl CoreHandle {
         });
 
         let spool = opts.spool.take();
+        let caffeinate = opts.caffeinate.take().map(|c| {
+            caffeinate::follow(&c.dir, inbox.downgrade());
+            caffeinate::Caff::new(c)
+        });
+        let caffeinate_kept = caffeinate.clone();
         let conns = Conns::default();
         let core = Core {
             inbox: inbox.downgrade(),
@@ -386,12 +404,18 @@ impl CoreHandle {
             start_drained_again: false,
             spool: spool.clone(),
             scans: scan::Scans::claude(),
+            caffeinate,
             panic_next: panic_next.clone(),
             finished_tx,
             exec_tx,
             _ended: ended_tx,
         };
         let _ = inbox.send(Item::Input(Input::Startup(Box::new(snapshot))));
+        // This brain's work counts for the switch only once the core has read the folder:
+        // read it straight after the brain has loaded.
+        if caffeinate_kept.is_some() {
+            let _ = inbox.send(Item::CaffeinateRead);
+        }
         tokio::spawn(core.run(inbox_rx));
 
         let handle = CoreHandle {
@@ -410,6 +434,7 @@ impl CoreHandle {
             panic_next,
             spool: spool.clone(),
             drains: spool.is_some().then_some(drains),
+            caffeinate: caffeinate_kept,
             #[cfg(test)]
             acp,
         };
@@ -722,6 +747,21 @@ impl CoreHandle {
     #[doc(hidden)]
     pub fn crash_core(&self) {
         let _ = self.inbox.send(Item::Crash);
+    }
+
+    /// The daemon hands over to its next image (same pid, so a keep-awake process tied to it
+    /// would outlive the handover): the keep-awake process is stopped and this brain's busy
+    /// file removed, whether or not the core got as far as doing so itself.
+    pub(crate) fn let_go_of_the_switch(&self) {
+        if let Some(caffeinate) = &self.caffeinate {
+            caffeinate.end();
+        }
+    }
+
+    /// Tests only: the keep-awake switch's folder is read again now, as the 30 s read does.
+    #[cfg(test)]
+    pub(crate) fn read_the_switch(&self) {
+        let _ = self.inbox.send(Item::CaffeinateRead);
     }
 
     /// An input the shell found out about by itself (a config file saved).

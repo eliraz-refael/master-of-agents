@@ -617,6 +617,7 @@ mod tests {
             tmux: None,
             spool: None,
             facts: None,
+            caffeinate: None,
         })
         .await
         .unwrap();

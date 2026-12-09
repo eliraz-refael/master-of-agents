@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod asks;
+pub mod caffeinate;
 pub mod central;
 pub mod change;
 pub mod cockpit;

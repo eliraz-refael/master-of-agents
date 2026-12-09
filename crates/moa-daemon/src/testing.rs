@@ -109,3 +109,73 @@ impl WallTimer for FakeAlarm {
         })
     }
 }
+
+/// A [`KeepAwake`](crate::caffeinate::KeepAwake) that runs nothing: it records each hold
+/// (`true`) and release (`false`), and is available while [`FakeKeepAwake::set_available`]
+/// says so. Clones share one record, so a test keeps one and hands the daemon another.
+#[derive(Clone, Default)]
+pub struct FakeKeepAwake {
+    inner: Arc<Mutex<FakeKeep>>,
+}
+
+#[derive(Default)]
+struct FakeKeep {
+    available: bool,
+    holding: bool,
+    said: Vec<bool>,
+    /// A hold fails to start the program.
+    fail_hold: bool,
+}
+
+impl FakeKeepAwake {
+    pub fn new(available: bool) -> FakeKeepAwake {
+        let fake = FakeKeepAwake::default();
+        fake.set_available(available);
+        fake
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FakeKeep> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_available(&self, available: bool) {
+        self.lock().available = available;
+    }
+
+    /// Holds fail (`true`), as a program that can't be started does, until set back.
+    pub fn set_hold_fails(&self, fails: bool) {
+        self.lock().fail_hold = fails;
+    }
+
+    /// Held now: the last word was a hold that worked.
+    pub fn holding(&self) -> bool {
+        self.lock().holding
+    }
+
+    /// Every hold that worked (`true`) and release (`false`), in order.
+    pub fn said(&self) -> Vec<bool> {
+        self.lock().said.clone()
+    }
+}
+
+impl crate::caffeinate::KeepAwake for FakeKeepAwake {
+    fn available(&self) -> bool {
+        self.lock().available
+    }
+
+    fn hold(&mut self) -> io::Result<()> {
+        let mut k = self.lock();
+        if k.fail_hold {
+            return Err(io::Error::other("the program couldn't start"));
+        }
+        k.holding = true;
+        k.said.push(true);
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        let mut k = self.lock();
+        k.holding = false;
+        k.said.push(false);
+    }
+}

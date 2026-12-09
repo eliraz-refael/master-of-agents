@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::builder::PossibleValuesParser;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use moa_core::caffeinate::Hand;
 use moa_core::console;
 use moa_core::layout::{LEAVES, Leaf};
 use moa_core::model::{ACTION_VERBS, SuggestionAction, TaskId};
@@ -350,6 +351,8 @@ pub enum Verb {
         #[arg(long, value_name = "ID")]
         task: Option<String>,
     },
+    /// Keep the machine awake while agents work: on, off, or no (not now); none flips it.
+    Caffeinate { to: Option<String> },
     /// Install moa's tracking hook in your accounts.
     Setup {
         op: Option<SetupOp>,
@@ -395,6 +398,7 @@ pub const VERB_NAMES: &[&str] = &[
     "asks",
     "conversations",
     "send",
+    "caffeinate",
     "setup",
     "import-herdr",
 ];
@@ -545,6 +549,7 @@ impl Verb {
             Verb::Asks => "asks",
             Verb::Conversations { .. } => "conversations",
             Verb::Send { .. } => "send",
+            Verb::Caffeinate { .. } => "caffeinate",
             Verb::Setup { .. } => "setup",
             Verb::ImportHerdr => "import-herdr",
         }
@@ -929,6 +934,10 @@ impl Verb {
                     },
                     None => None,
                 },
+            },
+            Verb::Caffeinate { to } => match Hand::from_word(to.as_deref()) {
+                Ok(_) => Op::Caffeinate { to: to.clone() },
+                Err(why) => return usage(why),
             },
             // Listed one by one, so a new verb can't become "not yet" by default.
             Verb::Setup { .. } | Verb::ImportHerdr => return Err(VerbError::NotYet(self.name())),

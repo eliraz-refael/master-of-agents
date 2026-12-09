@@ -21,7 +21,8 @@ use crate::model::TaskId;
 use crate::op::{Done, Op, OpError};
 use crate::state::{Caller, State};
 
-/// Runs `op`. What moa's log is told besides goes in `logs`, whatever the answer.
+/// Runs `op`. What moa's log is told besides goes in `logs`, whatever the answer, as do the
+/// keep-awake switch's effects.
 pub(crate) fn run(
     state: &mut State,
     tx: &mut Tx,
@@ -116,6 +117,7 @@ pub(crate) fn run(
             };
             send::send(state, tx, caller, now, &a, logs)
         }
+        Op::Caffeinate { to } => crate::caffeinate::by_hand(state, now, to.as_deref(), logs),
         // `handle` answers these with the link, or moa's agent; they are never run as ops.
         Op::TmuxEnsure { .. }
         | Op::SessionOpen { .. }

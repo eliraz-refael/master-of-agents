@@ -459,7 +459,8 @@ fn a_popup_registers_as_one_and_reads_its_views_topics() {
             Topic::Suggestions,
             Topic::Tasks,
             Topic::Layouts,
-            Topic::Brain
+            Topic::Brain,
+            Topic::Status
         ]
     );
     assert_eq!(topics(View::Console, false), TOPICS);

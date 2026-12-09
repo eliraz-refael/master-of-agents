@@ -62,6 +62,7 @@ async fn core_reading(brain: &TypicalBrain, file: &Path, read_text: ReadText) ->
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     }))
     .await
     .expect("the core starts")

@@ -493,13 +493,53 @@ pub fn history(data: &Data, ui: &ConsoleUi) -> Vec<String> {
 /// How many sessions moa's inbox's strip lists before `N more`.
 pub const STRIP_SHOWN: usize = 5;
 
-/// moa's inbox's "needs you" strip (the console in a popup): a dim `needs you`, then a line
-/// for each session waiting on you or asking you something, most urgent first (by
-/// `DisplayState`, then the newest seen), at most [`STRIP_SHOWN`], then `N more` for the
-/// rest. Each line is the session's glyph, its name and why, cut to leave room for a button
-/// that goes to it (`/focus <id>`), as the tree's Enter does; the buttons join `buttons`.
-/// None when no session needs you.
+/// The question moa's inbox asks while the keep-awake switch does.
+pub const KEEP_AWAKE_ASK: &str = "keep the machine awake while agents work?";
+
+/// moa's inbox's "needs you" strip (the console in a popup). While the keep-awake switch
+/// asks, it starts with [`KEEP_AWAKE_ASK`] and two buttons, `☕ keep awake`
+/// (`/caffeinate on`) and `not now` (`/caffeinate no`), the text cut first to keep them.
+/// Then a dim `needs you`, and a line for each session waiting on you or asking you
+/// something, most urgent first (by `DisplayState`, then the newest seen), at most
+/// [`STRIP_SHOWN`], then `N more` for the rest. Each line is the session's glyph, its name
+/// and why, cut to leave room for a button that goes to it (`/focus <id>`), as the tree's
+/// Enter does; the buttons join `buttons`. None when nothing needs you.
 pub fn strip(data: &Data, ctx: &Ctx, buttons: &mut Vec<Button>, width: u16) -> Vec<Line> {
+    let w = usize::from(width);
+    let mut lines: Vec<Line> = data
+        .caffeinate
+        .asking
+        .then(|| keep_awake(buttons, w))
+        .into_iter()
+        .collect();
+    lines.extend(needs_you(data, ctx, buttons, w));
+    lines
+}
+
+/// The keep-awake question, `w` cells wide: its text, ellipsized to leave its two buttons
+/// whole while they fit.
+fn keep_awake(buttons: &mut Vec<Button>, w: usize) -> Line {
+    let mut spans = vec![Span::new(KEEP_AWAKE_ASK, Tone::Ask)];
+    for (label, command) in [
+        ("☕ keep awake", "/caffeinate on"),
+        ("not now", "/caffeinate no"),
+    ] {
+        let press = Button {
+            label: label.into(),
+            command: command.into(),
+        };
+        if let Some(button) = button_span(buttons, press, false) {
+            spans.push(Span::new(" ", Tone::Text));
+            spans.push(button);
+        }
+    }
+    let room = w.saturating_sub(text::spans_width(&spans[1..]));
+    spans[0].text = ellipsize(KEEP_AWAKE_ASK, room);
+    Line::new(cut_spans(spans, w))
+}
+
+/// The sessions part of [`strip`].
+fn needs_you(data: &Data, ctx: &Ctx, buttons: &mut Vec<Button>, w: usize) -> Vec<Line> {
     let mut rows: Vec<&SessionRow> = data
         .sessions
         .values()
@@ -514,7 +554,6 @@ pub fn strip(data: &Data, ctx: &Ctx, buttons: &mut Vec<Button>, width: u16) -> V
         return Vec::new();
     }
     rows.sort_by(|a, b| a.display_state.cmp(&b.display_state).then(by_newest(a, b)));
-    let w = usize::from(width);
     let mut lines = vec![Line::plain(cut("needs you", w), Tone::Dim)];
     for row in rows.iter().take(STRIP_SHOWN) {
         let tone = match row.display_state {

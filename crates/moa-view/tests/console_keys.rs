@@ -2,6 +2,7 @@
 //! Tab over the buttons, scrolling and paging back, the errors it shows, and `/quit` (F10).
 
 use moa_core::UtcMs;
+use moa_core::caffeinate::CaffeinateView;
 use moa_core::central::NOT_OFFERED;
 use moa_core::live::DisplayState;
 use moa_core::op::{Done, NoParams, Op};
@@ -2048,5 +2049,127 @@ fn any_focus_from_the_inbox_closes_it() {
         );
         let closes = c.panel.replied(tag, Ok(done("went to Kite")));
         assert_eq!(closes, popup.then_some(Out::Close), "popup: {popup}");
+    }
+}
+
+impl C {
+    /// The keep-awake switch asks (the status topic's `caffeinate` row).
+    fn ask_caffeinate(&mut self) {
+        self.data.caffeinate = CaffeinateView {
+            on: false,
+            asking: true,
+            available: true,
+        };
+        self.data.touch();
+    }
+}
+
+const ASKS: &str = "keep the machine awake while agents work? [☕ keep awake] [not now]";
+
+fn command(line: &str) -> Out {
+    Out::Send(Op::ConsoleCommand { line: line.into() })
+}
+
+/// While the keep-awake switch asks, moa's inbox's strip starts with the question and its
+/// two buttons, above the sessions: Tab reaches them first, and each sends its command, as
+/// a click does.
+#[test]
+fn the_strip_asks_while_asking() {
+    let mut c = C::inbox(Vec::new(), &[5], &[]);
+    c.ask_caffeinate();
+    let heads = c.heads();
+    assert_eq!(heads[0], ASKS, "{heads:#?}");
+    assert_eq!(heads[1], "needs you");
+    assert!(heads[2].contains("[↩ answer]"), "{heads:#?}");
+
+    let focus = format!("/focus {}", session(5));
+    for (tabs, line) in [
+        (1, "/caffeinate on"),
+        (2, "/caffeinate no"),
+        (3, &focus[..]),
+    ] {
+        let mut c = C::inbox(Vec::new(), &[5], &[]);
+        c.ask_caffeinate();
+        for _ in 0..tabs {
+            assert!(c.key(Key::Tab).is_empty());
+        }
+        assert_eq!(c.key(Key::Enter), vec![command(line)], "{tabs} tabs");
+    }
+
+    let mut c = C::inbox(Vec::new(), &[5], &[]);
+    c.ask_caffeinate();
+    let screen = c.screen();
+    let head = screen.geometry.head.unwrap();
+    for (label, line) in [
+        ("[☕ keep awake]", "/caffeinate on"),
+        ("[not now]", "/caffeinate no"),
+    ] {
+        let col = moa_view::text::width(&ASKS[..ASKS.find(label).unwrap()]);
+        let x = head.x + u16::try_from(col).unwrap();
+        assert_eq!(c.mouse(Mouse::Click { x, y: head.y }), vec![command(line)]);
+    }
+}
+
+/// The question shows with no session waiting on you, alone above the head line.
+#[test]
+fn the_strip_shows_the_question_with_no_session_waiting() {
+    let mut c = C::inbox(Vec::new(), &[], &[]);
+    c.ask_caffeinate();
+    let heads = c.heads();
+    assert_eq!(heads.len(), 2, "{heads:#?}");
+    assert_eq!(heads[0], ASKS);
+    assert!(!heads.iter().any(|h| h == "needs you"), "{heads:#?}");
+    assert!(heads[1].starts_with("thread "), "{heads:#?}");
+}
+
+/// No question while the switch doesn't ask: on, off or unavailable; nor in the cockpit's
+/// console, which isn't the inbox.
+#[test]
+fn no_question_when_not_asking() {
+    for view in [
+        CaffeinateView {
+            on: true,
+            asking: false,
+            available: true,
+        },
+        CaffeinateView::default(),
+    ] {
+        let mut c = C::inbox(Vec::new(), &[], &[]);
+        c.data.caffeinate = view.clone();
+        c.data.touch();
+        assert_eq!(c.heads().len(), 1, "{:#?}", c.heads());
+        let mut c = C::inbox(Vec::new(), &[5], &[]);
+        c.data.caffeinate = view;
+        c.data.touch();
+        assert_eq!(c.heads()[0], "needs you");
+    }
+    let mut c = C::new(Vec::new(), INBOX);
+    c.ask_caffeinate();
+    assert_eq!(c.heads().len(), 1, "{:#?}", c.heads());
+}
+
+/// In a narrow popup the question's text gives way to its buttons, which stay whole; no
+/// width panics.
+#[test]
+fn the_question_fits_a_narrow_popup() {
+    let mut c = C::inbox(Vec::new(), &[5], &[]);
+    c.size = Size { w: 30, h: 24 };
+    c.ask_caffeinate();
+    let heads = c.heads();
+    let first = &heads[0];
+    assert!(moa_view::text::width(first) <= 30, "{first}");
+    assert!(first.ends_with(" [☕ keep awake] [not now]"), "{first}");
+    assert!(first.starts_with("k…"), "the text gives way: {first}");
+    assert!(c.key(Key::Tab).is_empty());
+    assert_eq!(c.key(Key::Enter), vec![command("/caffeinate on")]);
+
+    let (mut data, ctx) = lantern();
+    data.caffeinate.asking = true;
+    for w in 0..=30 {
+        let mut buttons = Vec::new();
+        let lines = moa_view::views::console::strip(&data, &ctx, &mut buttons, w);
+        for line in &lines {
+            assert!(moa_view::text::width(&line.text()) <= usize::from(w), "{w}");
+        }
     }
 }

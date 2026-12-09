@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use moa_core::caffeinate::CaffeinateView;
 use moa_core::conversations::IndexRow;
 use moa_core::live::DisplayState;
 use moa_core::model::{
@@ -31,6 +32,7 @@ pub const TOPICS: &[Topic] = &[
     Topic::Terms,
     Topic::Feed,
     Topic::Conversations,
+    Topic::Status,
 ];
 
 /// A `sessions` row: the session and what the core adds to it.
@@ -81,11 +83,17 @@ pub struct Data {
     pub events: BTreeMap<u64, EventRow>,
     /// The brain's Claude conversations on disk (the index), by id.
     pub conversations: BTreeMap<String, IndexRow>,
+    /// The machine-wide keep-awake switch (the `status` row `caffeinate`): whether it is on
+    /// and asks. An older daemon has no row: off, not asking.
+    pub caffeinate: CaffeinateView,
     /// The keys of rows that didn't decode, by topic.
     unreadable: BTreeSet<(Topic, String)>,
     /// See [`Data::revision`].
     revision: u64,
 }
+
+/// The `status` row holding the keep-awake switch.
+const CAFFEINATE: &str = "caffeinate";
 
 /// The last revision handed out, by any `Data`: two different contents never share one.
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -188,8 +196,9 @@ impl Data {
                 self.bar = None;
                 self.events.clear();
             }
+            Topic::Status => self.caffeinate = CaffeinateView::default(),
             // Not followed (`TOPICS`).
-            Topic::Asks | Topic::Status => {}
+            Topic::Asks => {}
         }
         self.unreadable.retain(|(t, _)| *t != topic);
         self.upsert(topic, rows);
@@ -246,6 +255,14 @@ impl Data {
                 }
                 None => false,
             },
+            // The keep-awake switch; a row that doesn't decode shows it off.
+            Topic::Status if key == CAFFEINATE => {
+                let view: Option<CaffeinateView> = serde_json::from_value(row).ok();
+                let read = view.is_some();
+                self.caffeinate = view.unwrap_or_default();
+                read
+            }
+            // The status line's (`counts`): no view draws it.
             Topic::Asks | Topic::Status => true,
         }
     }
@@ -280,6 +297,7 @@ impl Data {
                     Some(FeedKey::Bar) => self.bar = None,
                     None => {}
                 },
+                Topic::Status if key == CAFFEINATE => self.caffeinate = CaffeinateView::default(),
                 Topic::Asks | Topic::Status => {}
             }
             self.unreadable.remove(&(topic, key.clone()));
