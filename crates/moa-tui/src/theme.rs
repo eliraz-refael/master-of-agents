@@ -153,6 +153,7 @@ impl Theme {
             Tone::Late => pill(Token::Red),
             Tone::Today => pill(Token::Yellow),
             Tone::Hit => fg(Token::Yellow).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            Tone::Spot => fg(Token::Orange).add_modifier(Modifier::BOLD),
         };
         if bold {
             style.add_modifier(Modifier::BOLD)

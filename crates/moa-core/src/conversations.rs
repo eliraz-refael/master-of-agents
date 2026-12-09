@@ -10,7 +10,8 @@
 //! this brain may:
 //!
 //! - its store is a listed `kind = "claude"` account's;
-//! - its folder isn't under a hidden one (`[conversations] hide`);
+//! - its folder isn't under a hidden one (`[conversations] hide`), nor moa's own agents' (its
+//!   console's, in any brain: `<data>/<brain>/agent`), which are moa's, not the user's;
 //! - the account routes its folder to this brain ([`route`]), so a private brain never lists
 //!   work conversations, nor the other way round.
 //!
@@ -28,7 +29,7 @@ use crate::model::{AgentKind, FoundConversation};
 use crate::op::Done;
 use crate::publish::Topic;
 use crate::route::{Route, is_under_any, route};
-use crate::state::State;
+use crate::state::{Deps, State};
 use crate::text::clean_line;
 use crate::time::age;
 use crate::{Now, UtcMs};
@@ -124,6 +125,11 @@ impl State {
         // once.
         let mut accounts: BTreeMap<&Path, Option<AccountName>> = BTreeMap::new();
         let mut newest: BTreeMap<&str, (&FoundConversation, AccountName)> = BTreeMap::new();
+        // Resolved only when there is something to list: a start with nothing found
+        // resolves no path.
+        let moas = (!self.found.is_empty())
+            .then(|| moas_own(self.deps()))
+            .flatten();
         for f in &self.found {
             let account = accounts
                 .entry(&f.store)
@@ -145,6 +151,9 @@ impl State {
             // Routed as a resume routes it: the canonical folder, which the config's folders
             // are too. A transcript's `cwd` may be a symlink's spelling.
             let routed = (self.deps().canonical)(&f.folder);
+            if moas.as_ref().is_some_and(|data| is_moas_own(data, &routed)) {
+                continue;
+            }
             match route(config, Some(&account), &routed, Some(brain)) {
                 Route::Brain(b) if b == *brain => {}
                 _ => continue,
@@ -175,6 +184,26 @@ impl State {
         rows
     }
 }
+
+/// moa's data folder, canonical: it holds every brain's folder (`agent_dir` is
+/// `<data>/<brain>/agent`).
+fn moas_own(deps: &Deps) -> Option<PathBuf> {
+    let data = deps.agent_dir.parent()?.parent()?;
+    Some((deps.canonical)(data))
+}
+
+/// Whether `folder` is in a brain's own agent's folder, `<data>/<brain>/agent`: moa's
+/// console, in this brain or another.
+fn is_moas_own(data: &Path, folder: &Path) -> bool {
+    let Ok(rel) = folder.strip_prefix(data) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    parts.next().is_some() && parts.next().is_some_and(|c| c.as_os_str() == AGENT_DIR)
+}
+
+/// A brain's own agent's folder's name, in the brain's folder (`Paths::agent_dir`).
+const AGENT_DIR: &str = "agent";
 
 /// Whether `a` wins over `b`, the same id found twice: the newer, and between two as new,
 /// the one in the greater store, then transcript, so the pick never depends on the scan's

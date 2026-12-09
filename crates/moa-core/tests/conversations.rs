@@ -54,10 +54,12 @@ kind = "claude"
 store = "~/.claude-o"
 "#;
 
+/// moa's own agent runs in `/d/moa/default/agent`: no brain's `agent` folder is listed.
 fn deps(b: &TypicalBrain) -> Deps {
     Deps {
         session_plugin: PathBuf::from(PLUGIN),
         home: b.home.clone(),
+        agent_dir: PathBuf::from("/d/moa/default/agent"),
         ..Deps::default()
     }
 }
@@ -393,6 +395,41 @@ fn hidden_folders_are_out_by_default_and_hide_can_be_emptied() {
     assert_eq!(
         rows(&format!("{OPEN}\n[conversations]\nhide = [\"/p\"]\n")),
         ["tmpfoo", "pvf", "vf", "ptmp", "tmp"]
+    );
+}
+
+/// moa's own agents' conversations (its console, in any brain: `<data>/<brain>/agent`) are
+/// never listed, whatever `hide` says: they are moa's, not the user's.
+#[test]
+fn moas_own_agent_conversations_are_never_listed() {
+    let rows = |toml: &str| {
+        let (b, mut st, _) = start(toml);
+        let o = store(&b, ".claude-o");
+        told(
+            &b,
+            &mut st,
+            vec![
+                found(&o, "own", "/d/moa/default/agent", "t", 1),
+                found(&o, "work", "/d/moa/work/agent", "t", 2),
+                found(&o, "deeper", "/d/moa/default/agent/x", "t", 3),
+                // Component-wise: `/d/moax` isn't under `/d/moa`.
+                found(&o, "beside", "/d/moax/default/agent", "t", 4),
+                // Only a brain's `agent` folder: not the brain's folder, nor moa's data.
+                found(&o, "brain", "/d/moa/default", "t", 6),
+                found(&o, "agents", "/d/moa/default/agents", "t", 7),
+                found(&o, "p", "/p/x", "t", 5),
+            ],
+        );
+        st.conversation_index()
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    let shown = ["agents", "brain", "p", "beside"];
+    assert_eq!(rows(OPEN), shown);
+    assert_eq!(
+        rows(&format!("{OPEN}\n[conversations]\nhide = []\n")),
+        shown
     );
 }
 

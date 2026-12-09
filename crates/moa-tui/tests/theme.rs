@@ -39,3 +39,18 @@ fn detect_colour_mode() {
     assert_eq!(detect(false, Some("24bit")), ColorMode::True);
     assert_eq!(detect(false, None), ColorMode::Ansi256);
 }
+
+/// The tree's spot bar is orange and bold, so it stands out from the blue groups and the
+/// yellow of a session waiting on you.
+#[test]
+fn the_spot_bar_is_orange_and_bold() {
+    use moa_tui::theme::Theme;
+    use moa_view::line::Tone;
+    use ratatui::style::{Color, Modifier};
+    let theme = Theme {
+        mode: ColorMode::True,
+    };
+    let style = theme.style(Tone::Spot, false);
+    assert_eq!(style.fg, Some(Color::Rgb(0xd0, 0x87, 0x70)));
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+}
