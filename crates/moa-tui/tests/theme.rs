@@ -41,7 +41,8 @@ fn detect_colour_mode() {
 }
 
 /// The tree's spot bar is orange and bold, so it stands out from the blue groups and the
-/// yellow of a session waiting on you.
+/// yellow of a session waiting on you. A session asking you a question is orange too: there
+/// the bar is set apart by its glyph, in a column no other line uses.
 #[test]
 fn the_spot_bar_is_orange_and_bold() {
     use moa_tui::theme::Theme;

@@ -185,8 +185,8 @@ impl State {
     }
 }
 
-/// moa's data folder, canonical: it holds every brain's folder (`agent_dir` is
-/// `<data>/<brain>/agent`).
+/// moa's data folder, canonical: it holds every brain's folder. Read off `agent_dir`, which
+/// `Paths::agent_dir` makes `<data>/<brain>/agent`; that layout changing must change this.
 fn moas_own(deps: &Deps) -> Option<PathBuf> {
     let data = deps.agent_dir.parent()?.parent()?;
     Some((deps.canonical)(data))

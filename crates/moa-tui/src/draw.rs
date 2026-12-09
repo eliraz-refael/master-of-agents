@@ -79,8 +79,8 @@ fn plain(theme: &Theme, span: &Span) -> Style {
 }
 
 /// A body span's style under its line's mark: on the selection bar, the bar's colours with
-/// the span's bold (and a hit's underline, as the spike's); on a hovered line, its own
-/// colours on the hover background.
+/// the span's bold (and a hit's underline, as the spike's; the spot's bar keeps its orange);
+/// on a hovered line, its own colours on the hover background.
 fn marked(theme: &Theme, mark: Mark, span: &Span) -> Style {
     match mark {
         Mark::Plain => plain(theme, span),
@@ -92,6 +92,13 @@ fn marked(theme: &Theme, mark: Mark, span: &Span) -> Style {
             }
             if span.tone == Tone::Hit {
                 style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            // The spot's bar stays orange on the bar too: the cursor goes back to the spot's
+            // row when the tree loses focus, so that is where the bar most often is.
+            if span.tone == Tone::Spot
+                && let Some(fg) = theme.style(Tone::Spot, true).fg
+            {
+                style = style.fg(fg).add_modifier(Modifier::BOLD);
             }
             style
         }

@@ -22,7 +22,7 @@ The user's words: "yes on the tree".
 ## The design
 
 - **The marker.** In the tree, the row of the session in the spot of the tree's own cockpit
-  window gets a bar `▌` in the first column, in the accent colour. It is there whatever the
+  window gets a bar `▌` in the first column, orange and bold. It is there whatever the
   cursor does. A session inside a collapsed group marks the group's row instead.
 - **Back on leaving.** When the tree loses focus (the user moves to another pane), its
   cursor moves to the marked row. With no session in the spot, the cursor stays where it is.
