@@ -406,12 +406,28 @@ pub(crate) fn by_hand(
     })
 }
 
-/// A reload may have lost the idle timer: it is armed again while the countdown runs.
-pub(crate) fn reload(state: &State) -> Option<Effect> {
-    state.caffeinate_at.map(|at| Effect::SetTimer {
-        key: TimerKey::Caffeinate,
-        at,
-    })
+/// A reload may have lost the idle timer: it is armed again while the countdown runs. A
+/// panic that led to it may have lost the switch's effects of an input whose state it kept:
+/// the keep-awake process and this brain's busy file are put as the switch says again,
+/// once the folder has been read.
+pub(crate) fn reload(state: &State) -> Vec<Effect> {
+    let c = &state.caffeinate;
+    let mut fx: Vec<Effect> = state
+        .caffeinate_at
+        .map(|at| Effect::SetTimer {
+            key: TimerKey::Caffeinate,
+            at,
+        })
+        .into_iter()
+        .collect();
+    if c.seen {
+        fx.push(Effect::KeepAwake(c.holding()));
+        fx.push(Effect::CaffeinateFile {
+            file: CaffeinateFile::Busy,
+            present: c.busy,
+        });
+    }
+    fx
 }
 
 /// `dos` as effects, in order: the shared folder's files, the keep-awake process and the

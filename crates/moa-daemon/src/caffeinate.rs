@@ -187,8 +187,23 @@ fn others_busy(busy: &Path, brain: &str) -> bool {
             && std::fs::read_to_string(entry.path())
                 .ok()
                 .and_then(|text| text.trim().parse::<u32>().ok())
-                .is_some_and(|pid| pid != 0 && moa_platform::proc::running(pid))
+                .is_some_and(|pid| {
+                    pid != 0 && moa_platform::proc::running(pid) && wrote(pid, &entry.path())
+                })
     })
+}
+
+/// Whether `pid` could have written the busy file at `path`: it started before the file was
+/// last written. A pid that died with its file there (a crash, a power cut) and was handed to
+/// another process since, after a reboot most likely, started after it and doesn't count.
+/// Either time unknown: it counts, as a running pid always did.
+fn wrote(pid: u32, path: &Path) -> bool {
+    let written = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    match (moa_platform::proc::started(pid), written) {
+        // A second's slack for a clock's or a file system's coarse time.
+        (Some(started), Some(written)) => started <= written + Duration::from_secs(1),
+        _ => true,
+    }
 }
 
 /// Puts `file` in the folder (`present`) or takes it out: `busy/<brain>` holds `pid`. The
