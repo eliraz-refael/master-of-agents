@@ -31,6 +31,7 @@ async fn an_idle_brain_wakes_only_for_the_backup() {
             tmux: None,
             spool: None,
             facts: None,
+            caffeinate: None,
         }),
     )
     .await

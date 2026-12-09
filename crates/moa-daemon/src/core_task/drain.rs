@@ -65,6 +65,8 @@ pub(super) struct Core {
     pub(super) spool: Option<PathBuf>,
     /// The conversation scans, run off this task one at a time.
     pub(super) scans: super::scan::Scans,
+    /// The keep-awake switch's folder and process; `None` only in tests that opt out.
+    pub(super) caffeinate: Option<super::caffeinate::Caff>,
     pub(super) panic_next: Arc<AtomicU32>,
     pub(super) finished_tx: watch::Sender<Option<Result<(), String>>>,
     /// Goes up when the daemon should upgrade.
@@ -122,6 +124,9 @@ impl Core {
             }
         };
         self.wait_for_backups().await;
+        if let Some(caffeinate) = &self.caffeinate {
+            caffeinate.end();
+        }
         // Both links stop at once: neither waits for the other.
         let agent = self.stop_agent();
         tokio::join!(self.stop_link(), agent);
@@ -239,6 +244,13 @@ impl Core {
                     self.tz = tz;
                     self.step(Input::ZoneChanged, &mut batch, &mut held)
                 }
+                Item::CaffeinateRead => match &self.caffeinate {
+                    Some(caffeinate) => {
+                        let read = caffeinate.read();
+                        self.step(Input::Caffeinate(read), &mut batch, &mut held)
+                    }
+                    None => Stepped::Done,
+                },
                 Item::Status { caller, reply } => {
                     let data = self.state.status(&caller, self.clock.wall());
                     held.push(Held::Status(reply, data, caller));
@@ -497,8 +509,16 @@ impl Core {
                     }
                 });
             }
-            // Task 3
-            Effect::CaffeinateFile { .. } | Effect::KeepAwake(_) => {}
+            Effect::CaffeinateFile { file, present } => {
+                if let Some(caffeinate) = &self.caffeinate {
+                    caffeinate.file(file, present);
+                }
+            }
+            Effect::KeepAwake(on) => {
+                if let Some(caffeinate) = &self.caffeinate {
+                    caffeinate.keep_awake(on);
+                }
+            }
             _ => {}
         }
     }

@@ -1,0 +1,106 @@
+//! The core task's side of the keep-awake switch: the shared folder read into the core
+//! (`Input::Caffeinate`) whenever a watch on it hears a change, every [`REREAD`], at start,
+//! and right before the idle deadline acts; the switch's effects carried out.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use moa_core::caffeinate::Shared;
+use moa_core::effect::CaffeinateFile;
+use moa_platform::lock;
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+
+use super::Item;
+use crate::caffeinate::{
+    CaffeinateOptions, KeepAwake, REREAD, make_dir, read_shared, watched, write,
+};
+use crate::settled::Settled;
+
+/// The switch, as one brain's core task holds it.
+pub(crate) struct Caff {
+    dir: PathBuf,
+    brain: String,
+    pid: u32,
+    /// Behind a lock only so the core task, which is shared across its awaits, stays `Sync`:
+    /// nothing else touches it.
+    keep: Mutex<Box<dyn KeepAwake>>,
+}
+
+impl Caff {
+    pub(crate) fn new(opts: CaffeinateOptions) -> Caff {
+        Caff {
+            dir: opts.dir,
+            brain: opts.brain,
+            pid: opts.pid,
+            keep: Mutex::new(opts.keep_awake),
+        }
+    }
+
+    /// The folder as it is now, and whether this machine can be kept awake.
+    pub(crate) fn read(&self) -> Shared {
+        Shared {
+            available: lock(&self.keep).available(),
+            ..read_shared(&self.dir, &self.brain)
+        }
+    }
+
+    /// `Effect::CaffeinateFile`. A file that can't be written is logged: the next read
+    /// tells the core what is there.
+    pub(crate) fn file(&self, file: CaffeinateFile, present: bool) {
+        if let Err(e) = write(&self.dir, file, present, &self.brain, self.pid) {
+            tracing::warn!(
+                "the keep-awake switch's {file:?} file couldn't be {}: {}",
+                if present { "written" } else { "removed" },
+                e.kind()
+            );
+        }
+    }
+
+    /// `Effect::KeepAwake`.
+    pub(crate) fn keep_awake(&self, on: bool) {
+        let mut keep = lock(&self.keep);
+        if !on {
+            keep.release();
+        } else if let Err(e) = keep.hold() {
+            tracing::warn!("the machine can't be kept awake: {}", e.kind());
+        }
+    }
+
+    /// The core has ended: this brain holds nothing and works no more. Whatever comes next
+    /// (the next image after an upgrade) reads the folder again and takes it up.
+    pub(crate) fn end(&self) {
+        lock(&self.keep).release();
+        self.file(CaffeinateFile::Busy, false);
+    }
+}
+
+/// Follows `dir`, asking the core to read it ([`Item::CaffeinateRead`]) once a change has
+/// settled, and every [`REREAD`] whatever the watch hears, until the core has gone. The
+/// folders are made first, so the watch has them to watch. Inside the runtime, and before
+/// the first read, so a change after that read is heard.
+pub(super) fn follow(dir: &Path, inbox: mpsc::WeakUnboundedSender<Item>) {
+    if let Err(e) = make_dir(&dir.join("busy")) {
+        tracing::warn!("the keep-awake switch's folder can't be made: {}", e.kind());
+    }
+    let at = dir.to_path_buf();
+    let mut watch = Settled::new(
+        "the keep-awake switch's folder",
+        "it's read again every 30 s",
+        move || watched(&at),
+    );
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + REREAD, REREAD);
+        every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = watch.next() => {}
+                _ = every.tick() => {}
+            }
+            let Some(inbox) = inbox.upgrade() else { return };
+            if inbox.send(Item::CaffeinateRead).is_err() {
+                return;
+            }
+        }
+    });
+}

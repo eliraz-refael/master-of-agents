@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::caffeinate::{CaffeinateOptions, SystemKeepAwake};
 use crate::clock::Clock;
 use crate::config_watch::{ConfigFile, ConfigWatch};
 use crate::core_task::{CoreHandle, CoreOptions, DaemonError};
@@ -429,6 +430,13 @@ async fn bring_up(
             tmux: Some(tmux),
             spool: Some(paths.spool(b)),
             facts: Some(facts),
+            // Every brain on this machine shares the one switch, through one folder.
+            caffeinate: Some(CaffeinateOptions {
+                dir: paths.state_dir().join("caffeinate"),
+                brain: b.to_string(),
+                pid: std::process::id(),
+                keep_awake: Box::new(SystemKeepAwake::new()),
+            }),
         })
         .await?;
         config_watch.check(&core);

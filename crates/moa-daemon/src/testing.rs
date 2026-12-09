@@ -109,3 +109,63 @@ impl WallTimer for FakeAlarm {
         })
     }
 }
+
+/// A [`KeepAwake`](crate::caffeinate::KeepAwake) that runs nothing: it records each hold
+/// (`true`) and release (`false`), and is available while [`FakeKeepAwake::set_available`]
+/// says so. Clones share one record, so a test keeps one and hands the daemon another.
+#[derive(Clone, Default)]
+pub struct FakeKeepAwake {
+    inner: Arc<Mutex<FakeKeep>>,
+}
+
+#[derive(Default)]
+struct FakeKeep {
+    available: bool,
+    holding: bool,
+    said: Vec<bool>,
+}
+
+impl FakeKeepAwake {
+    pub fn new(available: bool) -> FakeKeepAwake {
+        let fake = FakeKeepAwake::default();
+        fake.set_available(available);
+        fake
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FakeKeep> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_available(&self, available: bool) {
+        self.lock().available = available;
+    }
+
+    /// Held now: the last word was a hold.
+    pub fn holding(&self) -> bool {
+        self.lock().holding
+    }
+
+    /// Every hold (`true`) and release (`false`), in order.
+    pub fn said(&self) -> Vec<bool> {
+        self.lock().said.clone()
+    }
+}
+
+impl crate::caffeinate::KeepAwake for FakeKeepAwake {
+    fn available(&self) -> bool {
+        self.lock().available
+    }
+
+    fn hold(&mut self) -> io::Result<()> {
+        let mut k = self.lock();
+        k.holding = true;
+        k.said.push(true);
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        let mut k = self.lock();
+        k.holding = false;
+        k.said.push(false);
+    }
+}

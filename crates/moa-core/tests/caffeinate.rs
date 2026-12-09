@@ -193,6 +193,36 @@ fn declined_holds_until_the_stretch_ends() {
     );
 }
 
+/// "Not now" while the switch is on is off for this stretch: the switch goes, and the
+/// stretch asks nothing more.
+#[test]
+fn no_while_on_turns_it_off_for_the_stretch() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = fresh(here(), &c);
+    k.local(true, &c, at(1));
+    k.by_hand(Hand::On, &c, at(2)).unwrap();
+    assert!(k.view().on);
+    assert_eq!(
+        k.by_hand(Hand::No, &c, at(3)),
+        Ok(vec![Do::RemoveOn, Do::WriteDeclined, Do::Release])
+    );
+    assert_eq!(
+        k.view(),
+        CaffeinateView {
+            on: false,
+            asking: false,
+            available: true
+        }
+    );
+    // Work stops and starts again within the stretch: no question.
+    k.local(false, &c, at(4));
+    assert_eq!(
+        k.local(true, &c, at(5)),
+        vec![Do::WriteBusy, Do::CancelIdle]
+    );
+    assert!(!k.view().asking);
+}
+
 #[test]
 fn idle_minutes_after_the_last_work_turns_it_off() {
     let c = cfg(CaffeinateMode::Auto);

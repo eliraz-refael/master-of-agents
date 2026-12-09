@@ -23,8 +23,8 @@ use crate::state::State;
 use crate::tmux::toast;
 use crate::{Now, UtcMs};
 
-/// The toast when work starts in `ask`.
-pub const TOAST_ASK: &str = "agents are working: keep the machine awake? (Ctrl-a i)";
+/// The toast when work starts in `ask`. The toast's frame adds where to answer (`Ctrl-a i`).
+pub const TOAST_ASK: &str = "agents are working: keep the machine awake?";
 /// The toast when `auto` turns the switch on.
 pub const TOAST_AUTO: &str = "keeping the machine awake while agents work";
 /// The toast when the switch turns off after the work.
@@ -213,7 +213,12 @@ impl Caffeinate {
                 }
                 self.asking = false;
             }
+            // "Not now" while it's on is off for this stretch.
             Hand::No => {
+                if self.shared.on {
+                    self.shared.on = false;
+                    out.push(Do::RemoveOn);
+                }
                 self.shared.declined = true;
                 self.asking = false;
                 out.push(Do::WriteDeclined);

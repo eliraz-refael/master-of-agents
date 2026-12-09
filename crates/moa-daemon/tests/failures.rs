@@ -56,6 +56,7 @@ async fn rig() -> Rig {
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     };
     let core = within(CoreHandle::start(opts))
         .await
@@ -88,6 +89,7 @@ async fn rig_read_only() -> Rig {
             tmux: None,
             spool: None,
             facts: None,
+            caffeinate: None,
         },
         store,
     ))
@@ -439,6 +441,7 @@ async fn a_panic_in_startup_fails_start() {
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     }))
     .await;
     match started {

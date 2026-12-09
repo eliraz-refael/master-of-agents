@@ -386,6 +386,7 @@ fn options_at(brain: &TypicalBrain, spool: &Path, time: &Arc<FakeTime>) -> CoreO
         tmux: None,
         spool: Some(spool.to_path_buf()),
         facts: None,
+        caffeinate: None,
     }
 }
 

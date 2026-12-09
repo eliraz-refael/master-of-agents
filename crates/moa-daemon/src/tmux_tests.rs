@@ -800,6 +800,7 @@ fn core_options(brain: &TypicalBrain, time: &Arc<FakeTime>) -> CoreOptions {
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     }
 }
 

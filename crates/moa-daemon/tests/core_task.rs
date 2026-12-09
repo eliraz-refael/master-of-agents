@@ -48,6 +48,7 @@ async fn rig() -> Rig {
         tmux: None,
         spool: None,
         facts: None,
+        caffeinate: None,
     }))
     .await
     .expect("the core starts");
@@ -256,6 +257,7 @@ async fn a_slow_startup_backup_does_not_delay_start() {
             tmux: None,
             spool: None,
             facts: None,
+            caffeinate: None,
         },
         brain.store(),
         vec![Fault::PauseNextBackup(gate)],
