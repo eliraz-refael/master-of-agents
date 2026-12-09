@@ -182,7 +182,8 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
         ],
         (true, View::Terms) => &[Topic::Terms, Topic::Brain],
         (true, View::Help) => &[Topic::Brain, Topic::Layouts],
-        // moa's inbox: the console's own, its strip's sessions among them.
+        // moa's inbox: the console's own, its strip's sessions and keep-awake question
+        // (`status`) among them.
         (true, View::Console) => &[
             Topic::Feed,
             Topic::Sessions,
@@ -190,6 +191,7 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
             Topic::Tasks,
             Topic::Layouts,
             Topic::Brain,
+            Topic::Status,
         ],
         _ => TOPICS,
     }

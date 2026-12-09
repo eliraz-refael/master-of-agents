@@ -1,5 +1,6 @@
 //! The data mirror: snapshots, patches, unreadable rows and the fixture.
 
+use moa_core::caffeinate::CaffeinateView;
 use moa_core::live::DisplayState;
 use moa_core::model::SessionId;
 use moa_core::publish::Topic;
@@ -148,9 +149,59 @@ fn the_other_topics_decode_and_a_missing_adopted_reads_false() {
     assert!(data.terms.is_empty());
 
     // Topics the views don't follow are ignored, not counted.
-    data.upsert(Topic::Status, vec![json!({"key": "counts", "idle": 1})]);
+    data.upsert(Topic::Asks, vec![json!({"key": "1", "x": 1})]);
     assert_eq!(data.unreadable(), 0);
-    assert!(TOPICS.contains(&Topic::Brain) && !TOPICS.contains(&Topic::Status));
+    assert!(TOPICS.contains(&Topic::Brain) && !TOPICS.contains(&Topic::Asks));
+}
+
+/// The status topic's `caffeinate` row is the keep-awake switch the inbox asks about; its
+/// `counts` row is the status line's, ignored. No row (an older daemon's) is not asking.
+#[test]
+fn the_status_topic_gives_the_keep_awake_switch() {
+    let mut data = Data::default();
+    assert!(TOPICS.contains(&Topic::Status));
+    assert_eq!(data.caffeinate, CaffeinateView::default());
+    data.replace(
+        Topic::Status,
+        vec![
+            json!({"key": "counts", "idle": 1}),
+            json!({"key": "caffeinate", "on": false, "asking": true, "available": true}),
+        ],
+    );
+    assert_eq!(
+        data.caffeinate,
+        CaffeinateView {
+            on: false,
+            asking: true,
+            available: true
+        }
+    );
+    assert_eq!(data.unreadable(), 0, "counts isn't unreadable");
+
+    data.delete(Topic::Status, &["caffeinate".into()]);
+    assert!(!data.caffeinate.asking);
+
+    data.upsert(
+        Topic::Status,
+        vec![json!({"key": "caffeinate", "on": true, "asking": false, "available": true})],
+    );
+    assert!(data.caffeinate.on);
+    // A row that doesn't decode is counted, and shows nothing stale.
+    data.upsert(
+        Topic::Status,
+        vec![json!({"key": "caffeinate", "on": "yes"})],
+    );
+    assert_eq!(data.caffeinate, CaffeinateView::default());
+    assert_eq!(data.unreadable(), 1);
+
+    // An older daemon's snapshot: counts alone.
+    data.upsert(
+        Topic::Status,
+        vec![json!({"key": "caffeinate", "on": true, "asking": true, "available": true})],
+    );
+    data.replace(Topic::Status, vec![json!({"key": "counts", "idle": 1})]);
+    assert_eq!(data.caffeinate, CaffeinateView::default());
+    assert_eq!(data.unreadable(), 0);
 }
 
 #[test]
