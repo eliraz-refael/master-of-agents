@@ -85,7 +85,7 @@ pub fn marked(data: &Data, spot: Option<SessionId>) -> Option<Item> {
     Some(Item::Session(row.session.id))
 }
 
-/// The spot's bar, in the accent tone: it takes the first column of the line it marks.
+/// The spot's bar, orange and bold: it takes the first column of the line it marks.
 const BAR: &str = "▌";
 
 /// A collapsed group's fold glyph.
@@ -94,7 +94,7 @@ const FOLDED: char = '▸';
 /// Puts the spot's bar in `line`'s first column, in place of what was there: a guide or a
 /// blank. A top-level group (marked only while collapsed) starts with its `▸` and a blank:
 /// the `▸` moves into the blank, so the group keeps its cue and its name its column. A line
-/// too narrow to hold the bar stays as it is.
+/// too narrow to hold the bar stays as it is. The rest of the line keeps its tone, in bold.
 fn bar(line: &mut Line) {
     let Some(first) = line.spans.first_mut() else {
         return;
@@ -111,8 +111,11 @@ fn bar(line: &mut Line) {
     {
         first.text = format!("{FOLDED}{rest}");
     }
-    let rest = (!first.text.is_empty()).then(|| first.clone());
-    *first = Span::new(BAR, Tone::Head);
+    let rest = (!first.text.is_empty()).then(|| Span {
+        bold: true,
+        ..first.clone()
+    });
+    *first = Span::bold(BAR, Tone::Spot);
     if let Some(rest) = rest {
         line.spans.insert(1, rest);
     }

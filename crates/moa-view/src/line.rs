@@ -29,6 +29,8 @@ pub enum Tone {
     Soon,
     /// Where the picker's query hits a title or a group: yellow, bold and underlined.
     Hit,
+    /// The tree's bar on the session in its window's spot: orange and bold, so it shows.
+    Spot,
 }
 
 impl Tone {
@@ -53,6 +55,7 @@ impl Tone {
             Tone::Today => "today",
             Tone::Soon => "soon",
             Tone::Hit => "hit",
+            Tone::Spot => "spot",
         }
     }
 }

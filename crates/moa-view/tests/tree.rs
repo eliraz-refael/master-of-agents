@@ -302,8 +302,8 @@ fn marked(lines: &[Line]) -> Vec<String> {
         .collect()
 }
 
-/// The session in the spot gets a bar in the accent tone in its first column, in place of
-/// its guide; its own text and tone stay. No spot marks nothing.
+/// The session in the spot gets an orange, bold bar in its first column, in place of its
+/// guide; its own text and tone stay, in bold. No spot marks nothing.
 #[test]
 fn the_spot_session_is_marked_whatever_the_cursor() {
     let (data, ctx) = lantern();
@@ -320,10 +320,10 @@ fn the_spot_session_is_marked_whatever_the_cursor() {
     );
     assert_eq!(text::width(&line.text()), text::width(&was.text()));
     assert_eq!(line.spans[0].text, "▌");
-    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!((line.spans[0].tone, line.spans[0].bold), (Tone::Spot, true));
     assert_eq!(
         (line.spans[1].tone, line.spans[1].bold),
-        (was.spans[0].tone, was.spans[0].bold)
+        (was.spans[0].tone, true)
     );
     assert_eq!(line.item, Some(Item::Session(session(3))));
     // Every other line is as it was.
@@ -351,7 +351,7 @@ fn a_spot_in_a_collapsed_group_marks_the_group() {
     assert_eq!(marked(&lines), vec!["▌─ ▸ Kite  3 · 2 live".to_string()]);
     let line = line_with(&lines, "Kite");
     assert_eq!(line.item, Some(Item::Group("Private/Kite".to_string())));
-    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!((line.spans[0].tone, line.spans[0].bold), (Tone::Spot, true));
 
     // Both folded: the top one. Its bar takes column 0 and its `▸` moves into the blank
     // after it, so the name stays where it was.
@@ -365,10 +365,10 @@ fn a_spot_in_a_collapsed_group_marks_the_group() {
     let line = line_with(&lines, "Private");
     assert!(line.text().contains('▸'), "the fold glyph stays");
     assert_eq!(text::width(&line.text()), text::width(&was.text()));
-    assert_eq!(line.spans[0].tone, Tone::Head);
+    assert_eq!((line.spans[0].tone, line.spans[0].bold), (Tone::Spot, true));
     assert_eq!(
         (line.spans[1].tone, line.spans[1].bold),
-        (was.spans[0].tone, was.spans[0].bold)
+        (was.spans[0].tone, true)
     );
     assert_eq!(
         line_with(&lines, "Private").item,
