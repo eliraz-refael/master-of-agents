@@ -1,12 +1,15 @@
 //! The machine-wide keep-awake switch's decisions. Every brain shares one switch, kept in a
-//! small folder under moa's state dir: `on`, `declined` ("not now" for this stretch of work)
-//! and a `busy/<brain>` file per brain with working agents. Each brain's daemon reads the
-//! folder into a [`Shared`], feeds it and its own busy state here, and carries out the
-//! [`Do`]s that come back. Pure: no IO and no clock reads.
+//! small folder under moa's state dir: `on` (holding `hand` when switched on by hand while
+//! nothing worked), `declined` ("not now" for this stretch of work), `asked` (a brain has
+//! toasted the question this stretch) and a `busy/<brain>` file per brain with working
+//! agents. Each brain's daemon reads the folder into a [`Shared`], feeds it and its own busy
+//! state here, and carries out the [`Do`]s that come back. Pure: no IO and no clock reads.
 //!
 //! A *stretch of work* runs from the moment any brain starts working until every brain has
 //! been idle for `idle_minutes`. moa asks (or in `auto` turns the switch on) once at its start,
-//! and turns the switch off at its end.
+//! and turns the switch off at its end. An `on` by hand while nothing works holds until the
+//! next stretch has ended: its marker stops every brain's countdown until work starts, and
+//! goes once it has.
 //!
 //! [`run`] and [`by_hand`] are the core's side: they feed [`Caffeinate`] after every input and
 //! turn what it says into effects.
@@ -42,11 +45,17 @@ pub const SAID_NO: &str = "not now: moa won't ask again until agents are idle";
 
 /// What the shared folder says, as this brain's daemon read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Shared {
     /// The switch is on.
     pub on: bool,
+    /// It was switched on by hand while nothing worked, and no work has started since: it
+    /// holds until the next stretch of work has ended. Only with `on`.
+    pub on_by_hand: bool,
     /// "Not now" holds for this stretch of work.
     pub declined: bool,
+    /// A brain has toasted the question this stretch.
+    pub asked: bool,
     /// A live brain other than this one has its busy file.
     pub others_busy: bool,
     /// This machine has a keep-awake program.
@@ -57,9 +66,14 @@ pub struct Shared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Do {
     WriteOn,
+    /// Write `on` marked as by hand while nothing worked.
+    WriteOnByHand,
+    /// Remove `on`, marked or not.
     RemoveOn,
     WriteDeclined,
     RemoveDeclined,
+    WriteAsked,
+    RemoveAsked,
     /// Write this brain's `busy/<brain>` file.
     WriteBusy,
     RemoveBusy,
@@ -138,16 +152,26 @@ impl Caffeinate {
         if s.on || s.declined || !s.available {
             self.asking = false;
         }
-        // An `on` found at start while nobody works is left over from a stretch that ended
-        // (a crash, a reboot, a quit mid-countdown): it counts down like one.
+        let idle = !self.busy && !s.others_busy;
+        // An `on`, `declined` or `asked` found at start while nobody works is left over from a
+        // stretch that ended (a crash, a reboot, a quit mid-countdown): it counts down like
+        // one. An `on` by hand isn't: it waits for a stretch of work.
         if !self.seen {
             self.seen = true;
-            if s.on && !self.busy && !s.others_busy {
+            if idle && ((s.on && !s.on_by_hand) || s.declined || s.asked) {
                 self.worked = true;
             }
         }
-        self.shared = s;
         let mut out = Vec::new();
+        // On by hand while nothing works: whatever stretch this brain was counting down is
+        // over, and the next one has yet to start.
+        if idle && s.on && s.on_by_hand {
+            self.worked = false;
+            if self.idle_since.take().is_some() {
+                out.push(Do::CancelIdle);
+            }
+        }
+        self.shared = s;
         self.settle(before, cfg, now, &mut out);
         out
     }
@@ -185,8 +209,11 @@ impl Caffeinate {
             out.push(Do::RemoveOn);
             out.push(Do::Toast(TOAST_OFF));
         }
+        self.shared.on_by_hand = false;
         self.shared.declined = false;
+        self.shared.asked = false;
         out.push(Do::RemoveDeclined);
+        out.push(Do::RemoveAsked);
         self.hold(before, &mut out);
         out
     }
@@ -206,6 +233,7 @@ impl Caffeinate {
             Hand::Toggle if !self.shared.on => self.switch_on(&mut out)?,
             Hand::Off | Hand::Toggle => {
                 self.shared.on = false;
+                self.shared.on_by_hand = false;
                 out.push(Do::RemoveOn);
                 // Off during work is "not now" for this stretch.
                 if self.any() {
@@ -219,6 +247,7 @@ impl Caffeinate {
             Hand::No => {
                 if self.shared.on {
                     self.shared.on = false;
+                    self.shared.on_by_hand = false;
                     out.push(Do::RemoveOn);
                 }
                 if self.any() {
@@ -237,6 +266,11 @@ impl Caffeinate {
         self.seen
     }
 
+    /// Any brain has working agents, as this brain last heard.
+    pub fn working(&self) -> bool {
+        self.any()
+    }
+
     pub fn view(&self) -> CaffeinateView {
         CaffeinateView {
             on: self.shared.on,
@@ -249,19 +283,26 @@ impl Caffeinate {
         if !self.shared.available {
             return Err(UNAVAILABLE);
         }
-        // On while nothing works holds until the next stretch of work has ended, so the last
-        // stretch's countdown stops.
-        if !self.any() {
+        // On while nothing works holds until the next stretch of work has ended, in every
+        // brain: the last stretch's countdown stops, here and (through the marker) in every
+        // brain that reads it, and the last stretch's question goes with it.
+        let idle = !self.any();
+        if idle {
             self.worked = false;
             if self.idle_since.take().is_some() {
                 out.push(Do::CancelIdle);
             }
         }
         self.shared.on = true;
+        self.shared.on_by_hand = idle;
         self.shared.declined = false;
         self.asking = false;
-        out.push(Do::WriteOn);
+        out.push(if idle { Do::WriteOnByHand } else { Do::WriteOn });
         out.push(Do::RemoveDeclined);
+        if idle {
+            self.shared.asked = false;
+            out.push(Do::RemoveAsked);
+        }
         Ok(())
     }
 
@@ -288,6 +329,12 @@ impl Caffeinate {
             if self.idle_since.take().is_some() {
                 out.push(Do::CancelIdle);
             }
+            // Work has started since the switch went on by hand: from here it is this
+            // stretch's `on`, and goes at its end like any other.
+            if self.shared.on && self.shared.on_by_hand {
+                self.shared.on_by_hand = false;
+                out.push(Do::WriteOn);
+            }
             if !before.any {
                 self.work_starts(cfg, out);
             }
@@ -310,9 +357,14 @@ impl Caffeinate {
                 out.push(Do::WriteOn);
                 out.push(Do::Toast(TOAST_AUTO));
             }
+            // The question shows in every brain; only the first to ask toasts it.
             CaffeinateMode::Ask if !self.asking => {
                 self.asking = true;
-                out.push(Do::Toast(TOAST_ASK));
+                if !s.asked {
+                    self.shared.asked = true;
+                    out.push(Do::WriteAsked);
+                    out.push(Do::Toast(TOAST_ASK));
+                }
             }
             CaffeinateMode::Ask | CaffeinateMode::Off => {}
         }
@@ -395,8 +447,9 @@ pub(crate) fn by_hand(
         .map_err(|why| OpError(why.into()))?;
     carry_out(state, dos, false, fx);
     let view = state.caffeinate.view();
+    // "Not now" while nothing works holds for no stretch: it is only off.
     let text = match hand {
-        Hand::No => SAID_NO,
+        Hand::No if state.caffeinate.working() => SAID_NO,
         _ if view.on => SAID_ON,
         _ => SAID_OFF,
     };
@@ -439,9 +492,12 @@ fn carry_out(state: &mut State, dos: Vec<Do>, fired: bool, fx: &mut Vec<Effect>)
     for d in dos {
         match d {
             Do::WriteOn => fx.push(file(CaffeinateFile::On, true)),
+            Do::WriteOnByHand => fx.push(file(CaffeinateFile::OnByHand, true)),
             Do::RemoveOn => fx.push(file(CaffeinateFile::On, false)),
             Do::WriteDeclined => fx.push(file(CaffeinateFile::Declined, true)),
             Do::RemoveDeclined => fx.push(file(CaffeinateFile::Declined, false)),
+            Do::WriteAsked => fx.push(file(CaffeinateFile::Asked, true)),
+            Do::RemoveAsked => fx.push(file(CaffeinateFile::Asked, false)),
             Do::WriteBusy => fx.push(file(CaffeinateFile::Busy, true)),
             Do::RemoveBusy => fx.push(file(CaffeinateFile::Busy, false)),
             Do::Hold => fx.push(Effect::KeepAwake(true)),

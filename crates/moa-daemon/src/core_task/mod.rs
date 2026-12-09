@@ -758,6 +758,12 @@ impl CoreHandle {
         }
     }
 
+    /// Tests only: the keep-awake switch's folder is read again now, as the 30 s read does.
+    #[cfg(test)]
+    pub(crate) fn read_the_switch(&self) {
+        let _ = self.inbox.send(Item::CaffeinateRead);
+    }
+
     /// An input the shell found out about by itself (a config file saved).
     pub(crate) fn input(&self, input: Input) {
         let _ = self.inbox.send(Item::Input(input));

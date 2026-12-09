@@ -133,8 +133,13 @@ pub enum Input {
 pub enum CaffeinateFile {
     /// `on`: the switch is on.
     On,
+    /// `on`, holding `hand`: switched on by hand while nothing worked. Removing it removes
+    /// `on`.
+    OnByHand,
     /// `declined`: "not now" holds for this stretch of work.
     Declined,
+    /// `asked`: a brain has toasted the question this stretch.
+    Asked,
     /// `busy/<brain>`: this brain has working agents. It holds the daemon's pid.
     Busy,
 }

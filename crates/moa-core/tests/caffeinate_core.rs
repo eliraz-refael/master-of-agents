@@ -29,7 +29,7 @@ use moa_core::{Now, UtcMs};
 use moa_testkit::brain::TypicalBrain;
 use serde_json::{Value, json};
 
-use CaffeinateFile::{Busy, Declined, On};
+use CaffeinateFile::{Asked, Busy, Declined, On, OnByHand};
 
 fn at(wall: UtcMs) -> Now {
     Now::at(
@@ -299,13 +299,21 @@ fn a_session_starting_work_writes_busy_and_asks() {
     assert!(files(&fx).is_empty(), "{fx:?}");
 
     let fx = hook(&mut s, 1, 1, turn_started(), now());
-    assert_eq!(files(&fx), [(Busy, true)]);
+    assert_eq!(files(&fx), [(Busy, true), (Asked, true)]);
     assert!(awake(&fx).is_empty(), "asked, not switched: {fx:?}");
     assert!(shows(&toasts_at(&mut s, later(1_000)), TOAST_ASK));
 
     // Asked once a stretch: more work asks nothing.
     hook(&mut s, 1, 2, turn_started(), later(2_000));
     assert!(toasts_at(&mut s, later(3_000)).is_empty());
+
+    // "Not now" during work holds for the stretch, and says so.
+    let fx = console(&mut s, "/caffeinate no");
+    assert_eq!(files(&fx), [(Declined, true)]);
+    assert_eq!(
+        reply(&fx).unwrap().text,
+        "not now: moa won't ask again until agents are idle"
+    );
 }
 
 /// Nothing is written or asked before the shared folder has been read: its first read,
@@ -318,7 +326,7 @@ fn work_before_the_first_read_asks_once_read() {
     assert!(files(&fx).is_empty(), "{fx:?}");
 
     let fx = read(&mut s, here(), now());
-    assert_eq!(files(&fx), [(Busy, true)]);
+    assert_eq!(files(&fx), [(Busy, true), (Asked, true)]);
     assert!(idle_timer(&fx).is_empty(), "{fx:?}");
     assert!(shows(&toasts_at(&mut s, later(1_000)), TOAST_ASK));
 }
@@ -384,8 +392,12 @@ fn console_caffeinate_on_writes_on_and_holds() {
     let mut s = started_in(CaffeinateMode::Ask, 1);
     read(&mut s, here(), now());
 
+    // Nothing works here: on by hand carries the marker, and the last stretch's question goes.
     let fx = console(&mut s, "/caffeinate on");
-    assert_eq!(files(&fx), [(On, true), (Declined, false)]);
+    assert_eq!(
+        files(&fx),
+        [(OnByHand, true), (Declined, false), (Asked, false)]
+    );
     assert_eq!(awake(&fx), [true]);
     assert_eq!(
         reply(&fx).unwrap().text,
@@ -398,16 +410,17 @@ fn console_caffeinate_on_writes_on_and_holds() {
     assert_eq!(awake(&fx), [false]);
     assert_eq!(reply(&fx).unwrap().text, "the machine may sleep");
 
-    // Nothing works here: "not now" has no stretch to hold for, so it writes nothing.
+    // Nothing works here: "not now" has no stretch to hold for, so it writes nothing, and
+    // says only that the machine may sleep.
     let fx = console(&mut s, "/caffeinate no");
     assert_eq!(files(&fx), []);
-    assert_eq!(
-        reply(&fx).unwrap().text,
-        "not now: moa won't ask again until agents are idle"
-    );
+    assert_eq!(reply(&fx).unwrap().text, "the machine may sleep");
 
     let fx = console(&mut s, "/caffeinate");
-    assert_eq!(files(&fx), [(On, true), (Declined, false)]);
+    assert_eq!(
+        files(&fx),
+        [(OnByHand, true), (Declined, false), (Asked, false)]
+    );
     let fx = console(&mut s, "/caffeinate off");
     assert_eq!(files(&fx), [(On, false)]);
     assert_eq!(reply(&fx).unwrap().text, "the machine may sleep");
@@ -461,7 +474,7 @@ fn moa_thinking_counts_as_working() {
     ));
     assert!(files(&fx).is_empty(), "starting isn't thinking: {fx:?}");
     let fx = hear_at(&mut st, b.now(), opened(generation, "t-1", Opened::New));
-    assert_eq!(files(&fx), [(Busy, true)]);
+    assert_eq!(files(&fx), [(Busy, true), (Asked, true)]);
 
     let fx = end_turn(&mut st, b.now().wall.0 + 1_000);
     assert_eq!(files(&fx), [(Busy, false)]);
@@ -514,7 +527,7 @@ fn the_idle_timer_turns_it_off() {
     assert!(files(&fx).is_empty());
 
     let fx = handle_checked(&mut s, Input::Timer(TimerKey::Caffeinate), at(due));
-    assert_eq!(files(&fx), [(On, false), (Declined, false)]);
+    assert_eq!(files(&fx), [(On, false), (Declined, false), (Asked, false)]);
     assert_eq!(awake(&fx), [false]);
     assert!(shows(
         &toasts_at(&mut s, at(UtcMs(due.0 + 1_000))),

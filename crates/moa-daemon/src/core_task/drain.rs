@@ -517,8 +517,11 @@ impl Core {
                 }
             }
             Effect::KeepAwake(on) => {
-                if let Some(caffeinate) = &self.caffeinate {
-                    caffeinate.keep_awake(on);
+                if let Some(caffeinate) = &self.caffeinate
+                    && !caffeinate.keep_awake(on)
+                    && let Some(inbox) = self.inbox.upgrade()
+                {
+                    let _ = inbox.send(Item::CaffeinateRead);
                 }
             }
             _ => {}

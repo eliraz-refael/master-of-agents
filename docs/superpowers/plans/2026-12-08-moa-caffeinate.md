@@ -24,9 +24,13 @@
 - Never a blanket `cargo insta accept`. Never a bare `git stash`.
 - **Config:** `[caffeinate] mode = "ask" | "auto" | "off"` (default `"ask"`) and `idle_minutes` (default `10`, an integer ≥ 1). A bad value is a config error naming the key.
 - **The shared folder** is `<Paths::state_dir()>/caffeinate/`, holding:
-  - `on`: present while the switch is on;
+  - `on`: present while the switch is on. It holds `hand` when switched on by hand while no brain worked (`Shared.on_by_hand`): every brain that reads a marked `on` while nothing works stops its countdown, and a daemon starting then doesn't count it down as a leftover. The first brain to see work start writes `on` again unmarked, so the stretch's end removes it as usual;
   - `declined`: present while "not now" holds for this stretch of work;
+  - `asked`: present once a brain has toasted the question this stretch (`Shared.asked`). A brain that sees it still shows the question in the inbox, but doesn't toast. It goes at the stretch's end with `declined`, and when the switch goes on by hand while nothing works;
   - `busy/<brain>`: present while that brain has working agents; it holds the daemon's pid as decimal text.
+- An `on` (unmarked), `declined` or `asked` found at a daemon's first read while nothing works is left over from an ended stretch: it counts down.
+- If the keep-awake program fails to start, the daemon reads the folder at once with `available` false, so the core lets go; the next read (every 30 s at most) holds again, which tries again.
+- `/caffeinate no` while nothing works records nothing and answers `the machine may sleep`.
 - A `busy/<brain>` file whose pid isn't a live process counts as absent.
 - **Working** means a session whose display state is `Working` or `Quiet`, or moa's own console turn running (`phase` thinking). `Waiting` and `Question` are not working.
 - **Status line:** `☕` in `#[fg=#ebcb8b]`, after the `moa N` part, shown while `on`.
@@ -60,9 +64,9 @@
 **Interfaces:**
 - Produces:
   - `pub enum CaffeinateMode { Ask, Auto, Off }`.
-  - `#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)] pub struct Shared { pub on: bool, pub declined: bool, pub others_busy: bool, pub available: bool }`. `others_busy` means a live brain other than this one has its busy file; the daemon computes it.
+  - `#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)] pub struct Shared { pub on: bool, pub on_by_hand: bool, pub declined: bool, pub asked: bool, pub others_busy: bool, pub available: bool }`. `others_busy` means a live brain other than this one has its busy file; the daemon computes it.
   - `#[derive(Default)] pub struct Caffeinate { shared: Shared, busy: bool, worked: bool, idle_since: Option<UtcMs>, asking: bool }`.
-  - `pub enum Do { WriteOn, RemoveOn, WriteDeclined, RemoveDeclined, WriteBusy, RemoveBusy, Hold, Release, Toast(&'static str), ArmIdle(UtcMs), CancelIdle }`.
+  - `pub enum Do { WriteOn, WriteOnByHand, RemoveOn, WriteDeclined, RemoveDeclined, WriteAsked, RemoveAsked, WriteBusy, RemoveBusy, Hold, Release, Toast(&'static str), ArmIdle(UtcMs), CancelIdle }`.
   - `impl Caffeinate`:
     - `pub fn shared(&mut self, s: Shared, cfg: &CaffeinateConfig, now: UtcMs) -> Vec<Do>`
     - `pub fn local(&mut self, busy: bool, cfg: &CaffeinateConfig, now: UtcMs) -> Vec<Do>`

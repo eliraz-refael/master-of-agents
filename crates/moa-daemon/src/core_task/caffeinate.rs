@@ -3,6 +3,7 @@
 //! and right before the idle deadline acts; the switch's effects carried out.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use moa_core::caffeinate::Shared;
@@ -25,6 +26,9 @@ pub(crate) struct Caff {
     brain: String,
     pid: u32,
     keep: Arc<Mutex<Box<dyn KeepAwake>>>,
+    /// The keep-awake program failed to start: the next read says the machine can't be kept
+    /// awake, so the core lets go, and the read after that holds again, which tries again.
+    failed: Arc<AtomicBool>,
 }
 
 impl Caff {
@@ -34,13 +38,16 @@ impl Caff {
             brain: opts.brain,
             pid: opts.pid,
             keep: Arc::new(Mutex::new(opts.keep_awake)),
+            failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// The folder as it is now, and whether this machine can be kept awake.
+    /// The folder as it is now, and whether this machine can be kept awake: not, once, after
+    /// the program failed to start.
     pub(crate) fn read(&self) -> Shared {
+        let failed = self.failed.swap(false, Ordering::SeqCst);
         Shared {
-            available: lock(&self.keep).available(),
+            available: !failed && lock(&self.keep).available(),
             ..read_shared(&self.dir, &self.brain)
         }
     }
@@ -57,14 +64,20 @@ impl Caff {
         }
     }
 
-    /// `Effect::KeepAwake`.
-    pub(crate) fn keep_awake(&self, on: bool) {
+    /// `Effect::KeepAwake`. False when the program failed to start: the folder is to be read
+    /// again at once ([`Caff::read`] then says the machine can't be kept awake), so the core
+    /// doesn't believe it holds.
+    #[must_use]
+    pub(crate) fn keep_awake(&self, on: bool) -> bool {
         let mut keep = lock(&self.keep);
         if !on {
             keep.release();
         } else if let Err(e) = keep.hold() {
             tracing::warn!("the machine can't be kept awake: {}", e.kind());
+            self.failed.store(true, Ordering::SeqCst);
+            return false;
         }
+        true
     }
 
     /// The core has ended, or the daemon hands over to its next image: this brain holds

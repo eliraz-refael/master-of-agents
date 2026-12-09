@@ -123,6 +123,8 @@ struct FakeKeep {
     available: bool,
     holding: bool,
     said: Vec<bool>,
+    /// A hold fails to start the program.
+    fail_hold: bool,
 }
 
 impl FakeKeepAwake {
@@ -140,12 +142,17 @@ impl FakeKeepAwake {
         self.lock().available = available;
     }
 
-    /// Held now: the last word was a hold.
+    /// Holds fail (`true`), as a program that can't be started does, until set back.
+    pub fn set_hold_fails(&self, fails: bool) {
+        self.lock().fail_hold = fails;
+    }
+
+    /// Held now: the last word was a hold that worked.
     pub fn holding(&self) -> bool {
         self.lock().holding
     }
 
-    /// Every hold (`true`) and release (`false`), in order.
+    /// Every hold that worked (`true`) and release (`false`), in order.
     pub fn said(&self) -> Vec<bool> {
         self.lock().said.clone()
     }
@@ -158,6 +165,9 @@ impl crate::caffeinate::KeepAwake for FakeKeepAwake {
 
     fn hold(&mut self) -> io::Result<()> {
         let mut k = self.lock();
+        if k.fail_hold {
+            return Err(io::Error::other("the program couldn't start"));
+        }
         k.holding = true;
         k.said.push(true);
         Ok(())

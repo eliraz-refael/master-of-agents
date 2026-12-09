@@ -49,7 +49,7 @@ fn ask_asks_once_when_work_starts() {
     assert_eq!(k.shared(here(), &c, at(0)), vec![]);
     assert_eq!(
         k.local(true, &c, at(1)),
-        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
     );
     assert_eq!(
         k.view(),
@@ -131,6 +131,7 @@ fn off_never_asks_or_turns_on() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -185,11 +186,14 @@ fn declined_holds_until_the_stretch_ends() {
         vec![Do::RemoveBusy, Do::ArmIdle(at(5 + IDLE))]
     );
     // The stretch ends: the "not now" goes with it.
-    assert_eq!(k.idle_due(&c, at(5 + IDLE)), vec![Do::RemoveDeclined]);
+    assert_eq!(
+        k.idle_due(&c, at(5 + IDLE)),
+        vec![Do::RemoveDeclined, Do::RemoveAsked]
+    );
     // The next stretch asks again.
     assert_eq!(
         k.local(true, &c, at(6 + IDLE)),
-        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
     );
 }
 
@@ -239,7 +243,7 @@ fn no_while_idle_does_not_silence_the_next_stretch() {
     assert_eq!(k.by_hand(Hand::No, &c, at(3)), Ok(vec![]));
     assert_eq!(
         k.local(true, &c, at(4)),
-        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
     );
 }
 
@@ -264,6 +268,7 @@ fn idle_minutes_after_the_last_work_turns_it_off() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -308,6 +313,7 @@ fn flapping_within_idle_minutes_keeps_it_on() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -317,7 +323,7 @@ fn flapping_within_idle_minutes_keeps_it_on() {
     let mut k = fresh(here(), &c);
     assert_eq!(
         k.local(true, &c, at(1)),
-        vec![Do::WriteBusy, Do::Toast(TOAST_ASK)]
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
     );
     k.local(false, &c, at(2));
     assert_eq!(
@@ -327,7 +333,10 @@ fn flapping_within_idle_minutes_keeps_it_on() {
     assert!(k.view().asking);
     // Unanswered, the stretch's end is a "not now": the question goes.
     k.local(false, &c, at(4));
-    assert_eq!(k.idle_due(&c, at(4 + IDLE)), vec![Do::RemoveDeclined]);
+    assert_eq!(
+        k.idle_due(&c, at(4 + IDLE)),
+        vec![Do::RemoveDeclined, Do::RemoveAsked]
+    );
     assert!(!k.view().asking);
 }
 
@@ -337,13 +346,21 @@ fn on_by_hand_while_idle_waits_for_work_to_end() {
     let mut k = fresh(here(), &c);
     assert_eq!(
         k.by_hand(Hand::On, &c, at(1)),
-        Ok(vec![Do::WriteOn, Do::RemoveDeclined, Do::Hold])
+        Ok(vec![
+            Do::WriteOnByHand,
+            Do::RemoveDeclined,
+            Do::RemoveAsked,
+            Do::Hold
+        ])
     );
     assert!(k.view().on);
     // Nothing has worked yet, so nothing counts down.
     assert_eq!(k.idle_due(&c, at(1 + IDLE)), vec![]);
-    // Work starts: it's on already, so no question.
-    assert_eq!(k.local(true, &c, at(2 + IDLE)), vec![Do::WriteBusy]);
+    // Work starts: it's on already, so no question; the by-hand marker goes.
+    assert_eq!(
+        k.local(true, &c, at(2 + IDLE)),
+        vec![Do::WriteBusy, Do::WriteOn]
+    );
     let end = 3 + IDLE;
     assert_eq!(
         k.local(false, &c, at(end)),
@@ -355,6 +372,7 @@ fn on_by_hand_while_idle_waits_for_work_to_end() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -368,8 +386,9 @@ fn on_by_hand_while_idle_waits_for_work_to_end() {
         k.by_hand(Hand::On, &c, at(3)),
         Ok(vec![
             Do::CancelIdle,
-            Do::WriteOn,
+            Do::WriteOnByHand,
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Hold
         ])
     );
@@ -468,6 +487,7 @@ fn another_brain_busy_keeps_it_on() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -574,6 +594,7 @@ fn a_leftover_on_at_start_counts_down() {
             Do::RemoveOn,
             Do::Toast(TOAST_OFF),
             Do::RemoveDeclined,
+            Do::RemoveAsked,
             Do::Release
         ]
     );
@@ -610,4 +631,170 @@ fn losing_the_program_withdraws_the_question() {
     // It coming back mid-stretch doesn't ask again.
     assert_eq!(k.shared(here(), &c, at(3)), vec![]);
     assert!(!k.view().asking);
+}
+
+/// The `on` a hand writes while nothing works, carrying the by-hand marker.
+fn on_by_hand() -> Shared {
+    Shared {
+        on_by_hand: true,
+        ..on()
+    }
+}
+
+/// On by hand while nothing works holds until the next stretch of work has ended, in every
+/// brain: one still counting down from the last stretch stops its countdown.
+#[test]
+fn on_by_hand_holds_in_every_brain() {
+    let c = cfg(CaffeinateMode::Ask);
+    // B's stretch of work has ended: it counts down.
+    let mut b = fresh(here(), &c);
+    b.local(true, &c, at(1));
+    assert_eq!(
+        b.local(false, &c, at(2)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(2 + IDLE))]
+    );
+    // A, where nothing works either, switches it on by hand: `on` carries the marker.
+    let mut a = fresh(here(), &c);
+    assert_eq!(
+        a.by_hand(Hand::On, &c, at(3)),
+        Ok(vec![
+            Do::WriteOnByHand,
+            Do::RemoveDeclined,
+            Do::RemoveAsked,
+            Do::Hold
+        ])
+    );
+    // B reads it: its countdown stops, and its deadline removes nothing.
+    assert_eq!(
+        b.shared(on_by_hand(), &c, at(4)),
+        vec![Do::CancelIdle, Do::Hold]
+    );
+    assert_eq!(b.idle_due(&c, at(2 + IDLE)), vec![]);
+    assert!(b.view().on);
+    // Work starts in B: the marker goes, and `on` is the stretch's like any other.
+    assert_eq!(b.local(true, &c, at(5)), vec![Do::WriteBusy, Do::WriteOn]);
+    let busy = Shared {
+        others_busy: true,
+        ..on()
+    };
+    assert_eq!(a.shared(busy, &c, at(6)), vec![]);
+    // Once the stretch has ended, both count down as usual.
+    assert_eq!(
+        b.local(false, &c, at(7)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(7 + IDLE))]
+    );
+    assert_eq!(a.shared(on(), &c, at(8)), vec![Do::ArmIdle(at(8 + IDLE))]);
+    assert_eq!(
+        b.idle_due(&c, at(7 + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::RemoveAsked,
+            Do::Release
+        ]
+    );
+}
+
+/// A marked `on` found at start while nothing works isn't left over from a stretch: it
+/// waits for work to start and end, then counts down.
+#[test]
+fn a_marked_leftover_on_waits_for_a_stretch() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut k = Caffeinate::default();
+    assert_eq!(k.shared(on_by_hand(), &c, at(0)), vec![Do::Hold]);
+    assert_eq!(k.idle_due(&c, at(IDLE)), vec![]);
+    assert!(k.view().on);
+    // Read again, still marked and nothing working: still nothing counts down.
+    assert_eq!(k.shared(on_by_hand(), &c, at(1 + IDLE)), vec![]);
+    assert_eq!(
+        k.local(true, &c, at(2 + IDLE)),
+        vec![Do::WriteBusy, Do::WriteOn]
+    );
+    let end = 3 + IDLE;
+    assert_eq!(
+        k.local(false, &c, at(end)),
+        vec![Do::RemoveBusy, Do::ArmIdle(at(end + IDLE))]
+    );
+    // The folder catching up (unmarked now) changes nothing.
+    assert_eq!(k.shared(on(), &c, at(end + 1)), vec![]);
+    assert_eq!(
+        k.idle_due(&c, at(end + IDLE)),
+        vec![
+            Do::RemoveOn,
+            Do::Toast(TOAST_OFF),
+            Do::RemoveDeclined,
+            Do::RemoveAsked,
+            Do::Release
+        ]
+    );
+}
+
+/// Two brains in `ask` whose work starts in one stretch: both show the question, but only
+/// the first to ask toasts.
+#[test]
+fn two_brains_toast_once() {
+    let c = cfg(CaffeinateMode::Ask);
+    let mut a = fresh(here(), &c);
+    let mut b = fresh(here(), &c);
+    assert_eq!(
+        a.local(true, &c, at(1)),
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
+    );
+    // B hears A at work, and that A has asked: it shows the question without a toast.
+    let folder = Shared {
+        others_busy: true,
+        asked: true,
+        ..here()
+    };
+    assert_eq!(b.shared(folder.clone(), &c, at(2)), vec![]);
+    assert!(b.view().asking);
+    assert_eq!(b.local(true, &c, at(3)), vec![Do::WriteBusy]);
+    // The same when B's own work is what it hears first.
+    let mut b = fresh(here(), &c);
+    let asked = Shared {
+        asked: true,
+        ..here()
+    };
+    assert_eq!(b.shared(asked.clone(), &c, at(2)), vec![]);
+    assert_eq!(b.local(true, &c, at(3)), vec![Do::WriteBusy]);
+    assert!(b.view().asking);
+    // The stretch's end takes `asked` with `declined`; the next stretch toasts again.
+    b.local(false, &c, at(4));
+    assert_eq!(
+        b.idle_due(&c, at(4 + IDLE)),
+        vec![Do::RemoveDeclined, Do::RemoveAsked]
+    );
+    assert_eq!(
+        b.local(true, &c, at(5 + IDLE)),
+        vec![Do::WriteBusy, Do::WriteAsked, Do::Toast(TOAST_ASK)]
+    );
+}
+
+/// An `asked` or `declined` found at start while nothing works is left over from a stretch
+/// too: it counts down, so it can't silence the next stretch.
+#[test]
+fn a_leftover_asked_counts_down() {
+    let c = cfg(CaffeinateMode::Ask);
+    for left in [
+        Shared {
+            asked: true,
+            ..here()
+        },
+        Shared {
+            declined: true,
+            ..here()
+        },
+    ] {
+        let mut k = Caffeinate::default();
+        assert_eq!(
+            k.shared(left.clone(), &c, at(0)),
+            vec![Do::ArmIdle(at(IDLE))],
+            "{left:?}"
+        );
+        assert_eq!(
+            k.idle_due(&c, at(IDLE)),
+            vec![Do::RemoveDeclined, Do::RemoveAsked]
+        );
+    }
 }

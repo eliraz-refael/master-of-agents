@@ -60,6 +60,12 @@ may sleep while everyone waits for them.
 `systemd-inhibit --what=idle --mode=block … sleep infinity`, ended with the daemon. Where
 neither exists, the switch says it can't keep this machine awake, and `ask` never asks.
 
+**As built: the shared folder.** `<state dir>/caffeinate/` holds `on` (it holds `hand` when
+switched on by hand while nothing worked, until work starts, so every brain waits for that
+stretch to end), `declined` ("not now" for this stretch), `asked` (a brain has toasted the
+question this stretch: the others show it in the inbox without a toast) and `busy/<brain>`
+(holding that brain's daemon pid). `declined` and `asked` go at the stretch's end.
+
 ## Left to the builder
 
 - How brains share the switch and each brain's "working" state (a small shared state folder

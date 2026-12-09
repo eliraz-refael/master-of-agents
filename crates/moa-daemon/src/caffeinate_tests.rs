@@ -63,7 +63,12 @@ async fn start_at(
 
 /// Waits until `core`'s switch, as its status topic shows it, is `on` and `asking`.
 async fn shows(core: &CoreHandle, on: bool, asking: bool) {
-    let want = json!({"key": "caffeinate", "on": on, "asking": asking, "available": true});
+    shows_here(core, on, asking, true).await;
+}
+
+/// [`shows`], and `available`.
+async fn shows_here(core: &CoreHandle, on: bool, asking: bool, available: bool) {
+    let want = json!({"key": "caffeinate", "on": on, "asking": asking, "available": available});
     let mut model = core.model();
     let seen = tokio::time::timeout(PATIENCE, async {
         loop {
@@ -252,6 +257,51 @@ async fn an_upgrade_lets_go_of_the_switch() {
     a.let_go_of_the_switch();
     assert!(!keep.holding());
     assert!(!dir.join("busy/a").exists());
+    tokio::time::timeout(PATIENCE, a.stop())
+        .await
+        .expect("the core stops");
+}
+
+/// The keep-awake program fails to start: the core hears the machine can't be kept awake
+/// (a read with `available` false). A later read, with the program working again, holds
+/// again, which starts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_start_is_tried_again() {
+    let root = tempfile::Builder::new()
+        .prefix("moa")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = root.path().join("state/caffeinate");
+    let brain = TypicalBrain::new();
+    let keep = FakeKeepAwake::new(true);
+    let a = start(&brain, "a", &dir, &keep).await;
+    // The fixture's sessions work: it asks.
+    shows(&a, false, true).await;
+    keep.set_hold_fails(true);
+    let (conn, mut replies) = a.open_conn();
+    let on = Op::Caffeinate {
+        to: Some("on".into()),
+    };
+    a.send(conn, ReqId(1), CallerInfo::default(), on);
+    let (_, reply) = tokio::time::timeout(PATIENCE, replies.recv())
+        .await
+        .expect("an answer in time")
+        .expect("an answer");
+    assert_eq!(reply.expect("on").text, SAID_ON);
+    // The start failed: the core is told the machine can't be kept awake here.
+    shows_here(&a, true, false, false).await;
+    assert!(!keep.holding());
+    // The program starts again: the next read holds again, and it runs.
+    keep.set_hold_fails(false);
+    a.read_the_switch();
+    shows_here(&a, true, false, true).await;
+    let held = tokio::time::timeout(PATIENCE, async {
+        while !keep.holding() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(held.is_ok(), "{:?}", keep.said());
     tokio::time::timeout(PATIENCE, a.stop())
         .await
         .expect("the core stops");

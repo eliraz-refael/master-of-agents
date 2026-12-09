@@ -2,10 +2,11 @@
 //! folder every brain shares, `<state dir>/caffeinate/`, read and written here, and the
 //! keep-awake process, behind [`KeepAwake`].
 //!
-//! The folder holds `on` (the switch is on), `declined` ("not now" for this stretch of work)
-//! and `busy/<brain>` for each brain with working agents, holding its daemon's pid. A busy
-//! file whose pid isn't a live process is left over from a daemon that died: it counts as
-//! absent.
+//! The folder holds `on` (the switch is on; it holds `hand` when switched on by hand while
+//! nothing worked, until work starts), `declined` ("not now" for this stretch of work),
+//! `asked` (a brain has toasted the question this stretch) and `busy/<brain>` for each brain
+//! with working agents, holding its daemon's pid. A busy file whose pid isn't a live process
+//! is left over from a daemon that died: it counts as absent.
 
 use std::ffi::OsStr;
 use std::io;
@@ -25,7 +26,10 @@ use moa_platform::{Spawner, which};
 pub const REREAD: Duration = Duration::from_secs(30);
 
 const ON: &str = "on";
+/// What `on` holds when switched on by hand while nothing worked.
+const BY_HAND: &str = "hand";
 const DECLINED: &str = "declined";
+const ASKED: &str = "asked";
 const BUSY: &str = "busy";
 
 /// The process that keeps the machine awake while it runs.
@@ -159,13 +163,16 @@ impl Drop for SystemKeepAwake {
     }
 }
 
-/// The folder as it is now, seen by `brain`: whether `on` and `declined` are there, and
-/// whether another brain's busy file names a live process. `available` is left false: it is
-/// the [`KeepAwake`]'s to say.
+/// The folder as it is now, seen by `brain`: whether `on` (and its by-hand marker),
+/// `declined` and `asked` are there, and whether another brain's busy file names a live
+/// process. `available` is left false: it is the [`KeepAwake`]'s to say.
 pub fn read_shared(dir: &Path, brain: &str) -> Shared {
+    let on = std::fs::read_to_string(dir.join(ON));
     Shared {
-        on: dir.join(ON).exists(),
+        on: on.is_ok() || dir.join(ON).exists(),
+        on_by_hand: on.is_ok_and(|text| text.trim() == BY_HAND),
         declined: dir.join(DECLINED).exists(),
+        asked: dir.join(ASKED).exists(),
         others_busy: others_busy(&dir.join(BUSY), brain),
         available: false,
     }
@@ -218,7 +225,9 @@ pub fn write(
 ) -> io::Result<()> {
     let (path, text) = match file {
         CaffeinateFile::On => (dir.join(ON), String::new()),
+        CaffeinateFile::OnByHand => (dir.join(ON), format!("{BY_HAND}\n")),
         CaffeinateFile::Declined => (dir.join(DECLINED), String::new()),
+        CaffeinateFile::Asked => (dir.join(ASKED), String::new()),
         CaffeinateFile::Busy => (dir.join(BUSY).join(brain), format!("{pid}\n")),
     };
     if !present {
@@ -241,13 +250,13 @@ pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
-/// What a watch on the folder follows: `on`, `declined`, `busy`, and each busy file there
+/// What a watch on the folder follows: `on`, `declined`, `asked`, `busy`, and each busy file there
 /// now. On macOS a file added to `busy/` is heard through the folder's own change; Linux
 /// hears only the names it was given, so a brain's first busy file is heard at the next
 /// [`REREAD`].
 pub(crate) fn watched(dir: &Path) -> Vec<(PathBuf, std::ffi::OsString)> {
     let busy = dir.join(BUSY);
-    let mut entries: Vec<_> = [ON, DECLINED, BUSY]
+    let mut entries: Vec<_> = [ON, DECLINED, ASKED, BUSY]
         .into_iter()
         .map(|name| (dir.to_path_buf(), name.into()))
         .collect();
@@ -313,22 +322,32 @@ mod tests {
         write(&dir, CaffeinateFile::Busy, true, "here", me).unwrap();
         assert!(!read_shared(&dir, "here").others_busy);
         write(&dir, CaffeinateFile::Busy, true, "there", me).unwrap();
-        write(&dir, CaffeinateFile::On, true, "here", me).unwrap();
+        write(&dir, CaffeinateFile::OnByHand, true, "here", me).unwrap();
         write(&dir, CaffeinateFile::Declined, true, "here", me).unwrap();
+        write(&dir, CaffeinateFile::Asked, true, "here", me).unwrap();
         assert_eq!(
             read_shared(&dir, "here"),
             Shared {
                 on: true,
+                on_by_hand: true,
                 declined: true,
+                asked: true,
                 others_busy: true,
                 available: false
             }
         );
-        // Each goes again, a missing one too.
+        // A plain `on` over the marked one: the marker goes.
+        write(&dir, CaffeinateFile::On, true, "here", me).unwrap();
+        let read = read_shared(&dir, "here");
+        assert!(read.on && !read.on_by_hand, "{read:?}");
+        // Each goes again, a missing one too; removing a marked `on` removes `on`.
+        write(&dir, CaffeinateFile::OnByHand, true, "here", me).unwrap();
         write(&dir, CaffeinateFile::Busy, false, "there", me).unwrap();
         write(&dir, CaffeinateFile::Busy, false, "there", me).unwrap();
+        write(&dir, CaffeinateFile::OnByHand, false, "here", me).unwrap();
         write(&dir, CaffeinateFile::On, false, "here", me).unwrap();
         write(&dir, CaffeinateFile::Declined, false, "here", me).unwrap();
+        write(&dir, CaffeinateFile::Asked, false, "here", me).unwrap();
         assert_eq!(read_shared(&dir, "here"), Shared::default());
     }
 
