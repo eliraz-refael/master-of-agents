@@ -12,8 +12,9 @@
 //! - its store is a listed `kind = "claude"` account's;
 //! - its folder isn't under a hidden one (`[conversations] hide`), nor moa's own agents' (its
 //!   console's, in any brain: `<data>/<brain>/agent`), which are moa's, not the user's;
-//! - the account routes its folder to this brain ([`route`]), so a private brain never lists
-//!   work conversations, nor the other way round.
+//! - the account routes its folder to this brain ([`route`]), with the brain owning the
+//!   folder (else `default`) as the opener, so a private brain never lists work
+//!   conversations, nor the other way round, whatever the account's limits.
 //!
 //! One id found twice (one store under two paths, or two slots) is listed once, the newest.
 //! The `conversations` topic publishes the index, keyed by id, when it changes.
@@ -154,7 +155,10 @@ impl State {
             if moas.as_ref().is_some_and(|data| is_moas_own(data, &routed)) {
                 continue;
             }
-            match route(config, Some(&account), &routed, Some(brain)) {
+            // A listing has no opener: an account with no `brain` goes where the brain
+            // owning the folder would open it, else `default`, so no two brains list it.
+            let owner = config.brain_for_folder(&routed);
+            match route(config, Some(&account), &routed, owner.as_ref()) {
                 Route::Brain(b) if b == *brain => {}
                 _ => continue,
             }

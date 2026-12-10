@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::config::{Config, ConversationsConfig};
+use moa_core::config::{BrainName, Config, ConversationsConfig};
 use moa_core::conversations::{Found, IndexRow, SCAN_EVERY_MS, find, search};
 use moa_core::effect::{Effect, Input, Publish, TimerKey, handle_checked};
 use moa_core::model::{
@@ -307,6 +307,45 @@ fn only_this_brains_accounts_and_folders_are_listed() {
             session: None,
         }
     );
+}
+
+/// An account with no `brain` belongs to whichever brain opens it, and the index has no
+/// opener: each conversation is listed once, in the brain that owns its folder, else in
+/// `default`. Neither brain lists the other's.
+#[test]
+fn an_open_accounts_conversations_are_listed_by_the_brain_owning_their_folder() {
+    const TWO: &str = r#"
+[brains.default]
+
+[brains.work]
+folders = ["/office"]
+
+[accounts.acct-o]
+kind = "claude"
+store = "~/.claude-o"
+"#;
+    let listed = |brain: &str| {
+        let b = TypicalBrain::new();
+        let config = Config::parse(TWO, &b.home).unwrap();
+        let name = BrainName::parse(brain).unwrap();
+        let mut st = State::new(name, config).with_deps(deps(&b));
+        handle_checked(&mut st, Input::Startup(Box::new(b.snapshot())), b.now());
+        let o = store(&b, ".claude-o");
+        told(
+            &b,
+            &mut st,
+            vec![
+                found(&o, "office", "/office/q", "t", 1),
+                found(&o, "home", "/p/x", "t", 2),
+            ],
+        );
+        st.conversation_index()
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("default"), ["home"]);
+    assert_eq!(listed("work"), ["office"]);
 }
 
 #[test]
