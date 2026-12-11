@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::config::{Config, ConversationsConfig};
+use moa_core::config::{BrainName, Config, ConversationsConfig};
 use moa_core::conversations::{Found, IndexRow, SCAN_EVERY_MS, find, search};
 use moa_core::effect::{Effect, Input, Publish, TimerKey, handle_checked};
 use moa_core::model::{
@@ -307,6 +307,55 @@ fn only_this_brains_accounts_and_folders_are_listed() {
             session: None,
         }
     );
+}
+
+/// An account with no `brain` belongs to whichever brain opens it, and a listing has no
+/// opener: as the hook routes a session started outside moa, its conversations are
+/// `default`'s, whichever brain owns the folder. Another brain lists one only when it has a
+/// session on it.
+#[test]
+fn an_open_accounts_conversations_are_defaults_unless_another_brain_holds_them() {
+    const TWO: &str = r#"
+[brains.default]
+
+[brains.work]
+folders = ["/office"]
+
+[accounts.acct-o]
+kind = "claude"
+store = "~/.claude-o"
+"#;
+    let listed = |brain: &str| {
+        let b = TypicalBrain::new();
+        let snap = b.snapshot();
+        let held = snap
+            .conversations
+            .iter()
+            .find(|c| c.agent_kind == AgentKind::Claude)
+            .map(|c| c.conversation_id.clone())
+            .expect("the typical brain has a Claude conversation");
+        let config = Config::parse(TWO, &b.home).unwrap();
+        let name = BrainName::parse(brain).unwrap();
+        let mut st = State::new(name, config).with_deps(deps(&b));
+        handle_checked(&mut st, Input::Startup(Box::new(snap)), b.now());
+        let o = store(&b, ".claude-o");
+        told(
+            &b,
+            &mut st,
+            vec![
+                found(&o, &held, "/office/held", "t", 3),
+                found(&o, "office", "/office/q", "t", 1),
+                found(&o, "home", "/p/x", "t", 2),
+            ],
+        );
+        let rows = st.conversation_index();
+        rows.into_iter()
+            .map(|r| if r.id == held { "held".into() } else { r.id })
+            .collect::<Vec<_>>()
+    };
+    // The typical brain's sessions are loaded into each, so each holds `held`.
+    assert_eq!(listed("default"), ["held", "home", "office"]);
+    assert_eq!(listed("work"), ["held"]);
 }
 
 #[test]

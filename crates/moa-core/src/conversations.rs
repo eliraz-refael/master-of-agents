@@ -12,8 +12,10 @@
 //! - its store is a listed `kind = "claude"` account's;
 //! - its folder isn't under a hidden one (`[conversations] hide`), nor moa's own agents' (its
 //!   console's, in any brain: `<data>/<brain>/agent`), which are moa's, not the user's;
-//! - the account routes its folder to this brain ([`route`]), so a private brain never lists
-//!   work conversations, nor the other way round.
+//! - this brain has a session on it, or the account routes its folder to this brain
+//!   ([`route`]) with no opener, as the hook routes a session started outside moa: so a
+//!   private brain never lists work conversations, nor the other way round, and an account
+//!   with no `brain` is listed by `default` alone.
 //!
 //! One id found twice (one store under two paths, or two slots) is listed once, the newest.
 //! The `conversations` topic publishes the index, keyed by id, when it changes.
@@ -154,9 +156,17 @@ impl State {
             if moas.as_ref().is_some_and(|data| is_moas_own(data, &routed)) {
                 continue;
             }
-            match route(config, Some(&account), &routed, Some(brain)) {
-                Route::Brain(b) if b == *brain => {}
-                _ => continue,
+            // A conversation this brain has a session on is its own. Any other is routed as
+            // the hook routes a session started outside moa, with no opener: an account with
+            // no `brain` goes to `default`, so no two brains list it.
+            let held = self
+                .conversation_of_agent(AgentKind::Claude, &f.id)
+                .is_some();
+            if !held {
+                match route(config, Some(&account), &routed, None) {
+                    Route::Brain(b) if b == *brain => {}
+                    _ => continue,
+                }
             }
             let wins = newest
                 .get(f.id.as_str())
