@@ -1210,7 +1210,8 @@ Tests may launch processes; the product may not (section 6.1).
 - Verifying on the supported tmux versions: `\n` escapes in `set-buffer`, a pane-title-change
   hook (for interrupts), `-l` on `display-message`, menu targeting.
 - Verifying Claude Code details at build time: `--plugin-dir` with hooks in an
-  injected plugin, exec-form hooks with `async`, `CLAUDE_ENV_FILE` from a plugin SessionStart
+  injected plugin (and that a `settings.json` `env` setting `CLAUDE_CODE_PLUGIN_DIRS` doesn't
+  push it out), exec-form hooks with `async`, `CLAUDE_ENV_FILE` from a plugin SessionStart
   hook, `--session-id` with `--name`.
 - Log format, error wording (one human line; say it the way people think), help text.
 - The Nix flake details, the home-manager module, and the launchd plist.

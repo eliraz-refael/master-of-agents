@@ -349,6 +349,20 @@ fn a_plugin_dir_is_no_prompt() {
     assert_eq!(calls[0].1["session_id"], ID1);
 }
 
+/// `--plugin-dir=X`, the one-word form, loads the plugin as `--plugin-dir X` does.
+#[test]
+fn a_plugin_dir_with_an_equals_sign_loads() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let out = rig
+        .bare(&[hook("SessionStart", json!({})), FakeStep::Exit])
+        .arg(format!("--plugin-dir={}", rig.plugin().display()))
+        .args(["--session-id", ID1])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["start"]);
+}
+
 /// The bug moa's `--plugin-dir` fixes: an account whose `settings.json` `env` sets
 /// `CLAUDE_CODE_PLUGIN_DIRS` to a folder of its own still runs the plugin moa passed on the
 /// command line, and its own plugin too.
