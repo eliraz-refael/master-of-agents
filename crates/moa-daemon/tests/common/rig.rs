@@ -345,16 +345,21 @@ impl Rig {
             format!("MOA_ROOT={}", root.display()),
             format!("MOA_SESSION={id}"),
             "MOA_BRAIN=default".to_string(),
-            format!("CLAUDE_CODE_PLUGIN_DIRS={}", plugin.display()),
         ];
         let (dir, claude) = (dir.to_string_lossy(), fake_claude());
         let mut args = vec!["new-window", "-d", "-t", "=moa:", "-c", &dir];
         for var in &env {
             args.extend(["-e", var]);
         }
-        let claude = claude.to_string_lossy();
+        let (claude, plugin) = (claude.to_string_lossy(), plugin.to_string_lossy());
         args.extend(["-P", "-F", "#{pane_id} #{pane_pid}"]);
-        args.extend([&*claude, "--session-id", conversation]);
+        args.extend([
+            &*claude,
+            "--plugin-dir",
+            &*plugin,
+            "--session-id",
+            conversation,
+        ]);
         let opened = self.tmux(&args);
         let (pane, pid) = opened.split_once(' ').expect("a pane and its pid");
         let tag = id.to_string();

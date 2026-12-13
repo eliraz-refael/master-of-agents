@@ -369,7 +369,7 @@ fn resume_sends_the_resume_window() {
         format!(
             "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n {TITLE} -c {home}/work/lantern \
              -t =moa: -e CLAUDE_CONFIG_DIR={home}/.claude-a -e MOA_SESSION={S} -e MOA_BRAIN=default \
-             -e CLAUDE_CODE_PLUGIN_DIRS={PLUGIN} /opt/claude --resume {C} --name {TITLE}"
+             /opt/claude --plugin-dir {PLUGIN} --resume {C} --name {TITLE}"
         )
     );
     assert_eq!(cmds[0].check(), Ok(()));
@@ -484,8 +484,8 @@ fn a_default_store_session_resumes() {
             format!(
                 "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n {TITLE} -c {home}/work/lantern \
                  -t =moa: -e MOA_SESSION={S} -e MOA_BRAIN=default \
-                 -e CLAUDE_CODE_PLUGIN_DIRS={PLUGIN} /usr/bin/env -u CLAUDE_CONFIG_DIR \
-                 /opt/claude-mine --resume {C} --name {TITLE}"
+                 /usr/bin/env -u CLAUDE_CONFIG_DIR \
+                 /opt/claude-mine --plugin-dir {PLUGIN} --resume {C} --name {TITLE}"
             ),
             "{recorded:?}"
         );

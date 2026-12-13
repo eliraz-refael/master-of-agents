@@ -145,7 +145,7 @@ Each is justified where it's described.
 | C6 | Session identity: a stable moa session id plus a history of conversation ids | 6.5, 6.7 |
 | C7 | tmux: one control client per brain, hooks and keys reach the daemon through a `display-message -c` mailbox; min tmux 3.4, tested on 3.8; keep the spike's socket names | 6.6 |
 | C8 | Hooks: exec-form `moa hook`, async except SessionStart, spool file when the daemon is down | 6.7 |
-| C9 | Tracking hooks reach moa-launched sessions through an injected plugin (`CLAUDE_CODE_PLUGIN_DIRS`), not per-account settings; per-account install is only for "every session knows moa" | 6.7, 6.10 |
+| C9 | Tracking hooks reach moa-launched sessions through an injected plugin (`--plugin-dir`), not per-account settings; per-account install is only for "every session knows moa" | 6.7, 6.10 |
 | C10 | Hook events: PermissionRequest for "needs you", StopFailure for errors, PostToolUse to clear "needs you", a quiet-timer for interrupts | 6.7 |
 | C11 | Multi-account resume: the recorded store's launcher; refuse rather than guess | 6.7 |
 | C12 | The central agent is hosted by the daemon over ACP (pinned crate and adapter, always drained, watchdog); the console is just a client | 6.11 |
@@ -474,8 +474,8 @@ no `--session-id`, id learned from SessionStart) (U8).
 
 **Launching** (open/resume): `new-window -d -P -F '#{pane_id}' -n <title> -c <cwd>` with an
 explicit env allow-list: `CLAUDE_CONFIG_DIR=<store>`, `MOA_SESSION=<moa id>`,
-`MOA_BRAIN=<brain>`, `CLAUDE_CODE_PLUGIN_DIRS=<plugin/session>`, `TERM` untouched; then the
-account's launcher (absolute path, resolved at setup; default `claude`) with
+`MOA_BRAIN=<brain>`, `TERM` untouched; then the account's launcher (absolute path, resolved
+at setup; default `claude`) with `--plugin-dir <plugin/session>` (absolute; C9), then
 `--session-id <uuid>` (fresh) or `--resume <conversation id>` (resume), plus `--name <title>`.
 Window names are titles cut to 24 columns. The daemon binds the pane from the reply.
 
@@ -494,8 +494,12 @@ against 96 ms for the spike's `track.sh` (R4 §3.2). `type: "http"` hooks (no ex
 optimisation; they lose events and show "hook error" notices when the daemon is down.
 
 **How hooks reach sessions [C9].** For sessions moa launches, the hooks come from a plugin
-dir moa generates and injects with `CLAUDE_CODE_PLUGIN_DIRS` (Claude Code ≥ 2.1.280): no
-per-account install, no settings edits, no env-var gating, works on any account (R3 §3). The
+dir moa generates and injects with the `--plugin-dir <dir>` flag: no per-account install, no
+settings edits, no env-var gating, works on any account (R3 §3). Not with the
+`CLAUDE_CODE_PLUGIN_DIRS` variable (Claude Code ≥ 2.1.280), as moa first did: an account's
+`settings.json` `env` can set that variable over the one moa passes, and then the plugin never
+loads and none of that account's sessions are tracked. Settings can't override a flag. Never
+both: one plugin loaded twice could run every hook twice. The
 per-account plugin install (section 6.10) is only for making sessions started *outside* moa
 aware of moa (skill + `moactl`), and it carries no tracking hooks, so untracked sessions don't
 pay a launch per event. Both plugins are named `moa`, so the injected one shadows the
@@ -1205,7 +1209,7 @@ Tests may launch processes; the product may not (section 6.1).
 - `moa-view` structures and the Markdown renderer's internals.
 - Verifying on the supported tmux versions: `\n` escapes in `set-buffer`, a pane-title-change
   hook (for interrupts), `-l` on `display-message`, menu targeting.
-- Verifying Claude Code details at build time: `CLAUDE_CODE_PLUGIN_DIRS` with hooks in an
+- Verifying Claude Code details at build time: `--plugin-dir` with hooks in an
   injected plugin, exec-form hooks with `async`, `CLAUDE_ENV_FILE` from a plugin SessionStart
   hook, `--session-id` with `--name`.
 - Log format, error wording (one human line; say it the way people think), help text.

@@ -258,8 +258,8 @@ fn panel_launch(paths: &Paths, exe: &Path) -> PanelLaunch {
     }
 }
 
-/// The plugin's folder as `CLAUDE_CODE_PLUGIN_DIRS` needs it: absolute, since Claude Code
-/// skips a relative entry without a word.
+/// The plugin's folder as sessions are started with it (`--plugin-dir`): absolute, since a
+/// session starts in its own folder, where a relative path would name nothing.
 fn session_plugin_dir(paths: &Paths) -> io::Result<PathBuf> {
     std::path::absolute(paths.session_plugin())
 }
