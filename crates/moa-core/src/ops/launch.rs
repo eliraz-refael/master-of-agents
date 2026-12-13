@@ -144,6 +144,10 @@ pub(crate) fn new_window(state: &State, conn: u64, spec: &LaunchSpec) -> Effect 
     // tmux expands `-n` and `-c` as formats: cut first, so a doubled `#` isn't split and
     // the name shows at most 24 characters, and is never the cockpit's `moa`. `-e` values
     // and the argv stay as they are.
+    // The session plugin goes in with `--plugin-dir`, not `CLAUDE_CODE_PLUGIN_DIRS`: an
+    // account's `settings.json` `env` can set that variable over ours, and the plugin
+    // (moa's tracking hooks) would never load. Never both: one plugin loaded twice could
+    // run every hook twice.
     let mut cmd = Cmd::new("new-window")
         .args(["-d", "-P", "-F", OPENED_FORMAT, "-n"])
         .arg(literal_format(&tab_name(spec.title)))
@@ -153,9 +157,9 @@ pub(crate) fn new_window(state: &State, conn: u64, spec: &LaunchSpec) -> Effect 
         .args(store_env)
         .args(env("MOA_SESSION", &spec.id.to_string()))
         .args(env("MOA_BRAIN", state.brain().as_str()))
-        .args(env("CLAUDE_CODE_PLUGIN_DIRS", &plugin))
         .args(prefix)
         .arg(spec.launcher.display().to_string())
+        .args(["--plugin-dir", plugin.as_str()])
         .args([flag, conv, "--name", spec.title]);
     if let Some(p) = spec.prompt.filter(|p| !p.is_empty()) {
         cmd = cmd.args(["--", p]);

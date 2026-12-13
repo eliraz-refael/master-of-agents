@@ -67,17 +67,46 @@ impl Rig {
         work
     }
 
+    /// The plugin [`Rig::new`] wrote.
+    fn plugin(&self) -> PathBuf {
+        self.dir.path().join("plugin")
+    }
+
+    /// fake-claude with the plugin, as moa starts Claude: `--plugin-dir <plugin>`, then `args`.
     fn command(&self, steps: &[FakeStep], args: &[&str]) -> Command {
+        let mut cmd = self.bare(steps);
+        cmd.arg("--plugin-dir").arg(self.plugin()).args(args);
+        cmd
+    }
+
+    /// fake-claude with no plugin and no arguments yet; `CLAUDE_CODE_PLUGIN_DIRS` unset.
+    fn bare(&self, steps: &[FakeStep]) -> Command {
         let work = self.work();
         write_script(&work, steps);
         let mut cmd = Command::new(fake_claude());
-        cmd.args(args)
-            .current_dir(&work)
+        cmd.current_dir(&work)
             .env_remove("FAKE_CLAUDE_SCRIPT")
-            .env("CLAUDE_CODE_PLUGIN_DIRS", self.dir.path().join("plugin"))
+            .env_remove("CLAUDE_CODE_PLUGIN_DIRS")
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("config"))
             .env("CALLS", self.dir.path().join("calls"));
         cmd
+    }
+
+    /// A second plugin, `other`, whose `SessionStart` runs the recorder tagged `other`; and
+    /// an account `settings.json` whose `env` points `CLAUDE_CODE_PLUGIN_DIRS` at it, as an
+    /// account that loads a plugin of its own that way does.
+    fn other_plugin_in_settings(&self) -> PathBuf {
+        let other = self.dir.path().join("other");
+        fs::create_dir_all(other.join("hooks")).unwrap();
+        let recorder = self.dir.path().join("recorder.sh");
+        let hook = json!({"type": "command", "command": recorder, "args": ["other"]});
+        let hooks = json!({"hooks": {"SessionStart": [{"hooks": [hook]}]}});
+        fs::write(other.join("hooks/hooks.json"), hooks.to_string()).unwrap();
+        let store = self.dir.path().join("config");
+        fs::create_dir_all(&store).unwrap();
+        let settings = json!({"env": {"CLAUDE_CODE_PLUGIN_DIRS": other}});
+        fs::write(store.join("settings.json"), settings.to_string()).unwrap();
+        other
     }
 
     fn run(&self, steps: &[FakeStep], args: &[&str]) -> Output {
@@ -301,6 +330,84 @@ fn a_prompt_argument_is_the_first_prompt() {
     assert_eq!(tags(&calls), ["prompt"]);
     assert_eq!(calls[0].1["prompt"], "light the Lantern");
     assert_eq!(calls[0].1["session_id"], ID2);
+}
+
+/// `--plugin-dir` takes the word after it: a folder, never the first prompt.
+#[test]
+fn a_plugin_dir_is_no_prompt() {
+    let rig = Rig::new(&[
+        ("SessionStart", None, "start", false),
+        ("UserPromptSubmit", None, "prompt", true),
+    ]);
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), FakeStep::Exit],
+        &["--session-id", ID1, "--name", "t"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let calls = rig.calls();
+    assert_eq!(tags(&calls), ["start"]);
+    assert_eq!(calls[0].1["session_id"], ID1);
+}
+
+/// `--plugin-dir=X`, the one-word form, loads the plugin as `--plugin-dir X` does.
+#[test]
+fn a_plugin_dir_with_an_equals_sign_loads() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let out = rig
+        .bare(&[hook("SessionStart", json!({})), FakeStep::Exit])
+        .arg(format!("--plugin-dir={}", rig.plugin().display()))
+        .args(["--session-id", ID1])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["start"]);
+}
+
+/// The bug moa's `--plugin-dir` fixes: an account whose `settings.json` `env` sets
+/// `CLAUDE_CODE_PLUGIN_DIRS` to a folder of its own still runs the plugin moa passed on the
+/// command line, and its own plugin too.
+#[test]
+fn an_accounts_settings_env_cannot_push_out_a_plugin_dir() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    rig.other_plugin_in_settings();
+    let out = rig.run(
+        &[hook("SessionStart", json!({})), FakeStep::Exit],
+        &["--session-id", ID1],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["start", "other"]);
+}
+
+/// What moa did before: the plugin in `CLAUDE_CODE_PLUGIN_DIRS` alone. The account's
+/// `settings.json` `env` sets that variable over the process's, as Claude Code does, and
+/// moa's plugin never runs.
+#[test]
+fn a_settings_env_overrides_the_plugin_variable() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    rig.other_plugin_in_settings();
+    let out = rig
+        .bare(&[hook("SessionStart", json!({})), FakeStep::Exit])
+        .args(["--session-id", ID1])
+        .env("CLAUDE_CODE_PLUGIN_DIRS", rig.plugin())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["other"]);
+}
+
+/// Without the account's override, the variable's plugin runs: the double reads it as
+/// Claude Code does.
+#[test]
+fn the_plugin_variable_alone_still_loads() {
+    let rig = Rig::new(&[("SessionStart", None, "start", false)]);
+    let out = rig
+        .bare(&[hook("SessionStart", json!({})), FakeStep::Exit])
+        .args(["--session-id", ID1])
+        .env("CLAUDE_CODE_PLUGIN_DIRS", rig.plugin())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tags(&rig.calls()), ["start"]);
 }
 
 /// R34: a real Claude has a transcript by its first hook, so fake-claude writes one line

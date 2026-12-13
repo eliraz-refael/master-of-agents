@@ -126,9 +126,12 @@ fn open_sends_one_new_window_with_the_env() {
         format!(
             "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n lantern -c {home}/private/lantern \
              -t =moa: -e CLAUDE_CONFIG_DIR={home}/.claude-a -e MOA_SESSION={id} -e MOA_BRAIN=default \
-             -e CLAUDE_CODE_PLUGIN_DIRS={PLUGIN} /opt/claude --session-id {conv} --name lantern"
+             /opt/claude --plugin-dir {PLUGIN} --session-id {conv} --name lantern"
         )
     );
+    // The plugin goes in as a flag, never through `CLAUDE_CODE_PLUGIN_DIRS`: an account's
+    // `settings.json` `env` can set that variable and push moa's plugin out.
+    assert!(!cmds[0].line().contains("CLAUDE_CODE_PLUGIN_DIRS"));
     assert_eq!(cmds[0].check(), Ok(()));
     // Nothing is answered yet: the reply waits for the pane.
     assert!(replies(&fx).is_empty(), "{fx:?}");
@@ -749,8 +752,8 @@ fn the_tab_name_and_folder_keep_their_hashes_literal() {
         format!(
             "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n 'fix ##S ##(x) aaaaaaaaaaa##' \
              -c '{home}/work/d##x##{{s}}' -t =moa: -e CLAUDE_CONFIG_DIR={home}/.claude-a \
-             -e MOA_SESSION={id} -e MOA_BRAIN=default -e CLAUDE_CODE_PLUGIN_DIRS={PLUGIN} \
-             /opt/claude --session-id {conv} --name 'fix #S #(x) aaaaaaaaaaa#b'"
+             -e MOA_SESSION={id} -e MOA_BRAIN=default \
+             /opt/claude --plugin-dir {PLUGIN} --session-id {conv} --name 'fix #S #(x) aaaaaaaaaaa#b'"
         )
     );
     assert_eq!(cmds[0].check(), Ok(()));
@@ -1022,8 +1025,8 @@ fn a_default_store_opens_with_the_variable_unset() {
         cmds[0].line(),
         format!(
             "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n lantern -c {home}/private/lantern \
-             -t =moa: -e MOA_SESSION={id} -e MOA_BRAIN=default -e CLAUDE_CODE_PLUGIN_DIRS={PLUGIN} \
-             /usr/bin/env -u CLAUDE_CONFIG_DIR /opt/claude --session-id {conv} --name lantern"
+             -t =moa: -e MOA_SESSION={id} -e MOA_BRAIN=default \
+             /usr/bin/env -u CLAUDE_CONFIG_DIR /opt/claude --plugin-dir {PLUGIN} --session-id {conv} --name lantern"
         )
     );
     assert!(!cmds[0].line().contains("CLAUDE_CONFIG_DIR="));

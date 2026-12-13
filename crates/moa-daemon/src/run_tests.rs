@@ -226,8 +226,8 @@ async fn an_actor_failure_is_published_as_an_error_event() {
     assert_eq!(message, "accept loop stopped and was restarted");
 }
 
-/// `CLAUDE_CODE_PLUGIN_DIRS` skips a relative entry, so the plugin's folder is made
-/// absolute even under a relative home.
+/// A session starts in its own folder, where a relative `--plugin-dir` names nothing, so
+/// the plugin's folder is made absolute even under a relative home.
 #[test]
 fn the_plugin_dir_handed_to_sessions_is_absolute() {
     let relative = Paths::from_vars(None, Some("rel/home".into()), 501).unwrap();

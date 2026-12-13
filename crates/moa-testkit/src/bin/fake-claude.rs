@@ -1,14 +1,17 @@
 //! A stand-in for the `claude` binary: it runs the hooks of the injected plugin the way Claude
-//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Before them it
-//! runs its account's own hooks, the store's `settings.json` ones, as Claude runs a
-//! shell-form hook (the spike's `# moa-spike` tracker is one): through `/bin/sh -c`, payload
-//! on stdin, killed at its `timeout`. The store's `env` is the session's: every hook and every
-//! `Run` gets it. Its conversation id is `--session-id` or `--resume`'s, else the one in
-//! `.fake-claude.id` in its folder (the spike's `moactl open` passes none). Like Claude, it
-//! has a transcript for a conversation by its first hook: one line, written only inside the
-//! temp dir (R34). A script that answers asks ([`FakeStep::Answer`]) reads its pane's input
-//! as Claude's prompt box does: raw, with bracketed paste on. A `Run` runs a command from the
-//! pane, as Claude's Bash tool runs `moactl`.
+//! Code does (exec form, payload on stdin), driven by a script of `FakeStep`s. Its plugins
+//! are each `--plugin-dir`'s, then each `CLAUDE_CODE_PLUGIN_DIRS` entry's inside the temp
+//! dir; the store's `env` sets that variable over the process's, as Claude Code's settings
+//! do. Before them it runs its account's own hooks, the store's `settings.json` ones, as
+//! Claude runs a shell-form hook (the spike's `# moa-spike` tracker is one): through
+//! `/bin/sh -c`, payload on stdin, killed at its `timeout`. The store's `env` is the
+//! session's: every hook and every `Run` gets it. Its conversation id is `--session-id` or
+//! `--resume`'s, else the one in `.fake-claude.id` in its folder (the spike's `moactl open`
+//! passes none). Like Claude, it has a transcript for a conversation by its first hook: one
+//! line, written only inside the temp dir (R34). A script that answers asks
+//! ([`FakeStep::Answer`]) reads its pane's input as Claude's prompt box does: raw, with
+//! bracketed paste on. A `Run` runs a command from the pane, as Claude's Bash tool runs
+//! `moactl`.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -58,10 +61,11 @@ fn main() {
     };
     let store = store();
     let settings = load_settings(&store);
+    let env = settings_env(&settings);
     let mut fake = Fake {
         session_id,
-        hooks: load_hooks(),
-        env: settings_env(&settings),
+        hooks: load_hooks(&args.plugin_dirs, &env),
+        env,
         settings: settings.get("hooks").cloned().unwrap_or_else(|| json!({})),
         cwd,
         store,
@@ -168,12 +172,16 @@ struct Args {
     /// The id came from `--resume`.
     resumed: bool,
     prompt: Option<String>,
+    /// Each `--plugin-dir`, in order.
+    plugin_dirs: Vec<PathBuf>,
 }
 
-/// The conversation id (`--session-id` or `--resume`) and the positional prompt; Claude's other
-/// flags are accepted and ignored.
+/// The conversation id (`--session-id` or `--resume`), the plugin folders (`--plugin-dir X`
+/// or `--plugin-dir=X`, repeatable) and the positional prompt; Claude's other flags are
+/// accepted and ignored.
 fn parse_args(args: impl Iterator<Item = String>) -> Args {
     let (mut id, mut resumed, mut prompt) = (String::new(), false, None);
+    let mut plugin_dirs = Vec::new();
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -184,11 +192,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Args {
             "--name" => {
                 args.next();
             }
+            "--plugin-dir" => plugin_dirs.extend(args.next().map(PathBuf::from)),
             "--" => {
                 prompt = args.next();
                 break;
             }
-            _ if arg.starts_with("--") => {}
+            _ if arg.starts_with("--") => {
+                if let Some(dir) = arg.strip_prefix("--plugin-dir=") {
+                    plugin_dirs.push(PathBuf::from(dir));
+                }
+            }
             _ => prompt = Some(arg),
         }
     }
@@ -196,6 +209,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Args {
         id,
         resumed,
         prompt,
+        plugin_dirs,
     }
 }
 
@@ -282,17 +296,42 @@ fn load_script() -> Vec<FakeStep> {
         .collect()
 }
 
-/// `hooks/hooks.json` of the first `CLAUDE_CODE_PLUGIN_DIRS` entry, or no hooks at all.
-fn load_hooks() -> Value {
-    let dirs = std::env::var("CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
-    let Some(dir) = dirs.split(':').find(|d| !d.is_empty()) else {
-        return json!({});
-    };
-    let text = fs::read_to_string(Path::new(dir).join("hooks/hooks.json")).unwrap_or_default();
-    serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|v| v.get("hooks").cloned())
-        .unwrap_or_else(|| json!({}))
+/// The hooks of every plugin the session loads, each event's in plugin order: each
+/// `--plugin-dir` (`flags`), then each `CLAUDE_CODE_PLUGIN_DIRS` entry. The store's `env`
+/// (`settings_env`) sets that variable over the process's, as Claude Code does; its entries
+/// count only inside the temp dir, so a developer's own plugins never run in a test.
+fn load_hooks(flags: &[PathBuf], settings_env: &[(String, String)]) -> Value {
+    let var = settings_env
+        .iter()
+        .find(|(k, _)| k == "CLAUDE_CODE_PLUGIN_DIRS")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("CLAUDE_CODE_PLUGIN_DIRS").ok())
+        .unwrap_or_default();
+    let listed = var
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .filter(|d| in_temp(d));
+    let mut all = Map::new();
+    for dir in flags.iter().cloned().chain(listed) {
+        let text = fs::read_to_string(dir.join("hooks/hooks.json")).unwrap_or_default();
+        let hooks = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|mut v| v.get_mut("hooks").map(Value::take));
+        let Some(Value::Object(events)) = hooks else {
+            continue;
+        };
+        for (event, entries) in events {
+            let Value::Array(entries) = entries else {
+                continue;
+            };
+            let slot = all.entry(event).or_insert_with(|| json!([]));
+            if let Value::Array(list) = slot {
+                list.extend(entries);
+            }
+        }
+    }
+    Value::Object(all)
 }
 
 impl Fake {
