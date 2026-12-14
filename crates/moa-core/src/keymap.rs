@@ -211,7 +211,7 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
                 "Space",
                 "The full menu",
                 "the full menu (or Ctrl-a twice): every key here by name, with new session, \
-                 layouts and repair",
+                 the layouts menu and repair",
                 Does::Menu,
             ),
             plain(

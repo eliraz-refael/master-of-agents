@@ -279,9 +279,10 @@ fn only_moas_prompt_shape_is_allowed() {
 
 /// `Cmd::menu` builds the one `display-menu` moa sends (the layouts menu), and the check takes
 /// no other: a menu runs its picked entry's command, and expands its title, labels and
-/// commands as formats, where `#(…)` runs a shell. Its target is a session's id alone. So each entry may only send a `moa:` line
-/// back to a control client, literally, and every `#` must be doubled, but before `[`, which
-/// tmux's format expansion leaves as it is (as a real tmux showed).
+/// commands as formats, where `#(…)` runs a shell. Its target is a session's id alone. So
+/// each entry may only send a `moa:` line back to a control client, literally, and every `#`
+/// must be doubled, but before `[`, which tmux's format expansion leaves as it is (as a real
+/// tmux showed).
 #[test]
 fn only_moas_menu_shape_is_allowed() {
     let (client, ctl) = (

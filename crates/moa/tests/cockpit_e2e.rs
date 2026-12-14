@@ -11,6 +11,7 @@ use std::fs;
 use std::process::Command;
 
 use moa_core::layout::{Axis, Leaf, Node, parse, presets};
+use moa_core::tmux::mailbox::KeyAction;
 use moa_platform::pid_alive;
 use moa_testkit::{TempBrain, Terminal, wait_for};
 
@@ -332,7 +333,8 @@ fn a_layout_switch_moves_panes_and_starts_nothing() {
 /// Your own layouts, from `layouts.json` written while moa runs: the layouts menu
 /// (`Ctrl-a L`) lists them after the presets and applies the one picked, a name tmux would
 /// read as quotes, a format or a command break among them; `Ctrl-a 5` applies the first;
-/// `Ctrl-a 7`, with only two, says there is none there.
+/// `Ctrl-a 7`, with only two, says there is none there. The main menu's `Layouts…` opens it
+/// too.
 #[test]
 fn the_layouts_menu_and_keys_reach_your_own_layouts() {
     let r = rig();
@@ -366,6 +368,14 @@ fn the_layouts_menu_and_keys_reach_your_own_layouts() {
 
     r.key("7");
     r.says("no layout on 7");
+
+    // From the main menu: its `Layouts…` closes it, and the layouts menu opens in its place.
+    r.key(" ");
+    screen_shows(&r.term, &[KeyAction::Layouts.label()], true);
+    r.term.press(KeyAction::Layouts.key().as_bytes());
+    screen_shows(&r.term, &["● mine"], true);
+    r.term.press(ESC);
+    screen_shows(&r.term, &["● mine", KeyAction::Layouts.label()], false);
 }
 
 #[test]

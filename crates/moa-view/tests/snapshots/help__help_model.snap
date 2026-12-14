@@ -37,7 +37,7 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  9      [text]switch to your fifth own layout
 [head]  r      [text]restart any of moa's panels that stopped
 [head]  Space  [text]the full menu (or Ctrl-a twice): every key here by name, with new
-[text]         [text]session, layouts and repair
+[text]         [text]session, the layouts menu and repair
 [head]  ←↑↓→   [text]move to the panel or split that way (or h j k l); tap more arrows right
 [text]         [text]after to keep moving
 [head]  [      [text]the previous tab

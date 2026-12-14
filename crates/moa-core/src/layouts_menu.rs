@@ -28,10 +28,12 @@ pub(crate) fn open(state: &mut State, session: TmuxSessionId, client: ClientName
     let mut fx: Vec<Effect> = refreshed(state).into_iter().collect();
     let current = current_layout(state);
     let mut items = Vec::new();
+    let mut past_presets = false;
     for (name, key) in menu_order(state.layouts.names()) {
         // Your own follow the presets, after a line.
-        if !PRESET_KEYS.contains(&name) && !items.contains(&MenuItem::Separator) {
+        if !past_presets && !PRESET_KEYS.contains(&name) {
             items.push(MenuItem::Separator);
+            past_presets = true;
         }
         let mark = if name == current { "●" } else { " " };
         items.push(MenuItem::Pick {

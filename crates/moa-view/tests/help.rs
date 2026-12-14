@@ -186,19 +186,30 @@ fn help_numbers_your_own_layouts_5_to_9() {
         .map(|(i, name)| layout_row(name, i, &["console"]))
         .collect();
     data.replace(Topic::Layouts, rows);
-    let lines = texts(&data, &ctx, 200);
+    // At 80 columns some keys' words wrap.
+    let lines = texts(&data, &ctx, 80);
     let at = lines.iter().position(|l| l == "Layouts").unwrap();
     assert_eq!(lines[at + 5], "    5 mine: console");
     assert_eq!(lines[at + 6], "    6 other: console");
 
+    // A key's row starts with its key, two columns in; a wrapped row's rest starts further
+    // in, under the words.
     let keys_end = lines.iter().position(String::is_empty).unwrap();
     let keys: Vec<&str> = lines[1..keys_end]
         .iter()
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter(|l| !l.starts_with(' '))
         .filter_map(|l| l.split_whitespace().next())
         .collect();
     for key in ["L", "5", "9"] {
         assert!(keys.contains(&key), "{key} in {keys:?}");
     }
+    let table: Vec<&str> = ctrl_a(Form::Popup)
+        .into_iter()
+        .flatten()
+        .map(|b| b.key)
+        .collect();
+    assert_eq!(keys, table);
 }
 
 /// A word too long for its line is broken where the line ends, never split by a space, at a
