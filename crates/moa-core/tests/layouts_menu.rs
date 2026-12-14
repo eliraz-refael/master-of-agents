@@ -143,11 +143,11 @@ fn the_menu(fx: &[Effect]) -> Cmd {
 fn entries(menu: &Cmd) -> Vec<Option<(String, String, String)>> {
     let argv = menu.argv();
     assert_eq!(
-        argv[..8],
-        ["-c", TTY, "-T", TITLE, "-x", "C", "-y", "C"],
+        argv[..9],
+        ["-c", TTY, "-T", TITLE, "-x", "C", "-y", "C", "--"],
         "{argv:?}"
     );
-    let mut rest = argv[8..].iter();
+    let mut rest = argv[9..].iter();
     let mut out = Vec::new();
     while let Some(label) = rest.next() {
         if label.is_empty() {
@@ -266,7 +266,7 @@ fn ctrl_a_l_opens_a_menu_of_every_layout_on_the_pressing_client() {
     // 'moa:layout …'`.
     assert_eq!(
         menu.line(),
-        "display-menu -c /dev/ttys1 -T '#[align=centre fg=#88c0d0 bold] layouts ' -x C -y C \
+        "display-menu -c /dev/ttys1 -T '#[align=centre fg=#88c0d0 bold] layouts ' -x C -y C -- \
          '● cockpit' 1 'display-message -c client-9 -l '\\''moa:layout cockpit $0 /dev/ttys1'\\''' \
          '  focus' 2 'display-message -c client-9 -l '\\''moa:layout focus $0 /dev/ttys1'\\''' \
          '  classic' 3 'display-message -c client-9 -l '\\''moa:layout classic $0 /dev/ttys1'\\''' \
@@ -312,7 +312,7 @@ fn the_menu_marks_the_current_layout() {
 ///    then drawn as styled text, where a run of `#` is half as many and `#[` starts a style:
 ///    so a label's `#` is doubled once more (`####`, or `##[` for `#[`).
 /// 1. tmux's parser reads the `display-menu` moa sends: each label and command one quoted
-///    word (`quote`, by `Cmd::line`).
+///    word (`quote`, by `Cmd::line`), after `--`, so no label is read as a flag.
 ///
 /// A real tmux (3.8) showed these names in the menu as they are, and sent them back byte for
 /// byte.

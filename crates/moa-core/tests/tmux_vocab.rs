@@ -320,6 +320,7 @@ fn only_moas_menu_shape_is_allowed() {
             "C",
             "-y",
             "C",
+            "--",
             "● a####(id)",
             "1",
             "display-message -c client-9 -l 'moa:layout a##(id) $0 /dev/pts/3'",
@@ -342,8 +343,11 @@ fn only_moas_menu_shape_is_allowed() {
             .args(items.iter().copied())
             .check()
     };
-    let head = ["-c", "c", "-T", title, "-x", "C", "-y", "C"];
+    let head = ["-c", "c", "-T", title, "-x", "C", "-y", "C", "--"];
     assert_eq!(check(&head, &["a", "1", command]), Ok(()));
+    // After `--`, a label that starts with `-` is an entry, which tmux greys.
+    assert_eq!(check(&head, &["-T", "1", command]), Ok(()));
+    assert_eq!(check(&head, &["a", "Z", command]), Ok(()));
     assert_eq!(
         check(&head, &["a", "", command, "", "b##", "2", command]),
         Ok(())
@@ -388,19 +392,35 @@ fn only_moas_menu_shape_is_allowed() {
             "1",
             "display-message -c client-9 -l 'moa:layout ###{x} $0 c'",
         ],
+        // A key that would run a shell had `-T` been read as a flag (without `--`, as the
+        // head below checks).
+        &["-T", "#(touch /tmp/pwned)", command],
+        &["-x", "#(x)", command],
+        // A key that isn't one character, a letter or a digit.
+        &["a", "#(x)", command],
+        &["a", "12", command],
+        &["a", "-", command],
     ] {
         assert_eq!(check(&head, items), shape, "{items:?}");
     }
     for head in [
-        &["-T", title, "-x", "C", "-y", "C"][..],
-        &["-c", "", "-T", title, "-x", "C", "-y", "C"],
-        &["-c", "c", "-x", "C", "-y", "C"],
-        &["-c", "c", "-T", "#(id)", "-x", "C", "-y", "C"],
-        &["-c", "c", "-T", "x", "-x", "C", "-y", "C"],
-        &["-c", "c", "-T", title, "-x", "C", "-y", "C", "-O"],
-        &["-O", "-c", "c", "-T", title, "-x", "C", "-y", "C"],
+        &["-T", title, "-x", "C", "-y", "C", "--"][..],
+        &["-c", "", "-T", title, "-x", "C", "-y", "C", "--"],
+        &["-c", "c", "-x", "C", "-y", "C", "--"],
+        &["-c", "c", "-T", "#(id)", "-x", "C", "-y", "C", "--"],
+        &["-c", "c", "-T", "x", "-x", "C", "-y", "C", "--"],
+        &["-c", "c", "-T", title, "-x", "C", "-y", "C", "-O", "--"],
+        &["-O", "-c", "c", "-T", title, "-x", "C", "-y", "C", "--"],
+        // No `--`: a first label `-T` would be a flag, and its value, expanded, runs a shell
+        // (as a real tmux showed).
+        &["-c", "c", "-T", title, "-x", "C", "-y", "C"],
     ] {
         assert_eq!(check(head, &["a", "1", command]), shape, "{head:?}");
+        assert_eq!(
+            check(head, &["-T", "#(touch /tmp/pwned)", command]),
+            shape,
+            "{head:?}"
+        );
     }
 }
 

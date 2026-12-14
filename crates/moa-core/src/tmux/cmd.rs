@@ -81,8 +81,8 @@ const CHAIN: &str = "chain";
 pub enum MenuItem {
     /// A line between entries.
     Separator,
-    /// An entry showing `label`, picked with `key` (`None`: by the arrows alone), which sends
-    /// `message`, a `moa:` line, back to moa's control client.
+    /// An entry showing `label`, picked with `key`, one letter or digit (`None`: by the
+    /// arrows alone), which sends `message`, a `moa:` line, back to moa's control client.
     Pick {
         label: String,
         key: Option<String>,
@@ -157,9 +157,11 @@ impl Cmd {
     ///    ([`menu_literal`]). It then draws the title and labels as styled text, where a run
     ///    of `#` is half as many and `#[` starts a style: their `#` are doubled first
     ///    ([`literal_format`]).
-    /// 1. tmux's parser reads this command: each argument one word ([`Cmd::line`]).
+    /// 1. tmux's parser reads this command: each argument one word ([`Cmd::line`]). `--` ends
+    ///    its flags, so no label is read as one: a flag's value is expanded as a format.
     ///
-    /// A label that starts with `-` shows greyed and can't be picked, as tmux has it.
+    /// A label that starts with `-`, the first one too, shows greyed and can't be picked, as
+    /// tmux has it.
     pub fn menu(client: &ClientName, title: &str, items: &[MenuItem], ctl: &ClientName) -> Cmd {
         let drawn = |text: &str| menu_literal(&literal_format(text));
         let mut cmd = Cmd::new("display-menu").args([
@@ -171,6 +173,7 @@ impl Cmd {
             "C".to_string(),
             "-y".to_string(),
             "C".to_string(),
+            "--".to_string(),
         ]);
         for item in items {
             cmd = match item {
@@ -666,17 +669,24 @@ fn check_prompt(args: &[String]) -> Result<(), Refused> {
 }
 
 /// `display-menu` only as [`Cmd::menu`] builds it: `-c` with a client, `-T` with a title in
-/// moa's menu style, `-x C -y C`, then at least one entry, each a separator (`""`) or a
-/// label, a key and a command that sends a `moa:` line to a control client, literally. The
-/// title, labels and commands expand to themselves ([`is_menu_literal`]): the menu expands
-/// them as formats, where `#(…)` runs a shell.
+/// moa's menu style, `-x C -y C`, `--`, then at least one entry, each a separator (`""`) or a
+/// label, a key (none, or one letter or digit) and a command that sends a `moa:` line to a
+/// control client, literally. The title, labels and commands expand to themselves
+/// ([`is_menu_literal`]): the menu expands them as formats, where `#(…)` runs a shell. `--`
+/// keeps a label from being read as a flag, whose value would be expanded too.
 fn check_menu(args: &[String]) -> Result<(), Refused> {
     let refused = Err(Refused(MENU));
-    let [c, client, t, title, x, xc, y, yc, items @ ..] = args else {
+    let [c, client, t, title, x, xc, y, yc, dashes, items @ ..] = args else {
         return refused;
     };
     let mut items = items;
-    let head = c == "-c" && t == "-T" && x == "-x" && xc == "C" && y == "-y" && yc == "C";
+    let head = c == "-c"
+        && t == "-T"
+        && x == "-x"
+        && xc == "C"
+        && y == "-y"
+        && yc == "C"
+        && dashes == "--";
     let title_ok = title
         .strip_prefix(MENU_TITLE_STYLE)
         .is_some_and(is_menu_literal);
@@ -686,13 +696,20 @@ fn check_menu(args: &[String]) -> Result<(), Refused> {
     while let [label, rest @ ..] = items {
         items = match rest {
             _ if label.is_empty() => rest,
-            [_key, command, rest @ ..] if is_menu_literal(label) && is_menu_command(command) => {
+            [key, command, rest @ ..]
+                if is_menu_literal(label) && is_menu_key(key) && is_menu_command(command) =>
+            {
                 rest
             }
             _ => return refused,
         };
     }
     Ok(())
+}
+
+/// A menu entry's key: none (`""`), or one ASCII letter or digit.
+fn is_menu_key(key: &str) -> bool {
+    key.is_empty() || (key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// `s` written so a menu's format expansion gives it back: each run of `#` doubled, as
