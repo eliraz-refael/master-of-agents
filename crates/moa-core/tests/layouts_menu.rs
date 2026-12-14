@@ -373,7 +373,21 @@ fn no_own_layouts_means_no_separator() {
     );
 }
 
-/// Ten own layouts are all listed; past the ninth key there is no shortcut (`''`).
+/// A hand-written name `layout.set` wouldn't save (a space, a newline) can't come back in a
+/// `moa:layout` line: the menu leaves it out and still opens, and its digit still applies it.
+#[test]
+fn a_name_that_is_not_one_word_is_left_out_of_the_menu() {
+    let file = r#"{"layouts": {"two words": {"panel": "console"}, "a\nb": {"panel": "tree"},
+        "mine": {"panel": "plan"}}}"#;
+    let mut st = up(Some(file));
+    let menu = the_menu(&key(&mut st, "layouts"));
+    assert_eq!(entries(&menu)[4..], [None, entry("  mine", "7", "mine")]);
+    let fx = key(&mut st, "layout-5");
+    let (_, done) = switched(&mut st, &fx);
+    assert_eq!(notices(&done), ["moa: layout two words applied"]);
+}
+
+/// Six own layouts are all listed; past the ninth key there is no shortcut (`''`).
 #[test]
 fn own_layouts_past_the_ninth_are_listed_without_a_shortcut() {
     let names: Vec<String> = (0..6).map(|i| format!("own{i}")).collect();

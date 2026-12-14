@@ -445,9 +445,11 @@ pub fn current_layout(state: &State) -> String {
 /// Every layout of `names` in the layouts menu's order, each with its `Ctrl-a` digit: the
 /// presets among them in [`PRESET_KEYS`] order with `1` to `4`, then your own (every other
 /// name, a file's own `focus` being the preset's) in the order given, the first five with `5`
-/// to `9` and the rest with none.
+/// to `9` and the rest with none. A hand-written entry named `""` is left out: it can't be
+/// applied ([`LayoutError::NoName`]), and the `layouts` topic has no row for it, so it takes
+/// no digit from a layout that can.
 pub fn menu_order<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, Option<u8>)> {
-    let names: Vec<&str> = names.into_iter().collect();
+    let names: Vec<&str> = names.into_iter().filter(|n| !n.is_empty()).collect();
     let presets = PRESET_KEYS
         .iter()
         .zip(1..)
@@ -503,6 +505,14 @@ mod tests {
             ]
         );
         assert_eq!(order.iter().filter(|(n, _)| *n == "focus").count(), 1);
+    }
+
+    /// A hand-written entry named `""` can't be applied and help has no row for it: it takes
+    /// no digit, so `5` is the same layout by the key and in help.
+    #[test]
+    fn an_entry_with_no_name_takes_no_digit() {
+        let names = ["cockpit", "focus", "classic", "triage", "", "mine"];
+        assert_eq!(menu_order(names)[4..], [("mine", Some(5))]);
     }
 
     #[test]

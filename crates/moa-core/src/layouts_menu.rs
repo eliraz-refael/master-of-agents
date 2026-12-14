@@ -1,12 +1,13 @@
 //! `Ctrl-a L`: every layout in a tmux menu on the client that pressed it, built when asked,
 //! as `layouts.json` changes while moa runs. The presets come first with `1` to `4`, then a
 //! separator and your own with `5` to `9` (`layout::menu_order`); the current one is marked
-//! `●`. An entry carries its layout's name, never a position, and sends
+//! `●`. A hand-written name that isn't one word is left out (the digit keys still reach it).
+//! An entry carries its layout's name, never a position, and sends
 //! `moa:layout NAME SESSION CLIENT` back when picked, which applies it as `layout.apply` does.
 
 use crate::cockpit::run::switch;
 use crate::effect::Effect;
-use crate::layout::{PRESET_KEYS, current_layout, menu_order};
+use crate::layout::{PRESET_KEYS, check_name, current_layout, menu_order};
 use crate::ops::layout::refreshed;
 use crate::ops::term::Tell;
 use crate::state::State;
@@ -30,6 +31,13 @@ pub(crate) fn open(state: &mut State, session: TmuxSessionId, client: ClientName
     let mut items = Vec::new();
     let mut past_presets = false;
     for (name, key) in menu_order(state.layouts.names()) {
+        // A hand-written name `layout.set` wouldn't save (a space or a control character in
+        // it) can't come back in a `moa:layout` line, whose name is one word, and a newline
+        // in it would have the whole menu refused: it is left out, and keeps its digit
+        // (`Ctrl-a 5` to `9` and `moa layout apply` still reach it).
+        if check_name(name).is_err() {
+            continue;
+        }
         // Your own follow the presets, after a line.
         if !past_presets && !PRESET_KEYS.contains(&name) {
             items.push(MenuItem::Separator);
