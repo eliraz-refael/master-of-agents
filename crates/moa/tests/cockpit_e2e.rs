@@ -329,6 +329,45 @@ fn a_layout_switch_moves_panes_and_starts_nothing() {
     assert_eq!(r.panel_pids(), pids, "a panel was restarted");
 }
 
+/// Your own layouts, from `layouts.json` written while moa runs: the layouts menu
+/// (`Ctrl-a L`) lists them after the presets and applies the one picked, a name tmux would
+/// read as quotes, a format or a command break among them; `Ctrl-a 5` applies the first;
+/// `Ctrl-a 7`, with only two, says there is none there.
+#[test]
+fn the_layouts_menu_and_keys_reach_your_own_layouts() {
+    let r = rig();
+    let awkward = r#"w#'x;"{y}"#;
+    let file = serde_json::json!({"layouts": {
+        "mine": presets().entries["focus"],
+        awkward: presets().entries["triage"],
+    }});
+    fs::write(
+        r.tb.paths().config_dir().join("layouts.json"),
+        file.to_string(),
+    )
+    .unwrap();
+
+    // The menu shows the name as it is; its `6` applies it.
+    r.key("L");
+    screen_shows(&r.term, &[awkward], true);
+    r.term.press(b"6");
+    r.layout_shows("triage");
+    let list = r.ok(&["layout", "list"]);
+    assert!(list.contains(&format!("▸ {awkward}")), "{list}");
+
+    r.key("5");
+    r.layout_shows("focus");
+
+    // The menu marks the current layout; Esc puts it away.
+    r.key("L");
+    screen_shows(&r.term, &["● mine"], true);
+    r.term.press(ESC);
+    screen_shows(&r.term, &["● mine"], false);
+
+    r.key("7");
+    r.says("no layout on 7");
+}
+
 #[test]
 fn focus_swaps_and_the_old_agent_goes_home() {
     let r = rig();

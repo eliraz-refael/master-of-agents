@@ -24,10 +24,17 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  d      [text]leave moa: this terminal detaches, and moa and every agent keep running
 [text]         [text](run moa to come back)
 [head]  z      [text]zoom the panel or split you're on to the whole tab (again to unzoom)
+[head]  L      [text]every layout in a menu, the current one marked: pick one to switch
 [head]  1      [text]switch to the cockpit layout
 [head]  2      [text]switch to the focus layout
 [head]  3      [text]switch to the classic layout
 [head]  4      [text]switch to the triage layout
+[head]  5      [text]switch to your first own layout (layouts.json's order, presets left
+[text]         [text]out)
+[head]  6      [text]switch to your second own layout
+[head]  7      [text]switch to your third own layout
+[head]  8      [text]switch to your fourth own layout
+[head]  9      [text]switch to your fifth own layout
 [head]  r      [text]restart any of moa's panels that stopped
 [head]  Space  [text]the full menu (or Ctrl-a twice): every key here by name, with new
 [text]         [text]session, layouts and repair

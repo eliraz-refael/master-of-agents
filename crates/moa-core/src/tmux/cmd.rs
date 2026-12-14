@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::ids::{ClientName, PaneId};
+use super::ids::{ClientName, PaneId, TmuxSessionId};
 
 /// The commands moa sends, by canonical name (an alias like `set` is refused).
 pub const ALLOWED: &[&str] = &[
@@ -147,9 +147,12 @@ impl Cmd {
             ))
     }
 
-    /// A menu on `client`, titled `title` in moa's menu style and centred, of `items`; a
-    /// picked entry sends its message back to the control client `ctl`. Every text reaches
-    /// tmux as written, through these readings, innermost first:
+    /// A menu on `client`, which shows tmux session `session`, titled `title` in moa's menu
+    /// style and centred, of `items`; a picked entry sends its message back to the control
+    /// client `ctl`. tmux 3.8 draws a menu over its target's window, which is otherwise the
+    /// window of whoever sent it (moa's control client): the target is `session`, whose
+    /// window `client` shows. Every text reaches tmux as written, through these readings,
+    /// innermost first:
     ///
     /// 4. The entry's `display-message -l` sends its message literally, expanding nothing.
     /// 3. tmux's parser reads the picked entry's command: the message is one word ([`quote`]).
@@ -162,11 +165,19 @@ impl Cmd {
     ///
     /// A label that starts with `-`, the first one too, shows greyed and can't be picked, as
     /// tmux has it.
-    pub fn menu(client: &ClientName, title: &str, items: &[MenuItem], ctl: &ClientName) -> Cmd {
+    pub fn menu(
+        client: &ClientName,
+        session: TmuxSessionId,
+        title: &str,
+        items: &[MenuItem],
+        ctl: &ClientName,
+    ) -> Cmd {
         let drawn = |text: &str| menu_literal(&literal_format(text));
         let mut cmd = Cmd::new("display-menu").args([
             "-c".to_string(),
             client.0.clone(),
+            "-t".to_string(),
+            session.to_string(),
             "-T".to_string(),
             format!("{MENU_TITLE_STYLE}{}", drawn(title)),
             "-x".to_string(),
@@ -668,20 +679,26 @@ fn check_prompt(args: &[String]) -> Result<(), Refused> {
     }
 }
 
-/// `display-menu` only as [`Cmd::menu`] builds it: `-c` with a client, `-T` with a title in
-/// moa's menu style, `-x C -y C`, `--`, then at least one entry, each a separator (`""`) or a
-/// label, a key (none, or one letter or digit) and a command that sends a `moa:` line to a
-/// control client, literally. The title, labels and commands expand to themselves
-/// ([`is_menu_literal`]): the menu expands them as formats, where `#(…)` runs a shell. `--`
-/// keeps a label from being read as a flag, whose value would be expanded too.
+/// `display-menu` only as [`Cmd::menu`] builds it: `-c` with a client, `-t` with a session
+/// id, `-T` with a title in moa's menu style, `-x C -y C`, `--`, then at least one entry,
+/// each a separator (`""`) or a label, a key (none, or one letter or digit) and a command
+/// that sends a `moa:` line to a control client, literally. The title, labels and commands
+/// expand to themselves ([`is_menu_literal`]): the menu expands them as formats, where
+/// `#(…)` runs a shell. `--` keeps a label from being read as a flag, whose value would be
+/// expanded too.
 fn check_menu(args: &[String]) -> Result<(), Refused> {
     let refused = Err(Refused(MENU));
-    let [c, client, t, title, x, xc, y, yc, dashes, items @ ..] = args else {
+    let [c, client, t, session, rest @ ..] = args else {
+        return refused;
+    };
+    let [tt, title, x, xc, y, yc, dashes, items @ ..] = rest else {
         return refused;
     };
     let mut items = items;
     let head = c == "-c"
-        && t == "-T"
+        && t == "-t"
+        && session.parse::<TmuxSessionId>().is_ok()
+        && tt == "-T"
         && x == "-x"
         && xc == "C"
         && y == "-y"

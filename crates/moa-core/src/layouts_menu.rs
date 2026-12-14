@@ -42,7 +42,7 @@ pub(crate) fn open(state: &mut State, session: TmuxSessionId, client: ClientName
     }
     fx.push(Effect::Tmux {
         conn,
-        cmds: vec![Cmd::menu(&client, TITLE, &items, &ctl)],
+        cmds: vec![Cmd::menu(&client, session, TITLE, &items, &ctl)],
         token: None,
     });
     fx

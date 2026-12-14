@@ -139,15 +139,18 @@ fn the_menu(fx: &[Effect]) -> Cmd {
     }
 }
 
-/// A menu's entries after its flags: `(label, key, command)`, or `None` for a separator.
+/// A menu's entries after its flags: `(label, key, command)`, or `None` for a separator. The
+/// menu is on [`TTY`], over the window of the session it pressed the key in (`$0`).
 fn entries(menu: &Cmd) -> Vec<Option<(String, String, String)>> {
     let argv = menu.argv();
     assert_eq!(
-        argv[..9],
-        ["-c", TTY, "-T", TITLE, "-x", "C", "-y", "C", "--"],
+        argv[..11],
+        [
+            "-c", TTY, "-t", "$0", "-T", TITLE, "-x", "C", "-y", "C", "--"
+        ],
         "{argv:?}"
     );
-    let mut rest = argv[9..].iter();
+    let mut rest = argv[11..].iter();
     let mut out = Vec::new();
     while let Some(label) = rest.next() {
         if label.is_empty() {
@@ -263,10 +266,12 @@ fn ctrl_a_l_opens_a_menu_of_every_layout_on_the_pressing_client() {
     );
     // As tmux reads it: each command one word, which the menu expands as a format (nothing
     // to expand here) and tmux's parser then reads as `display-message -c client-9 -l
-    // 'moa:layout …'`.
+    // 'moa:layout …'`. The session's id is quoted too: bare, `$0` could be read as an
+    // environment variable.
     assert_eq!(
         menu.line(),
-        "display-menu -c /dev/ttys1 -T '#[align=centre fg=#88c0d0 bold] layouts ' -x C -y C -- \
+        "display-menu -c /dev/ttys1 -t '$0' \
+         -T '#[align=centre fg=#88c0d0 bold] layouts ' -x C -y C -- \
          '● cockpit' 1 'display-message -c client-9 -l '\\''moa:layout cockpit $0 /dev/ttys1'\\''' \
          '  focus' 2 'display-message -c client-9 -l '\\''moa:layout focus $0 /dev/ttys1'\\''' \
          '  classic' 3 'display-message -c client-9 -l '\\''moa:layout classic $0 /dev/ttys1'\\''' \

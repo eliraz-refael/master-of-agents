@@ -506,6 +506,37 @@ fn the_menu_offers_both_forms() {
     assert_eq!(s.strip_prefix("s "), popup.strip_prefix("/ "));
 }
 
+/// The menu reaches the layouts through one `Layouts…` entry (`L`), in the short menu and
+/// the tall one, and lists no layout of its own: the layouts menu lists them all.
+#[test]
+fn the_menu_has_one_layouts_entry() {
+    let text = conf();
+    let layouts = menu_item(&text, "Layouts…");
+    assert!(layouts.starts_with("L 'if -F "), "{layouts}");
+    assert!(layouts.contains("moa:key layouts - "), "{layouts}");
+    for n in 1..=9 {
+        let label = KeyAction::Layout(n).label();
+        assert!(
+            !text.contains(&format!("\"{label}\"")),
+            "{label} is in the menu"
+        );
+    }
+}
+
+/// `Ctrl-a 5` to `9` and `Ctrl-a L` are daemon keys, guarded as `find` is.
+#[test]
+fn ctrl_a_5_to_9_and_l_are_bound() {
+    let text = conf();
+    let daemon_key = |word: &str| FIND_KEY.replace("moa:key find ", &format!("moa:key {word} "));
+    for n in 5..=9 {
+        assert_eq!(
+            bind_line(&text, &n.to_string()),
+            daemon_key(&format!("layout-{n}"))
+        );
+    }
+    assert_eq!(bind_line(&text, "L"), daemon_key("layouts"));
+}
+
 /// The popup's `-e` flags are the panels' environment (`panel_env_of`), which `spawn_cmds`
 /// gives every panel moa starts: one source (lesson 5).
 #[test]
@@ -934,7 +965,7 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (29
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (26
 /// rows) and the status line's (2) the short one opens, without the separators, the note on
 /// moving between splits, `Terminals…`, moa's inbox and the picker's other form (`s`). At each height
 /// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
@@ -944,9 +975,9 @@ fn the_menu_fits_a_small_terminal() {
         (24, false),
         (26, false),
         (27, false),
-        (28, false),
-        (29, false),
-        (30, false),
+        (28, true),
+        (29, true),
+        (30, true),
         (31, true),
     ] {
         let sb = Sandbox::start().unwrap();
@@ -1001,10 +1032,11 @@ async fn the_menu_and_its_items_reach_the_mailbox() {
             other => panic!("{other:?}"),
         }
     }
-    // Every other daemon item, `s` (find, full tab) among them.
+    // Every other daemon item, `s` (find, full tab) among them. The layouts are keys, not
+    // items: the menu's `Layouts…` lists them.
     for (key, action) in daemon_keys()
         .into_iter()
-        .filter(|(_, a)| *a != KeyAction::Console)
+        .filter(|(_, a)| !matches!(a, KeyAction::Console | KeyAction::Layout(_)))
     {
         open_menu(&term, b"\x01 ");
         term.press(key.as_bytes());

@@ -279,7 +279,7 @@ fn only_moas_prompt_shape_is_allowed() {
 
 /// `Cmd::menu` builds the one `display-menu` moa sends (the layouts menu), and the check takes
 /// no other: a menu runs its picked entry's command, and expands its title, labels and
-/// commands as formats, where `#(…)` runs a shell. So each entry may only send a `moa:` line
+/// commands as formats, where `#(…)` runs a shell. Its target is a session's id alone. So each entry may only send a `moa:` line
 /// back to a control client, literally, and every `#` must be doubled, but before `[`, which
 /// tmux's format expansion leaves as it is (as a real tmux showed).
 #[test]
@@ -295,6 +295,7 @@ fn only_moas_menu_shape_is_allowed() {
     };
     let menu = Cmd::menu(
         &client,
+        TmuxSessionId(4),
         " a#b ",
         &[
             pick("● a#(id)", Some("1"), "moa:layout a#(id) $0 /dev/pts/3"),
@@ -314,6 +315,8 @@ fn only_moas_menu_shape_is_allowed() {
         [
             "-c",
             "/dev/pts/3",
+            "-t",
+            "$4",
             "-T",
             "#[align=centre fg=#88c0d0 bold] a####b ",
             "-x",
@@ -343,7 +346,9 @@ fn only_moas_menu_shape_is_allowed() {
             .args(items.iter().copied())
             .check()
     };
-    let head = ["-c", "c", "-T", title, "-x", "C", "-y", "C", "--"];
+    let head = [
+        "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+    ];
     assert_eq!(check(&head, &["a", "1", command]), Ok(()));
     // After `--`, a label that starts with `-` is an entry, which tmux greys.
     assert_eq!(check(&head, &["-T", "1", command]), Ok(()));
@@ -404,16 +409,26 @@ fn only_moas_menu_shape_is_allowed() {
         assert_eq!(check(&head, items), shape, "{items:?}");
     }
     for head in [
-        &["-T", title, "-x", "C", "-y", "C", "--"][..],
-        &["-c", "", "-T", title, "-x", "C", "-y", "C", "--"],
-        &["-c", "c", "-x", "C", "-y", "C", "--"],
-        &["-c", "c", "-T", "#(id)", "-x", "C", "-y", "C", "--"],
-        &["-c", "c", "-T", "x", "-x", "C", "-y", "C", "--"],
-        &["-c", "c", "-T", title, "-x", "C", "-y", "C", "-O", "--"],
-        &["-O", "-c", "c", "-T", title, "-x", "C", "-y", "C", "--"],
+        &["-t", "$0", "-T", title, "-x", "C", "-y", "C", "--"][..],
+        &[
+            "-c", "", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+        ],
+        &["-c", "c", "-t", "$0", "-x", "C", "-y", "C", "--"],
+        &[
+            "-c", "c", "-t", "$0", "-T", "#(id)", "-x", "C", "-y", "C", "--",
+        ],
+        &["-c", "c", "-t", "$0", "-T", "x", "-x", "C", "-y", "C", "--"],
+        &[
+            "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "-O", "--",
+        ],
+        &[
+            "-O", "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+        ],
+        // No target.
+        &["-c", "c", "-T", title, "-x", "C", "-y", "C", "--"],
         // No `--`: a first label `-T` would be a flag, and its value, expanded, runs a shell
         // (as a real tmux showed).
-        &["-c", "c", "-T", title, "-x", "C", "-y", "C"],
+        &["-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C"],
     ] {
         assert_eq!(check(head, &["a", "1", command]), shape, "{head:?}");
         assert_eq!(
@@ -421,6 +436,13 @@ fn only_moas_menu_shape_is_allowed() {
             shape,
             "{head:?}"
         );
+    }
+    // A target that isn't a session's id: a format, a pane, a name.
+    for target in ["#{session_id}", "%3", "moa", "$", "$1x"] {
+        let head = [
+            "-c", "c", "-t", target, "-T", title, "-x", "C", "-y", "C", "--",
+        ];
+        assert_eq!(check(&head, &["a", "1", command]), shape, "{target}");
     }
 }
 

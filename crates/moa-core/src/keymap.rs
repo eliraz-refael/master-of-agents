@@ -183,6 +183,10 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
             ),
         ],
         vec![
+            moa(
+                KeyAction::Layouts,
+                "every layout in a menu, the current one marked: pick one to switch",
+            ),
             // Only the layout's name: the user can change what a layout holds, so help
             // lists that from moa's own layouts.
             moa(KeyAction::Layout(1), "switch to the cockpit layout"),
@@ -197,10 +201,6 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
             moa(KeyAction::Layout(7), "switch to your third own layout"),
             moa(KeyAction::Layout(8), "switch to your fourth own layout"),
             moa(KeyAction::Layout(9), "switch to your fifth own layout"),
-            moa(
-                KeyAction::Layouts,
-                "every layout in a menu, the current one marked: pick one to switch",
-            ),
             moa(
                 KeyAction::Repair,
                 "restart any of moa's panels that stopped",
