@@ -16,6 +16,7 @@ use crate::conversations;
 use crate::effect::{Down, Effect, Input, LogLevel, LogLine, Publish, TimerKey, TmuxIn, TmuxToken};
 use crate::hooks;
 use crate::keys;
+use crate::layouts_menu;
 use crate::live::{QUIET_AFTER, quiet_candidate};
 use crate::model::{
     ActivityId, ActivityRow, ActivityWho, Event, EventId, EventKind, OpenedBy, SessionId, TermId,
@@ -207,10 +208,10 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                 TmuxIn::Notification(Notification::Message(m)) => Mailbox::parse(m).ok(),
                 _ => None,
             };
-            // A terminal attached or active, a key, or a typed answer: the user is here (D2).
-            // moa's own control client attaching or turning active isn't.
+            // A terminal attached or active, a key, a menu pick, or a typed answer: the user
+            // is here (D2). moa's own control client attaching or turning active isn't.
             let present = match &mailbox {
-                Some(Mailbox::Key { .. } | Mailbox::Prompt { .. }) => true,
+                Some(Mailbox::Key { .. } | Mailbox::Layout { .. } | Mailbox::Prompt { .. }) => true,
                 Some(Mailbox::Hook(HookMsg::ClientAttached(c) | HookMsg::ClientActive(c))) => {
                     !matches!(&state.tmux().link, Link::Up { ctl, .. } if ctl == c)
                 }
@@ -227,6 +228,10 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             }) = &mailbox
             {
                 return keys::run(state, *action, *pane, *session, client.clone());
+            }
+            // A layouts menu entry picked.
+            if let Some(Mailbox::Layout { name, client, .. }) = &mailbox {
+                return layouts_menu::picked(state, name.clone(), client.clone());
             }
             // So does every answer to a prompt that waits for one (S5); the link logs the
             // rest.

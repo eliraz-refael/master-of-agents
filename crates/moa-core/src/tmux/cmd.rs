@@ -33,7 +33,11 @@ pub const ALLOWED: &[&str] = &[
     "send-keys",
     "set-buffer",
     "paste-buffer",
+    "display-menu",
 ];
+
+/// How a menu's title looks: moa's own menu and the layouts menu alike.
+pub const MENU_TITLE_STYLE: &str = "#[align=centre fg=#88c0d0 bold]";
 
 /// A command that must not be sent, with the reason.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
@@ -67,9 +71,24 @@ const SET_BUFFER: &str = "set-buffer needs -b moa-ask-N or moa-send-N, then -- a
 const ASK_TEXT: &str = "an ask's text can't be empty or hold a control character";
 const PASTE_BUFFER: &str = "paste-buffer needs -p -d, -b moa-ask-N or moa-send-N and a tab id";
 const EMPTY_CHAIN: &str = "a chain needs at least one command";
+const MENU: &str = "display-menu only sends moa: lines back to moa";
 
 /// What a chain is called where a name is asked for (a log line). It is no tmux command.
 const CHAIN: &str = "chain";
+
+/// A line of a [`Cmd::menu`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum MenuItem {
+    /// A line between entries.
+    Separator,
+    /// An entry showing `label`, picked with `key` (`None`: by the arrows alone), which sends
+    /// `message`, a `moa:` line, back to moa's control client.
+    Pick {
+        label: String,
+        key: Option<String>,
+        message: String,
+    },
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cmd {
@@ -126,6 +145,52 @@ impl Cmd {
                 "display-message -c {} -l \"moa:prompt {token} %%%\"",
                 ctl.0
             ))
+    }
+
+    /// A menu on `client`, titled `title` in moa's menu style and centred, of `items`; a
+    /// picked entry sends its message back to the control client `ctl`. Every text reaches
+    /// tmux as written, through these readings, innermost first:
+    ///
+    /// 4. The entry's `display-message -l` sends its message literally, expanding nothing.
+    /// 3. tmux's parser reads the picked entry's command: the message is one word ([`quote`]).
+    /// 2. The menu expands its title, labels and commands as formats when it opens
+    ///    ([`menu_literal`]). It then draws the title and labels as styled text, where a run
+    ///    of `#` is half as many and `#[` starts a style: their `#` are doubled first
+    ///    ([`literal_format`]).
+    /// 1. tmux's parser reads this command: each argument one word ([`Cmd::line`]).
+    ///
+    /// A label that starts with `-` shows greyed and can't be picked, as tmux has it.
+    pub fn menu(client: &ClientName, title: &str, items: &[MenuItem], ctl: &ClientName) -> Cmd {
+        let drawn = |text: &str| menu_literal(&literal_format(text));
+        let mut cmd = Cmd::new("display-menu").args([
+            "-c".to_string(),
+            client.0.clone(),
+            "-T".to_string(),
+            format!("{MENU_TITLE_STYLE}{}", drawn(title)),
+            "-x".to_string(),
+            "C".to_string(),
+            "-y".to_string(),
+            "C".to_string(),
+        ]);
+        for item in items {
+            cmd = match item {
+                // tmux's separator: an empty name, with no key or command.
+                MenuItem::Separator => cmd.arg(""),
+                MenuItem::Pick {
+                    label,
+                    key,
+                    message,
+                } => {
+                    let send = Cmd::new("display-message").args(["-c", &ctl.0, "-l", message]);
+                    cmd.args([
+                        drawn(label),
+                        key.clone().unwrap_or_default(),
+                        menu_literal(&send.line()),
+                    ])
+                }
+            };
+        }
+        cmd
     }
 
     /// Ctrl-c to `pane` (T7), which closing a terminal gently needs. Beside it, only an ask
@@ -264,6 +329,7 @@ impl Cmd {
         }
         match self.name {
             "command-prompt" => check_prompt(&self.args),
+            "display-menu" => check_menu(&self.args),
             "source-file" => {
                 let mut paths = self.args.iter().filter(|a| !a.starts_with('-')).peekable();
                 if paths.peek().is_some() && paths.all(|p| is_own_config(p)) {
@@ -597,6 +663,106 @@ fn check_prompt(args: &[String]) -> Result<(), Refused> {
         [template] if flags == ["-I", "-b", "-p", "-t"] && is_answer_template(template) => Ok(()),
         _ => Err(Refused(PROMPT)),
     }
+}
+
+/// `display-menu` only as [`Cmd::menu`] builds it: `-c` with a client, `-T` with a title in
+/// moa's menu style, `-x C -y C`, then at least one entry, each a separator (`""`) or a
+/// label, a key and a command that sends a `moa:` line to a control client, literally. The
+/// title, labels and commands expand to themselves ([`is_menu_literal`]): the menu expands
+/// them as formats, where `#(…)` runs a shell.
+fn check_menu(args: &[String]) -> Result<(), Refused> {
+    let refused = Err(Refused(MENU));
+    let [c, client, t, title, x, xc, y, yc, items @ ..] = args else {
+        return refused;
+    };
+    let mut items = items;
+    let head = c == "-c" && t == "-T" && x == "-x" && xc == "C" && y == "-y" && yc == "C";
+    let title_ok = title
+        .strip_prefix(MENU_TITLE_STYLE)
+        .is_some_and(is_menu_literal);
+    if !head || client.is_empty() || !title_ok || items.is_empty() {
+        return refused;
+    }
+    while let [label, rest @ ..] = items {
+        items = match rest {
+            _ if label.is_empty() => rest,
+            [_key, command, rest @ ..] if is_menu_literal(label) && is_menu_command(command) => {
+                rest
+            }
+            _ => return refused,
+        };
+    }
+    Ok(())
+}
+
+/// `s` written so a menu's format expansion gives it back: each run of `#` doubled, as
+/// [`literal_format`] does, except a run before `[`, which tmux leaves as it is (for `#[…]`
+/// styles, drawn later), and so is left as it is here.
+fn menu_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut run = 0;
+    for c in s.chars() {
+        if c == '#' {
+            run += 1;
+            continue;
+        }
+        let hashes = if c == '[' { run } else { 2 * run };
+        out.extend(std::iter::repeat_n('#', hashes));
+        out.push(c);
+        run = 0;
+    }
+    out.extend(std::iter::repeat_n('#', 2 * run));
+    out
+}
+
+/// Whether a menu's format expansion of `s` runs nothing and expands nothing, as with
+/// [`menu_literal`]'s: every run of `#` is of even length, or stands before `[`.
+fn is_menu_literal(s: &str) -> bool {
+    let mut run = 0;
+    for c in s.chars() {
+        if c == '#' {
+            run += 1;
+            continue;
+        }
+        if c != '[' && run % 2 == 1 {
+            return false;
+        }
+        run = 0;
+    }
+    run % 2 == 0
+}
+
+/// A menu entry's command as [`Cmd::menu`] writes it: `display-message -c CTL -l TEXT`, which
+/// the menu expands to itself, where `CTL` is one bare word and `TEXT` one word that starts
+/// `moa:`.
+fn is_menu_command(command: &str) -> bool {
+    if !is_menu_literal(command) {
+        return false;
+    }
+    // Neither `CTL` (bare) nor the quoting holds a `#`: the words are read as written.
+    let Some((ctl, text)) = command
+        .strip_prefix("display-message -c ")
+        .and_then(|rest| rest.split_once(" -l "))
+    else {
+        return false;
+    };
+    !ctl.is_empty()
+        && ctl.chars().all(is_bare)
+        && one_word(text).is_some_and(|t| t.starts_with("moa:"))
+}
+
+/// The text of `w` if tmux's parser reads it as one word written as [`quote`] writes one with
+/// no newline: bare, or in single quotes with each `'` written `'\''`.
+fn one_word(w: &str) -> Option<String> {
+    if !w.is_empty() && w.chars().all(is_bare) {
+        return Some(w.to_string());
+    }
+    let inner = w.strip_prefix('\'')?.strip_suffix('\'')?;
+    let pieces: Vec<&str> = inner.split(r"'\''").collect();
+    pieces
+        .iter()
+        .all(|p| !p.contains(['\'', '\n', '\r']))
+        .then(|| pieces.join("'"))
 }
 
 /// `display-message -c NAME -l "moa:prompt DIGITS %%%"`, with a client name tmux's parser

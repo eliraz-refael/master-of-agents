@@ -190,6 +190,18 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
             moa(KeyAction::Layout(3), "switch to the classic layout"),
             moa(KeyAction::Layout(4), "switch to the triage layout"),
             moa(
+                KeyAction::Layout(5),
+                "switch to your first own layout (layouts.json's order, presets left out)",
+            ),
+            moa(KeyAction::Layout(6), "switch to your second own layout"),
+            moa(KeyAction::Layout(7), "switch to your third own layout"),
+            moa(KeyAction::Layout(8), "switch to your fourth own layout"),
+            moa(KeyAction::Layout(9), "switch to your fifth own layout"),
+            moa(
+                KeyAction::Layouts,
+                "every layout in a menu, the current one marked: pick one to switch",
+            ),
+            moa(
                 KeyAction::Repair,
                 "restart any of moa's panels that stopped",
             ),

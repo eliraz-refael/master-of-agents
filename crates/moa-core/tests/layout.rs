@@ -3,9 +3,7 @@
 
 mod common;
 
-use std::cell::RefCell;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use moa_core::config::BrainName;
 use moa_core::effect::{Effect, Input, Publish, handle_checked};
@@ -19,20 +17,8 @@ use moa_core::state::{Deps, State};
 use moa_testkit::brain::TypicalBrain;
 use serde_json::{Value, json};
 
+use common::layouts::{layouts_hold, read_layouts};
 use common::*;
-
-thread_local! {
-    /// What `layouts.json` holds for the test's `read_text`; `None` is no file.
-    static FILE: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-fn read_text(_: &Path) -> io::Result<Option<String>> {
-    Ok(FILE.with(|f| f.borrow().clone()))
-}
-
-fn file_holds(text: Option<&str>) {
-    FILE.with(|f| *f.borrow_mut() = text.map(str::to_string));
-}
 
 fn layouts_file(b: &TypicalBrain) -> PathBuf {
     b.home.join(".config/moa/layouts.json")
@@ -40,11 +26,11 @@ fn layouts_file(b: &TypicalBrain) -> PathBuf {
 
 /// The typical brain with `layouts.json` holding `text`, and the meta values `meta`.
 fn started(text: Option<&str>, meta: &[(&str, &str)]) -> (TypicalBrain, State) {
-    file_holds(text);
+    layouts_hold(text);
     let b = TypicalBrain::new();
     let deps = Deps {
         home: b.home.clone(),
-        read_text,
+        read_text: read_layouts,
         layouts_file: layouts_file(&b),
         ..Deps::default()
     };
@@ -474,7 +460,7 @@ fn layout_ops_read_the_file_again() {
     let (b, mut st) = started(None, &[]);
     let fx = send(&b, &mut st, 1, list());
     assert!(!text_of(&fx).contains("mine"));
-    file_holds(Some(r#"{"layouts": {"mine": {"panel": "tree"}}}"#));
+    layouts_hold(Some(r#"{"layouts": {"mine": {"panel": "tree"}}}"#));
     let fx = send(&b, &mut st, 2, list());
     assert!(
         text_of(&fx).lines().any(|l| l == "  mine: tree"),

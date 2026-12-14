@@ -1107,8 +1107,9 @@ impl TmuxState {
                 // Only that the user is at a terminal (D2): nothing in the tree changed.
                 Ok(Mailbox::Hook(HookMsg::ClientActive(_))) => Vec::new(),
                 Ok(Mailbox::Hook(_)) => self.refresh(),
-                // The core takes every key before the link sees it (`keys::run`).
-                Ok(Mailbox::Key { .. }) => Vec::new(),
+                // The core takes every key, and every layouts menu pick, before the link
+                // sees it (`keys::run`, `layouts_menu::picked`).
+                Ok(Mailbox::Key { .. } | Mailbox::Layout { .. }) => Vec::new(),
                 // The answers that prompts wait for never get here (`prompt::answered`).
                 Ok(Mailbox::Prompt { .. }) => vec![log(LogLevel::Info, NOTHING_WAITS.into())],
                 Err(MailboxError::NotMoa) => vec![log(

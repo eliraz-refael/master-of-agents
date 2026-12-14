@@ -8,7 +8,7 @@ use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
 use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
 use moa_core::state::PanelLaunch;
-use moa_core::tmux::cmd::{Cmd, literal_format, quote};
+use moa_core::tmux::cmd::{Cmd, MENU_TITLE_STYLE, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
 use moa_core::tmux::mailbox::KeyAction;
 
@@ -186,8 +186,7 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
 }
 
 fn display_menu(items: &[String]) -> String {
-    let mut out =
-        String::from("display-menu -T \"#[align=centre fg=#88c0d0 bold] moa \" -x C -y C \\\n");
+    let mut out = format!("display-menu -T \"{MENU_TITLE_STYLE} moa \" -x C -y C \\\n");
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(" \\\n");
