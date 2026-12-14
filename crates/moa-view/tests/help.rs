@@ -132,22 +132,18 @@ fn help_lists_the_layouts_with_the_current_one() {
 
 /// A preset's number is the `Ctrl-a` digit that builds it, wherever it is in the file's
 /// order: `moa layout set cockpit …` moves cockpit to the file's end, and `Ctrl-a 1` still
-/// builds it. A layout of your own has no key, so no number; it comes after the presets.
+/// builds it. A layout of your own comes after the presets, numbered by its key (`5` on).
 #[test]
 fn layout_numbers_are_their_keys() {
     let (mut data, ctx) = lantern();
-    let row = |name: &str, index: usize, leaves: &[&str]| {
-        json!({"key": name, "name": name, "index": index, "leaves": leaves,
-               "current": name == "cockpit", "error": null})
-    };
     data.replace(
         Topic::Layouts,
         vec![
-            row("focus", 0, &["tree", "plan", "agent", "console"]),
-            row("classic", 1, &["console", "plan", "tree"]),
-            row("triage", 2, &["status", "console", "plan"]),
-            row("cockpit", 3, &["tree", "console"]),
-            row("wide", 4, &["console"]),
+            layout_row("focus", 0, &["tree", "plan", "agent", "console"]),
+            layout_row("classic", 1, &["console", "plan", "tree"]),
+            layout_row("triage", 2, &["status", "console", "plan"]),
+            layout_row("cockpit", 3, &["tree", "console"]),
+            layout_row("wide", 4, &["console"]),
         ],
     );
     let lines = texts(&data, &ctx, 80);
@@ -159,7 +155,7 @@ fn layout_numbers_are_their_keys() {
             "    2 focus: tree · plan · agent · console",
             "    3 classic: console · plan · tree",
             "    4 triage: status · console · plan",
-            "      wide: console",
+            "    5 wide: console",
         ]
     );
     let digits: Vec<&str> = ctrl_a(Form::Popup)
@@ -169,6 +165,51 @@ fn layout_numbers_are_their_keys() {
         .map(|b| b.key)
         .collect();
     assert_eq!(digits, ["1", "2", "3", "4"]);
+}
+
+/// A `layouts` row for layout `name`, at `index` in the file's order, holding `leaves`;
+/// `cockpit` is the current one.
+fn layout_row(name: &str, index: usize, leaves: &[&str]) -> serde_json::Value {
+    json!({"key": name, "name": name, "index": index, "leaves": leaves,
+           "current": name == "cockpit", "error": null})
+}
+
+/// Your own layouts are numbered `5` to `9` in the file's order, the keys that apply them,
+/// which the `Ctrl-a` section lists with `L`, the layouts menu.
+#[test]
+fn help_numbers_your_own_layouts_5_to_9() {
+    let (mut data, ctx) = lantern();
+    let names = ["cockpit", "focus", "classic", "triage", "mine", "other"];
+    let rows = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| layout_row(name, i, &["console"]))
+        .collect();
+    data.replace(Topic::Layouts, rows);
+    // At 80 columns some keys' words wrap.
+    let lines = texts(&data, &ctx, 80);
+    let at = lines.iter().position(|l| l == "Layouts").unwrap();
+    assert_eq!(lines[at + 5], "    5 mine: console");
+    assert_eq!(lines[at + 6], "    6 other: console");
+
+    // A key's row starts with its key, two columns in; a wrapped row's rest starts further
+    // in, under the words.
+    let keys_end = lines.iter().position(String::is_empty).unwrap();
+    let keys: Vec<&str> = lines[1..keys_end]
+        .iter()
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter(|l| !l.starts_with(' '))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    for key in ["L", "5", "9"] {
+        assert!(keys.contains(&key), "{key} in {keys:?}");
+    }
+    let table: Vec<&str> = ctrl_a(Form::Popup)
+        .into_iter()
+        .flatten()
+        .map(|b| b.key)
+        .collect();
+    assert_eq!(keys, table);
 }
 
 /// A word too long for its line is broken where the line ends, never split by a space, at a

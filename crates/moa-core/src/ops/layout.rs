@@ -35,6 +35,15 @@ pub(crate) fn refresh(state: &mut State) {
     }
 }
 
+/// [`refresh`], then the `layouts` model when that changed it: what reads the file outside a
+/// layout op (a build, the layouts menu, `Ctrl-a 5` to `9`).
+pub(crate) fn refreshed(state: &mut State) -> Option<Effect> {
+    refresh(state);
+    state
+        .publish_changed(Topic::Layouts)
+        .map(|m| Effect::Publish(Publish::Model(m)))
+}
+
 /// Runs a layout op: the file read again, then the op, then `layouts` if it changed, then
 /// the reply.
 pub(crate) fn run(state: &mut State, conn: ConnId, req: ReqId, op: Op) -> Vec<Effect> {

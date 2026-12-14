@@ -111,11 +111,15 @@ fn lists_first(fx: &[Effect], what: &str) {
 
 /// The cockpit's keys (L13): `c t p g` go to a panel, `1`–`4` apply a preset and `r`
 /// repairs; `find` and `help` open their sheets (S9). Each starts a cockpit operation, which
-/// lists the panes first (L17). No key says "not yet" any more.
+/// lists the panes first (L17). No key says "not yet" any more. `5`–`9` and `L` read
+/// `layouts.json` first (`layouts_menu.rs`).
 #[test]
 fn the_cockpit_keys_act() {
     for a in KeyAction::ALL {
-        if matches!(a, KeyAction::Terminal | KeyAction::New) {
+        if matches!(
+            a,
+            KeyAction::Terminal | KeyAction::New | KeyAction::Layouts | KeyAction::Layout(5..=9)
+        ) {
             continue;
         }
         let mut s = up();

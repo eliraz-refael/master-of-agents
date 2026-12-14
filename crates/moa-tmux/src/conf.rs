@@ -8,7 +8,7 @@ use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
 use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
 use moa_core::state::PanelLaunch;
-use moa_core::tmux::cmd::{Cmd, literal_format, quote};
+use moa_core::tmux::cmd::{Cmd, MENU_TITLE_STYLE, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
 use moa_core::tmux::mailbox::KeyAction;
 
@@ -149,10 +149,10 @@ fn menu_command(does: Does, popups: Popups) -> String {
     }
 }
 
-/// The menu's lines, written from the key table, without the menu's own key. `tall`: a
-/// separator between groups, and the greyed note on moving between splits; otherwise
-/// neither, and without `Terminals…`, moa's inbox and the picker's other form (`s`), for a
-/// short terminal.
+/// The menu's lines, written from the key table, without the menu's own key or the layout
+/// digits (the layouts menu, `Layouts…`, has every layout). `tall`: a separator between
+/// groups, and the greyed note on moving between splits; otherwise neither, and without
+/// `Terminals…`, moa's inbox and the picker's other form (`s`), for a short terminal.
 fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     for (i, group) in ctrl_a(form).into_iter().enumerate() {
@@ -165,8 +165,8 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
                 Does::Move if tall => {
                     format!("\"-Ctrl-a {}  {}\" '' ''", b.key, b.label)
                 }
-                // The menu doesn't list itself.
-                Does::Move | Does::Menu => continue,
+                // The menu doesn't list itself, nor a layout: `Layouts…` lists them all.
+                Does::Move | Does::Menu | Does::Moa(KeyAction::Layout(_)) => continue,
                 // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view,
                 // `Ctrl-a i` moa's inbox, and `Ctrl-a s` the picker's other form (`Find a
                 // session…` opens the picker). `Leave moa` stays: it is the way out.
@@ -186,8 +186,7 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
 }
 
 fn display_menu(items: &[String]) -> String {
-    let mut out =
-        String::from("display-menu -T \"#[align=centre fg=#88c0d0 bold] moa \" -x C -y C \\\n");
+    let mut out = format!("display-menu -T \"{MENU_TITLE_STYLE} moa \" -x C -y C \\\n");
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
             out.push_str(" \\\n");

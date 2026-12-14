@@ -11,14 +11,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::scene::{Role, Scene};
-use crate::effect::{Effect, LogLevel, Publish};
+use crate::effect::{Effect, LogLevel};
 use crate::layout::{DEFAULT_LAYOUT, Leaf, Node, current_layout};
 use crate::model::SessionId;
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::ops::launch::title_of;
 use crate::ops::term::{Tell, told};
 use crate::panel::View;
-use crate::publish::Topic;
 use crate::state::State;
 use crate::tmux::cmd::Cmd;
 use crate::tmux::focus::bound_session;
@@ -320,11 +319,17 @@ pub(crate) fn apply(
     req: ReqId,
     name: Option<String>,
 ) -> Vec<Effect> {
+    switch(state, name, Tell::Reply(conn, req))
+}
+
+/// Layout `name` (the current one when `None`) built as `layout.apply` builds it, then
+/// `tell` told: `layout.apply`, a layout key, or a layouts menu entry.
+pub(crate) fn switch(state: &mut State, name: Option<String>, tell: Tell) -> Vec<Effect> {
     queue(
         state,
         CockpitOp::Build {
             name,
-            tell: Some(Tell::Reply(conn, req)),
+            tell: Some(tell),
             select: Select::Default,
         },
     )
@@ -405,12 +410,7 @@ fn start(state: &mut State, op: CockpitOp) -> Vec<Effect> {
             | CockpitOp::Sheet { .. }
             | CockpitOp::Unsheet { .. }
     ) {
-        crate::ops::layout::refresh(state);
-        fx.extend(
-            state
-                .publish_changed(Topic::Layouts)
-                .map(|m| Effect::Publish(Publish::Model(m))),
-        );
+        fx.extend(crate::ops::layout::refreshed(state));
     }
     let run = &mut state.cockpit;
     run.seq += 1;

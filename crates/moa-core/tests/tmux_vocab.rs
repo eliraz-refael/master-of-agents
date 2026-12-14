@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use moa_core::model::SessionId;
-use moa_core::tmux::cmd::{ALLOWED, Cmd, Refused, quote};
+use moa_core::tmux::cmd::{ALLOWED, Cmd, MenuItem, Refused, quote};
 use moa_core::tmux::ids::{ClientName, PaneId, TmuxSessionId, WindowId};
 use moa_core::tmux::mailbox::{HookMsg, KeyAction, Mailbox, MailboxError};
 use moa_core::tmux::notify::Notification;
@@ -105,6 +105,7 @@ fn the_allow_list_refuses_waiting_and_unknown_commands() {
             "send-keys",
             "set-buffer",
             "paste-buffer",
+            "display-menu",
         ];
         if !ruled.contains(name) {
             assert!(Cmd::new(name).check().is_ok(), "{name}");
@@ -273,6 +274,176 @@ fn only_moas_prompt_shape_is_allowed() {
         );
         let built = Cmd::prompt(&client, "x", "", &ClientName(name.into()), 12);
         assert_eq!(built.check(), shape, "{name}");
+    }
+}
+
+/// `Cmd::menu` builds the one `display-menu` moa sends (the layouts menu), and the check takes
+/// no other: a menu runs its picked entry's command, and expands its title, labels and
+/// commands as formats, where `#(…)` runs a shell. Its target is a session's id alone. So
+/// each entry may only send a `moa:` line back to a control client, literally, and every `#`
+/// must be doubled, but before `[`, which tmux's format expansion leaves as it is (as a real
+/// tmux showed).
+#[test]
+fn only_moas_menu_shape_is_allowed() {
+    let (client, ctl) = (
+        ClientName("/dev/pts/3".into()),
+        ClientName("client-9".into()),
+    );
+    let pick = |label: &str, key: Option<&str>, message: &str| MenuItem::Pick {
+        label: label.into(),
+        key: key.map(str::to_string),
+        message: message.into(),
+    };
+    let menu = Cmd::menu(
+        &client,
+        TmuxSessionId(4),
+        " a#b ",
+        &[
+            pick("● a#(id)", Some("1"), "moa:layout a#(id) $0 /dev/pts/3"),
+            MenuItem::Separator,
+            pick("  w#'x;\"{y}", None, "moa:layout w#'x;\"{y} $0 /dev/pts/3"),
+            pick(
+                "  c#[x]##[y]",
+                Some("9"),
+                "moa:layout c#[x]##[y] $0 /dev/pts/3",
+            ),
+        ],
+        &ctl,
+    );
+    assert_eq!(menu.check(), Ok(()), "{}", menu.line());
+    assert_eq!(
+        menu.argv(),
+        [
+            "-c",
+            "/dev/pts/3",
+            "-t",
+            "$4",
+            "-T",
+            "#[align=centre fg=#88c0d0 bold] a####b ",
+            "-x",
+            "C",
+            "-y",
+            "C",
+            "--",
+            "● a####(id)",
+            "1",
+            "display-message -c client-9 -l 'moa:layout a##(id) $0 /dev/pts/3'",
+            "",
+            "  w####'x;\"{y}",
+            "",
+            r#"display-message -c client-9 -l 'moa:layout w##'\''x;"{y} $0 /dev/pts/3'"#,
+            // Drawn, `##[` is `#[`; expanded, a run of `#` before `[` stays as it is.
+            "  c##[x]####[y]",
+            "9",
+            "display-message -c client-9 -l 'moa:layout c#[x]##[y] $0 /dev/pts/3'",
+        ]
+    );
+
+    let title = "#[align=centre fg=#88c0d0 bold] x ";
+    let command = "display-message -c client-9 -l 'moa:layout a $0 c'";
+    let check = |head: &[&str], items: &[&str]| {
+        Cmd::new("display-menu")
+            .args(head.iter().copied())
+            .args(items.iter().copied())
+            .check()
+    };
+    let head = [
+        "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+    ];
+    assert_eq!(check(&head, &["a", "1", command]), Ok(()));
+    // After `--`, a label that starts with `-` is an entry, which tmux greys.
+    assert_eq!(check(&head, &["-T", "1", command]), Ok(()));
+    assert_eq!(check(&head, &["a", "Z", command]), Ok(()));
+    assert_eq!(
+        check(&head, &["a", "", command, "", "b##", "2", command]),
+        Ok(())
+    );
+    let styled = "display-message -c client-9 -l 'moa:layout #[x]###[y] $0 c'";
+    assert_eq!(check(&head, &["#[x]", "1", styled]), Ok(()));
+    let shape = Err(Refused("display-menu only sends moa: lines back to moa"));
+    for items in [
+        // No entry, or one cut short.
+        &[][..],
+        &["a"],
+        &["a", "1"],
+        &["a", "1", command, "b", "2"],
+        // Another command, or more than one.
+        &["a", "1", "kill-server"],
+        &[
+            "a",
+            "1",
+            "display-message -c client-9 -l 'moa:layout a' ; kill-server",
+        ],
+        &["a", "1", "display-message -c client-9 -l moa:a kill-server"],
+        // Not literal (`-l`), not a `moa:` line, or to a client named by more than a word.
+        &["a", "1", "display-message -c client-9 'moa:layout a'"],
+        &["a", "1", "display-message -c client-9 -l 'hello'"],
+        &["a", "1", "display-message -c 'a b' -l 'moa:layout a'"],
+        &[
+            "a",
+            "1",
+            "display-message -c client-9 -l \"moa:layout $HOME\"",
+        ],
+        // A `#` the menu would expand: `#(…)` runs a shell.
+        &[
+            "a",
+            "1",
+            "display-message -c client-9 -l 'moa:layout #(id)'",
+        ],
+        &["#(id)", "1", command],
+        &["a###", "1", command],
+        &["a#", "1", command],
+        &[
+            "a",
+            "1",
+            "display-message -c client-9 -l 'moa:layout ###{x} $0 c'",
+        ],
+        // A key that would run a shell had `-T` been read as a flag (without `--`, as the
+        // head below checks).
+        &["-T", "#(touch /tmp/pwned)", command],
+        &["-x", "#(x)", command],
+        // A key that isn't one character, a letter or a digit.
+        &["a", "#(x)", command],
+        &["a", "12", command],
+        &["a", "-", command],
+    ] {
+        assert_eq!(check(&head, items), shape, "{items:?}");
+    }
+    for head in [
+        &["-t", "$0", "-T", title, "-x", "C", "-y", "C", "--"][..],
+        &[
+            "-c", "", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+        ],
+        &["-c", "c", "-t", "$0", "-x", "C", "-y", "C", "--"],
+        &[
+            "-c", "c", "-t", "$0", "-T", "#(id)", "-x", "C", "-y", "C", "--",
+        ],
+        &["-c", "c", "-t", "$0", "-T", "x", "-x", "C", "-y", "C", "--"],
+        &[
+            "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "-O", "--",
+        ],
+        &[
+            "-O", "-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C", "--",
+        ],
+        // No target.
+        &["-c", "c", "-T", title, "-x", "C", "-y", "C", "--"],
+        // No `--`: a first label `-T` would be a flag, and its value, expanded, runs a shell
+        // (as a real tmux showed).
+        &["-c", "c", "-t", "$0", "-T", title, "-x", "C", "-y", "C"],
+    ] {
+        assert_eq!(check(head, &["a", "1", command]), shape, "{head:?}");
+        assert_eq!(
+            check(head, &["-T", "#(touch /tmp/pwned)", command]),
+            shape,
+            "{head:?}"
+        );
+    }
+    // A target that isn't a session's id: a format, a pane, a name.
+    for target in ["#{session_id}", "%3", "moa", "$", "$1x"] {
+        let head = [
+            "-c", "c", "-t", target, "-T", title, "-x", "C", "-y", "C", "--",
+        ];
+        assert_eq!(check(&head, &["a", "1", command]), shape, "{target}");
     }
 }
 
@@ -470,12 +641,84 @@ fn every_action_has_a_word_key_and_label() {
             );
         }
     }
-    assert_eq!(KeyAction::ALL.len(), 13);
-    assert_eq!(KeyAction::from_word("layout-5"), None);
+    assert_eq!(KeyAction::ALL.len(), 19);
     assert_eq!(KeyAction::from_word("layout-0"), None);
+    assert_eq!(KeyAction::from_word("layout-10"), None);
     // `s` is the daemon's `find` since S8, and `find-other` no word any more (S9).
     assert_eq!(KeyAction::from_word("find-other"), None);
     assert_eq!(KeyAction::Layout(2).label(), "Layout: focus (agent)");
+}
+
+/// `Ctrl-a 5` to `9` apply your own layouts, and `Ctrl-a L` opens the layouts menu: each has
+/// its own word, key and label, never a preset's.
+#[test]
+fn the_layout_keys_run_one_to_nine_and_the_menu_is_l() {
+    for n in 1..=9u8 {
+        let a = KeyAction::Layout(n);
+        assert_eq!(a.word(), format!("layout-{n}"));
+        assert_eq!(KeyAction::from_word(&a.word()), Some(a));
+        assert_eq!(a.key(), n.to_string());
+    }
+    assert_eq!(KeyAction::Layout(7).word(), "layout-7");
+    assert_eq!(KeyAction::Layout(5).label(), "Layout 5 (your own)");
+    assert_eq!(KeyAction::Layout(9).label(), "Layout 9 (your own)");
+    assert_eq!(KeyAction::Layout(4).label(), "Layout: triage (status)");
+    assert_eq!(KeyAction::from_word("layouts"), Some(KeyAction::Layouts));
+    assert_eq!(KeyAction::Layouts.key(), "L");
+    assert_eq!(KeyAction::Layouts.label(), "Layouts…");
+    let words: Vec<String> = KeyAction::ALL.iter().map(|a| a.word()).collect();
+    assert_eq!(
+        words,
+        [
+            "console", "tree", "plan", "agent", "find", "new", "terminal", "layouts", "layout-1",
+            "layout-2", "layout-3", "layout-4", "layout-5", "layout-6", "layout-7", "layout-8",
+            "layout-9", "repair", "help",
+        ]
+    );
+}
+
+/// A layouts menu entry sends `moa:layout NAME SESSION CLIENT`: any name `layout.set` saves
+/// (one word, which may hold `#`, `'`, `"`, `;`, `{` and `}`), and the client last, as it may
+/// hold spaces.
+#[test]
+fn layout_lines_parse() {
+    assert_eq!(
+        Mailbox::parse("moa:layout w#'x;\"{y} $3 /dev/ttys004"),
+        Ok(Mailbox::Layout {
+            name: "w#'x;\"{y}".into(),
+            session: TmuxSessionId(3),
+            client: ClientName("/dev/ttys004".into()),
+        })
+    );
+    assert_eq!(
+        Mailbox::parse("moa:layout mine $0 client 7"),
+        Ok(Mailbox::Layout {
+            name: "mine".into(),
+            session: TmuxSessionId(0),
+            client: ClientName("client 7".into()),
+        })
+    );
+    // Two quote characters are a name like any other.
+    assert_eq!(
+        Mailbox::parse("moa:layout '' $3 c"),
+        Ok(Mailbox::Layout {
+            name: "''".into(),
+            session: TmuxSessionId(3),
+            client: ClientName("c".into()),
+        })
+    );
+    for bad in [
+        // An empty name, which `layout.set` never saves.
+        "moa:layout  $3 c",
+        // A field missing.
+        "moa:layout mine $3",
+        "moa:layout mine",
+        "moa:layout",
+        "moa:layout mine 3 c",
+        "moa:layout mine $3 ",
+    ] {
+        assert_eq!(Mailbox::parse(bad), Err(MailboxError::Bad), "{bad}");
+    }
 }
 
 const MOA_SESSION: &str = "0b9e6c6e-2a43-4a7e-9d51-6e3f0d3c8a11";

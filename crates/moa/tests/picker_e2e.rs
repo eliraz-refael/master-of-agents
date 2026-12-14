@@ -20,7 +20,7 @@ use common::*;
 
 /// A terminal tall enough for help to show its "In every panel" section unscrolled, as a
 /// popup (90% of it) and as a tab.
-const TALL: (u16, u16) = (120, 60);
+const TALL: (u16, u16) = (120, 70);
 
 /// The query a picker shows on its query line (`› query   3/3 · 3 live`), the first line of
 /// `drawn` (a panel's screen, or the inside of its popup) that has a `›`: the words after

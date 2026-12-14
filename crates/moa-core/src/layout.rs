@@ -441,3 +441,93 @@ pub fn current_layout(state: &State) -> String {
         _ => DEFAULT_LAYOUT.to_string(),
     }
 }
+
+/// Every layout of `names` in the layouts menu's order, each with its `Ctrl-a` digit: the
+/// presets among them in [`PRESET_KEYS`] order with `1` to `4`, then your own (every other
+/// name, a file's own `focus` being the preset's) in the order given, the first five with `5`
+/// to `9` and the rest with none. A hand-written entry named `""` is left out: it can't be
+/// applied ([`LayoutError::NoName`]), and the `layouts` topic has no row for it, so it takes
+/// no digit from a layout that can.
+pub fn menu_order<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, Option<u8>)> {
+    let names: Vec<&str> = names.into_iter().filter(|n| !n.is_empty()).collect();
+    let presets = PRESET_KEYS
+        .iter()
+        .zip(1..)
+        .filter_map(|(preset, key)| Some((*names.iter().find(|n| *n == preset)?, Some(key))));
+    let own = names
+        .iter()
+        .filter(|n| !PRESET_KEYS.contains(n))
+        .enumerate()
+        .map(|(i, name)| {
+            (
+                *name,
+                u8::try_from(i).ok().filter(|i| *i < 5).map(|i| i + 5),
+            )
+        });
+    presets.chain(own).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_order_puts_presets_first_then_your_own() {
+        let names = ["mine", "cockpit", "focus", "classic", "triage", "b"];
+        assert_eq!(
+            menu_order(names),
+            [
+                ("cockpit", Some(1)),
+                ("focus", Some(2)),
+                ("classic", Some(3)),
+                ("triage", Some(4)),
+                ("mine", Some(5)),
+                ("b", Some(6)),
+            ]
+        );
+    }
+
+    /// A file's own `focus` replaces the preset's definition, not its place: it keeps `2`,
+    /// and `5` stays your first own layout's.
+    #[test]
+    fn a_file_entry_named_like_a_preset_is_not_your_own() {
+        // As the merge orders them: the presets the file doesn't have, then the file's.
+        let names = ["cockpit", "classic", "triage", "focus", "x"];
+        let order = menu_order(names);
+        assert_eq!(
+            order,
+            [
+                ("cockpit", Some(1)),
+                ("focus", Some(2)),
+                ("classic", Some(3)),
+                ("triage", Some(4)),
+                ("x", Some(5)),
+            ]
+        );
+        assert_eq!(order.iter().filter(|(n, _)| *n == "focus").count(), 1);
+    }
+
+    /// A hand-written entry named `""` can't be applied and help has no row for it: it takes
+    /// no digit, so `5` is the same layout by the key and in help.
+    #[test]
+    fn an_entry_with_no_name_takes_no_digit() {
+        let names = ["cockpit", "focus", "classic", "triage", "", "mine"];
+        assert_eq!(menu_order(names)[4..], [("mine", Some(5))]);
+    }
+
+    #[test]
+    fn your_own_past_the_ninth_have_no_shortcut() {
+        let own = ["a", "b", "c", "d", "e", "f", "g"];
+        let order = menu_order(PRESET_KEYS.into_iter().chain(own));
+        let keys: Vec<Option<u8>> = order.iter().map(|(_, k)| *k).collect();
+        assert_eq!(
+            keys,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9]
+                .map(Some)
+                .into_iter()
+                .chain([None, None])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(order[9..], [("f", None), ("g", None)]);
+    }
+}

@@ -4,6 +4,7 @@
 use std::str::FromStr;
 
 use super::ids::{ClientName, PaneId, TmuxSessionId, WindowId};
+use crate::layout::check_name;
 
 /// What a moa key or menu item asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,7 +17,10 @@ pub enum KeyAction {
     Find,
     New,
     Terminal,
-    /// A layout, 1 to 4.
+    /// The layouts menu: every layout, picked by name (`moa:layout`).
+    Layouts,
+    /// A layout by its digit, 1 to 9: the presets 1 to 4, your own 5 to 9
+    /// (`layout::menu_order`).
     Layout(u8),
     Repair,
     /// A sheet of help linked into your session (S9).
@@ -24,7 +28,7 @@ pub enum KeyAction {
 }
 
 impl KeyAction {
-    pub const ALL: [KeyAction; 13] = [
+    pub const ALL: [KeyAction; 19] = [
         KeyAction::Console,
         KeyAction::Tree,
         KeyAction::Plan,
@@ -32,10 +36,16 @@ impl KeyAction {
         KeyAction::Find,
         KeyAction::New,
         KeyAction::Terminal,
+        KeyAction::Layouts,
         KeyAction::Layout(1),
         KeyAction::Layout(2),
         KeyAction::Layout(3),
         KeyAction::Layout(4),
+        KeyAction::Layout(5),
+        KeyAction::Layout(6),
+        KeyAction::Layout(7),
+        KeyAction::Layout(8),
+        KeyAction::Layout(9),
         KeyAction::Repair,
         KeyAction::Help,
     ];
@@ -50,6 +60,7 @@ impl KeyAction {
             KeyAction::Find => "find".into(),
             KeyAction::New => "new".into(),
             KeyAction::Terminal => "terminal".into(),
+            KeyAction::Layouts => "layouts".into(),
             KeyAction::Layout(n) => format!("layout-{n}"),
             KeyAction::Repair => "repair".into(),
             KeyAction::Help => "help".into(),
@@ -62,7 +73,7 @@ impl KeyAction {
 
     /// The key that triggers it, after moa's prefix. Not for `Find`: `[ui] picker` decides
     /// which key is `find`'s, so `keymap::ctrl_a` is the only source for its key and label
-    /// (S8).
+    /// (S8). A `Layout` outside 1 to 9 is no action, and has none.
     pub fn key(self) -> &'static str {
         match self {
             KeyAction::Console => "c",
@@ -72,16 +83,22 @@ impl KeyAction {
             KeyAction::Find => "/",
             KeyAction::New => "n",
             KeyAction::Terminal => "$",
-            KeyAction::Layout(1) => "1",
-            KeyAction::Layout(2) => "2",
-            KeyAction::Layout(3) => "3",
-            KeyAction::Layout(_) => "4",
+            KeyAction::Layouts => "L",
+            KeyAction::Layout(n) => {
+                const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+                usize::from(n)
+                    .checked_sub(1)
+                    .and_then(|i| DIGITS.get(i))
+                    .copied()
+                    .unwrap_or("")
+            }
             KeyAction::Repair => "r",
             KeyAction::Help => "?",
         }
     }
 
-    /// The menu text. Not for `Find`, as with [`key`](KeyAction::key).
+    /// The menu text. Not for `Find`, as with [`key`](KeyAction::key), nor for a `Layout`
+    /// outside 1 to 9.
     pub fn label(self) -> &'static str {
         match self {
             KeyAction::Console => "Console",
@@ -91,10 +108,17 @@ impl KeyAction {
             KeyAction::Find => "Find a session…",
             KeyAction::New => "New session…",
             KeyAction::Terminal => "Terminal here",
+            KeyAction::Layouts => "Layouts…",
             KeyAction::Layout(1) => "Layout: cockpit",
             KeyAction::Layout(2) => "Layout: focus (agent)",
             KeyAction::Layout(3) => "Layout: classic",
-            KeyAction::Layout(_) => "Layout: triage (status)",
+            KeyAction::Layout(4) => "Layout: triage (status)",
+            KeyAction::Layout(5) => "Layout 5 (your own)",
+            KeyAction::Layout(6) => "Layout 6 (your own)",
+            KeyAction::Layout(7) => "Layout 7 (your own)",
+            KeyAction::Layout(8) => "Layout 8 (your own)",
+            KeyAction::Layout(9) => "Layout 9 (your own)",
+            KeyAction::Layout(_) => "",
             KeyAction::Repair => "Repair panels",
             KeyAction::Help => "Keys and help",
         }
@@ -122,6 +146,12 @@ pub enum Mailbox {
         client: ClientName,
     },
     Hook(HookMsg),
+    /// A layouts menu entry picked: apply layout `name` (`moa:layout NAME SESSION CLIENT`).
+    Layout {
+        name: String,
+        session: TmuxSessionId,
+        client: ClientName,
+    },
     Prompt {
         token: u64,
         text: String,
@@ -162,6 +192,19 @@ impl Mailbox {
                 Ok(Mailbox::Key {
                     action: KeyAction::from_word(word).ok_or(MailboxError::Bad)?,
                     pane: if pane == "-" { None } else { Some(id(pane)?) },
+                    session: id(session)?,
+                    client: client(c)?,
+                })
+            }
+            // The name is one word (`check_name`); the client is last, as it may hold spaces.
+            "layout" => {
+                let mut f = rest.splitn(3, ' ');
+                let (Some(name), Some(session), Some(c)) = (f.next(), f.next(), f.next()) else {
+                    return Err(MailboxError::Bad);
+                };
+                check_name(name).map_err(|_| MailboxError::Bad)?;
+                Ok(Mailbox::Layout {
+                    name: name.to_string(),
                     session: id(session)?,
                     client: client(c)?,
                 })

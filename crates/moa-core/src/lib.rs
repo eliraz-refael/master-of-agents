@@ -19,6 +19,7 @@ mod hooks;
 pub mod keymap;
 mod keys;
 pub mod layout;
+mod layouts_menu;
 pub mod live;
 pub mod model;
 pub mod names;

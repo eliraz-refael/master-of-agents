@@ -5,7 +5,7 @@
 
 use moa_core::config::Form;
 use moa_core::keymap::ctrl_a;
-use moa_core::layout::PRESET_KEYS;
+use moa_core::layout::menu_order;
 use moa_core::live::DisplayState;
 use moa_core::panel::View;
 
@@ -87,14 +87,16 @@ pub fn build(data: &Data, ctx: &Ctx, width: u16) -> Vec<Line> {
     if let Some(error) = &data.layouts_error {
         out.extend(entry(indent(), &clean(error), Tone::Warn, width));
     }
-    // A preset is numbered by its `Ctrl-a` digit, whatever its place in the file; the
-    // presets come first, in their keys' order, then the rest in the file's.
-    let key_of = |name: &str| PRESET_KEYS.iter().position(|k| *k == name);
-    let mut layouts: Vec<_> = data.layouts.values().collect();
-    layouts.sort_by_key(|l| (key_of(&l.name).unwrap_or(PRESET_KEYS.len()), l.index));
-    for l in layouts {
+    // Each layout is numbered by its `Ctrl-a` digit, in the layouts menu's order: the presets
+    // in their keys' order, whatever their place in the file, then your own in the file's.
+    let mut in_file: Vec<_> = data.layouts.values().collect();
+    in_file.sort_by_key(|l| l.index);
+    for (name, digit) in menu_order(in_file.iter().map(|l| l.name.as_str())) {
+        let Some(l) = in_file.iter().find(|l| l.name == name) else {
+            continue;
+        };
         let mark = if l.current { "▸" } else { " " };
-        let digit = key_of(&l.name).map_or(" ".to_string(), |i| (i + 1).to_string());
+        let digit = digit.map_or(" ".to_string(), |d| d.to_string());
         let lead = Span::new(format!("  {mark} {digit} {}: ", clean(&l.name)), Tone::Head);
         match &l.error {
             Some(error) => out.extend(entry(lead, &clean(error), Tone::Warn, width)),
