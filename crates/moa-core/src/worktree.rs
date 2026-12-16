@@ -37,6 +37,8 @@ pub struct Made {
     pub base_ref: String,
     pub base_commit: String,
     pub fetch: Fetch,
+    /// The worktree was made, but git complained (a failing or slow checkout hook).
+    pub but: Option<Refusal>,
 }
 
 /// Why no worktree was made.
@@ -51,6 +53,10 @@ pub enum Refusal {
     NoGit,
     /// Git's first line of stderr, for anything else.
     Git(String),
+    /// `git worktree add` passed its limit and was stopped.
+    Slow,
+    /// No worktree, but git made the branch before it failed (the reason): it is left there.
+    BranchLeft(String, Box<Refusal>),
 }
 
 /// A git job's answer.
@@ -149,6 +155,11 @@ impl Refusal {
             }
             Refusal::NoGit => "can't find git".into(),
             Refusal::Git(line) => format!("git said: {line}"),
+            Refusal::Slow => "git took too long and was stopped".into(),
+            Refusal::BranchLeft(branch, why) => format!(
+                "{} · the branch {branch} was created and is still there",
+                why.text(home, canonical)
+            ),
         }
     }
 }
@@ -171,6 +182,10 @@ pub fn said(made: &Made, now: UtcMs, home: &Path, canonical: fn(&Path) -> PathBu
         }
         Fetch::Stale { last: None } => s.push_str(", never fetched: fetch failed"),
     }
+    if let Some(but) = &made.but {
+        s.push_str(" · but ");
+        s.push_str(&but.text(home, canonical));
+    }
     s
 }
 
@@ -190,6 +205,7 @@ mod tests {
             base_ref: "origin/main".into(),
             base_commit: "abc".into(),
             fetch,
+            but: None,
         }
     }
 
@@ -332,6 +348,18 @@ mod tests {
         );
         assert_eq!(t(Refusal::NoGit), "can't find git");
         assert_eq!(t(Refusal::Git("boom".into())), "git said: boom");
+        assert_eq!(t(Refusal::Slow), "git took too long and was stopped");
+        assert_eq!(
+            t(Refusal::BranchLeft(
+                "x".into(),
+                Box::new(Refusal::Git("boom".into()))
+            )),
+            "git said: boom · the branch x was created and is still there"
+        );
+        assert_eq!(
+            t(Refusal::BranchLeft("v1/x".into(), Box::new(Refusal::Slow))),
+            "git took too long and was stopped · the branch v1/x was created and is still there"
+        );
     }
 
     #[test]
@@ -352,6 +380,35 @@ mod tests {
         assert_eq!(
             said(Fetch::Stale { last: None }),
             format!("{base}, never fetched: fetch failed")
+        );
+    }
+
+    #[test]
+    fn a_worktree_made_while_git_complained_says_so() {
+        let home = Path::new("/home/u");
+        let now = UtcMs(10 * 86_400_000);
+        let base = "worktree x created from origin/main at ~/code/app/.claude/worktrees/x";
+        let said = |fetch, but| {
+            let made = Made {
+                but: Some(but),
+                ..made(fetch)
+            };
+            said(&made, now, home, same)
+        };
+        let husky = Refusal::Git("husky - command not found".into());
+        assert_eq!(
+            said(Fetch::Fresh, husky.clone()),
+            format!("{base} · but git said: husky - command not found")
+        );
+        assert_eq!(
+            said(Fetch::Stale { last: None }, husky),
+            format!(
+                "{base}, never fetched: fetch failed · but git said: husky - command not found"
+            )
+        );
+        assert_eq!(
+            said(Fetch::NoRemote, Refusal::Slow),
+            format!("{base} · but git took too long and was stopped")
         );
     }
 }

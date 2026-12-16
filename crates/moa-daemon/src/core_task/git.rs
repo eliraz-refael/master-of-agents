@@ -82,15 +82,15 @@ impl From<Ran> for Said {
 }
 
 impl Git {
-    /// `git -C dir args` within `limit`. A git that can't start, or is cut at the limit, is a
-    /// refusal.
+    /// `git -C dir args` within `limit`; `None` when it was cut at the limit. A git that can't
+    /// start is a refusal.
     async fn run(
         &self,
         exe: &Path,
         dir: &Path,
         args: &[&str],
         limit: Duration,
-    ) -> Result<Said, Refusal> {
+    ) -> Result<Option<Said>, Refusal> {
         let mut cmd = Command::new(exe);
         for name in REPO_ENV {
             cmd.env_remove(name);
@@ -101,15 +101,15 @@ impl Git {
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null());
         match run_within(&self.spawner, &mut cmd, limit, OUT_MAX).await {
-            Ok(Some(ran)) => Ok(Said::from(ran)),
-            Ok(None) => Err(Refusal::Git(TOO_SLOW.into())),
+            Ok(ran) => Ok(ran.map(Said::from)),
             Err(_) => Err(Refusal::Git(COULDNT_RUN.into())),
         }
     }
 
-    /// [`Git::run`] within `add_limit`.
+    /// [`Git::run`] within `add_limit`; a call cut at it is a refusal too.
     async fn ask(&self, exe: &Path, dir: &Path, args: &[&str]) -> Result<Said, Refusal> {
-        self.run(exe, dir, args, self.add_limit).await
+        let said = self.run(exe, dir, args, self.add_limit).await?;
+        said.ok_or_else(|| Refusal::Git(TOO_SLOW.into()))
     }
 
     /// Whether the repository has the ref `full` (`refs/...`).
@@ -150,8 +150,8 @@ pub(super) async fn worktree(git: &Git, ask: &GitAsk) -> Result<Made, Refusal> {
             .run(exe, &main, &["fetch", "--quiet", "origin"], git.fetch_limit)
             .await
         {
-            Ok(Said::Yes(_)) => Fetch::Fresh,
-            Ok(Said::No { .. }) | Err(_) => Fetch::Stale { last },
+            Ok(Some(Said::Yes(_))) => Fetch::Fresh,
+            Ok(Some(Said::No { .. }) | None) | Err(_) => Fetch::Stale { last },
         };
         (origins_main(git, exe, &main).await?, fetch)
     } else {
@@ -212,16 +212,56 @@ pub(super) async fn worktree(git: &Git, ask: &GitAsk) -> Result<Made, Refusal> {
         &rel,
         &base_commit,
     ];
-    match git.ask(exe, &main, &add).await? {
-        Said::Yes(_) => Ok(Made {
-            main,
-            path,
-            branch: branch.clone(),
-            base_ref,
-            base_commit,
-            fetch,
-        }),
-        Said::No { line, .. } => Err(Refusal::Git(line)),
+    let failed = match git.run(exe, &main, &add, git.add_limit).await? {
+        Some(Said::Yes(_)) => None,
+        Some(Said::No { line, .. }) => Some(Refusal::Git(line)),
+        None => Some(Refusal::Slow),
+    };
+    let made = Made {
+        main,
+        path,
+        branch: branch.clone(),
+        base_ref,
+        base_commit,
+        fetch,
+        but: None,
+    };
+    match failed {
+        None => Ok(made),
+        Some(why) => after_a_failed_add(git, exe, made, why).await,
+    }
+}
+
+/// What a failed or cut `git worktree add` left, said, as it is: a checkout hook can fail, or
+/// hang, after the worktree is made, and git makes the branch before the folder. A worktree
+/// that is there is named, with git's complaint; else a branch that is there (this job's git
+/// made it: the job refused one that was there before). Nothing is removed. A look that fails
+/// leaves the plain reason.
+async fn after_a_failed_add(
+    git: &Git,
+    exe: &Path,
+    made: Made,
+    why: Refusal,
+) -> Result<Made, Refusal> {
+    let list = ["worktree", "list", "--porcelain"];
+    let Ok(Said::Yes(listed)) = git.ask(exe, &made.main, &list).await else {
+        return Err(why);
+    };
+    let path = canonical(&made.path);
+    let there = listed
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .any(|p| canonical(Path::new(p)) == path);
+    if there {
+        return Ok(Made {
+            but: Some(why),
+            ..made
+        });
+    }
+    let full = format!("refs/heads/{}", made.branch);
+    match git.has(exe, &made.main, &full).await {
+        Ok(true) => Err(Refusal::BranchLeft(made.branch, Box::new(why))),
+        _ => Err(why),
     }
 }
 
@@ -482,6 +522,7 @@ mod tests {
                 base_ref: "origin/main".into(),
                 base_commit: commit_of(&main, "origin/main"),
                 fetch: Fetch::Fresh,
+                but: None,
             }
         );
         assert_eq!(
@@ -575,6 +616,36 @@ mod tests {
         made(main, branch).await.fetch
     }
 
+    /// A shell line that runs `sleep` in a child of its own (not `exec`ed: the case that
+    /// leaves an orphan unless the kill reaches the whole group), which writes its pid to
+    /// `pid_file` first.
+    fn sleeping_child(pid_file: &Path) -> String {
+        format!(
+            "/bin/sh -c 'echo $$ > \"$0\"; exec sleep 30' '{}'",
+            pid_file.display()
+        )
+    }
+
+    /// The sleeping child is gone, if it started at all (no file: it never did). A zombie
+    /// counts as alive.
+    fn the_sleeper_is_gone(pid_file: &Path, started: Instant) {
+        if let Ok(pid) = fs::read_to_string(pid_file) {
+            let pid: u32 = pid.trim().parse().expect("a pid");
+            println!(
+                "the sleeping child started, and the job took {:?}",
+                started.elapsed()
+            );
+            let gone = wait_for(Duration::from_secs(5), || (!pid_alive(pid)).then_some(()));
+            assert!(gone.is_some(), "the sleeping child is still there");
+        }
+    }
+
+    /// An executable script at `path`.
+    fn script(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// The fetch sleeps, in a child of git's own (as ssh would wait on a prompt): the job is
     /// cut at the limit, and the child goes with git.
     #[tokio::test]
@@ -582,21 +653,20 @@ mod tests {
         let root = root();
         let (_, main) = cloned(root.path());
         let sleeper = root.path().join("sleeper");
-        let script = root.path().join("git");
+        let fake = root.path().join("git");
         let text = format!(
             "#!/bin/sh\n\
              if [ \"$3\" = fetch ]; then\n\
-             \x20 /bin/sh -c 'echo $$ > \"$0\"; exec sleep 30' '{}'\n\
+             \x20 {}\n\
              \x20 exit 1\n\
              fi\n\
              exec '{}' \"$@\"\n",
-            sleeper.display(),
+            sleeping_child(&sleeper),
             real_git().display()
         );
-        fs::write(&script, text).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script(&fake, &text);
         let git = Git {
-            exe: Some(script),
+            exe: Some(fake),
             fetch_limit: Duration::from_millis(200),
             ..git_job()
         };
@@ -612,16 +682,100 @@ mod tests {
         );
         assert_eq!(made.fetch, Fetch::Stale { last: None });
         assert_eq!(made.base_commit, commit_of(&main, "origin/main"));
-        // No file: the sleep never started. Else it is gone (a zombie counts as alive).
-        if let Ok(pid) = fs::read_to_string(&sleeper) {
-            let pid: u32 = pid.trim().parse().expect("a pid");
-            println!(
-                "the sleeping child started, and the job took {:?}",
-                started.elapsed()
-            );
-            let gone = wait_for(Duration::from_secs(5), || (!pid_alive(pid)).then_some(()));
-            assert!(gone.is_some(), "the sleeping child is still there");
+        the_sleeper_is_gone(&sleeper, started);
+    }
+
+    /// A repository whose `post-checkout` hook is `body`. The hooks folder is named in the
+    /// repository's own config, so a global `core.hooksPath` can't stand in for it.
+    fn with_hook(root: &Path, body: &str) -> PathBuf {
+        let main = git_repo(&root.join("main"));
+        let hooks = main.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        script(
+            &hooks.join("post-checkout"),
+            &format!("#!/bin/sh\n{body}\n"),
+        );
+        git(
+            &main,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        main
+    }
+
+    #[tokio::test]
+    async fn a_failing_post_checkout_hook_still_names_the_worktree() {
+        let root = root();
+        let main = with_hook(root.path(), "echo 'the hook says no' >&2\nexit 1");
+        let made = made(&main, "hooked").await;
+        assert_eq!(made.but, Some(Refusal::Git("the hook says no".into())));
+        assert_eq!(made.path, main.join(".claude/worktrees/hooked"));
+        assert_eq!(worktrees(&main), [main.clone(), made.path.clone()]);
+        assert_eq!(
+            git(&made.path, &["branch", "--show-current"]).trim(),
+            "hooked"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_hangs_is_cut_and_the_worktree_is_named() {
+        let root = root();
+        let sleeper = root.path().join("sleeper");
+        let armed = root.path().join("armed");
+        let body = format!(
+            "if [ -e '{}' ]; then {}; fi",
+            armed.display(),
+            sleeping_child(&sleeper)
+        );
+        let main = with_hook(root.path(), &body);
+        // Run once, unarmed: the first run of a new script can take a quarter of a second
+        // (macOS checks it), and git must be in the hook, sleeping, when it is cut.
+        let hook = main.join(".git/hooks/post-checkout");
+        let warm = std::process::Command::new(&hook).status().unwrap();
+        assert!(warm.success());
+        fs::write(&armed, "").unwrap();
+        let git = Git {
+            add_limit: Duration::from_millis(300),
+            ..git_job()
+        };
+
+        let started = Instant::now();
+        let made = worktree(&git, &ask(&main, "hung"))
+            .await
+            .expect("the worktree is made");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(made.but, Some(Refusal::Slow));
+        assert_eq!(worktrees(&main), [main.clone(), made.path.clone()]);
+        assert!(sleeper.exists(), "the hook was sleeping when git was cut");
+        the_sleeper_is_gone(&sleeper, started);
+    }
+
+    /// `.claude` is a file: git can't make the folder. Whether it left the branch it made
+    /// first, the answer says.
+    #[tokio::test]
+    async fn a_branch_left_behind_is_named() {
+        let root = root();
+        let main = git_repo(&root.path().join("main"));
+        fs::write(main.join(".claude"), "not a folder\n").unwrap();
+        let result = worktree(&git_job(), &ask(&main, "left")).await;
+        println!("with .claude a file: {result:?}");
+        let there = git_succeeds(
+            &main,
+            &["show-ref", "--verify", "--quiet", "refs/heads/left"],
+        );
+        match &result {
+            Err(Refusal::BranchLeft(branch, why)) => {
+                assert!(there, "the branch named is there");
+                assert_eq!(branch, "left");
+                assert!(matches!(**why, Refusal::Git(_)), "{why:?}");
+            }
+            Err(Refusal::Git(_)) => assert!(!there, "no branch is left unnamed"),
+            other => panic!("an answer it can't be: {other:?}"),
         }
+        assert_eq!(worktrees(&main), std::slice::from_ref(&main));
     }
 
     #[tokio::test]

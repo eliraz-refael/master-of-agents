@@ -2,3 +2,9 @@
 [[profile.default.overrides]]
 filter = 'test(hook_costs_under_15_ms)'
 threads-required = "num-cpus"
+
+# The hanging-hook test cuts `git worktree add` 300 ms in, which must be after git has made
+# the worktree and started the hook; with other tests competing for CPU it may not be yet.
+[[profile.default.overrides]]
+filter = 'test(a_hook_that_hangs_is_cut_and_the_worktree_is_named)'
+threads-required = "num-cpus"
