@@ -70,11 +70,11 @@ fn the_chrome_glyph_set_has_one_width_each() {
     for s in DisplayState::ALL {
         assert!(s.glyph().is_empty() || known(s.glyph()), "{s:?}");
     }
-    // A label starts with its glyph, or is the view's word; the picker's and help's are plain
-    // words (`find a session`, `keys and help`).
+    // A label starts with its glyph, or is the view's word; the picker's, help's and the
+    // new-worktree popup's are plain words (`find a session`, `keys and help`, `New worktree`).
     for v in View::ALL {
         let first = v.label().split(' ').next().unwrap_or("");
-        let words = matches!(v, View::Picker | View::Help);
+        let words = matches!(v, View::Picker | View::Help | View::Worktree);
         assert!(first == v.word() || words || known(first), "{v:?}");
     }
 }

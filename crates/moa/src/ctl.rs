@@ -35,7 +35,7 @@ pub struct StatusArgs {
 /// Where this command was typed, as the environment and the folder say.
 pub(crate) struct Here {
     pub(crate) paths: Paths,
-    /// The folder, in its canonical form.
+    /// The folder, as the system says it ([`Here::folder`] is its canonical form).
     cwd: PathBuf,
 }
 
@@ -46,12 +46,17 @@ impl Here {
         Ok(Here { paths, cwd })
     }
 
+    /// The folder this command was typed in, canonical.
+    pub(crate) fn folder(&self) -> PathBuf {
+        canonical(&self.cwd)
+    }
+
     fn caller(&self) -> CallerInfo {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         CallerInfo {
             moa_session: var("MOA_SESSION"),
             claude_session: var("CLAUDE_CODE_SESSION_ID"),
-            cwd: Some(canonical(&self.cwd)),
+            cwd: Some(self.folder()),
         }
     }
 

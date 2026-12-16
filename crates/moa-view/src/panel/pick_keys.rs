@@ -17,6 +17,15 @@ pub(super) fn closes(k: Key) -> bool {
     matches!(k, Key::Esc | Key::Ctrl('c' | 'g'))
 }
 
+/// Whether `k` edits a line typed into: a printable character, Backspace, Ctrl-u or Ctrl-w.
+pub(super) fn edits(k: Key) -> bool {
+    match k {
+        Key::Backspace | Key::Ctrl('u' | 'w') => true,
+        Key::Char(c) => !c.is_control(),
+        _ => false,
+    }
+}
+
 impl Panel {
     /// The picker's keys (S7). They come before every view's moving keys, so `j`, `k`, `q`
     /// and a space are typed into the query; every edit selects the first row again, and
@@ -30,12 +39,7 @@ impl Panel {
             Key::PageUp | Key::PageDown => {
                 self.list.page(&self.lines, body, k == Key::PageDown);
             }
-            Key::Backspace | Key::Ctrl('u') | Key::Ctrl('w') => {
-                self.edit_query(|e| {
-                    e.key(k);
-                });
-            }
-            Key::Char(c) if !c.is_control() => {
+            k if edits(k) => {
                 self.edit_query(|e| {
                     e.key(k);
                 });
@@ -88,7 +92,8 @@ impl Panel {
             | Item::Project(_)
             | Item::NoProject
             | Item::Suggestion(_)
-            | Item::Moa => {
+            | Item::Moa
+            | Item::Repo(_) => {
                 return Vec::new();
             }
         };

@@ -1,0 +1,636 @@
+//! The new-worktree popup on the Lantern fixture: the project it starts on, the name and what
+//! it previews, the request Enter sends and what its reply does, the search for a project or
+//! a found repository, and its keys.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use moa_core::model::ProjectId;
+use moa_core::op::{Done, Op};
+use moa_core::panel::View;
+use moa_core::publish::Topic;
+use moa_view::ctx::Ctx;
+use moa_view::data::Data;
+use moa_view::fixture::lantern;
+use moa_view::geometry::Size;
+use moa_view::keys::Key;
+use moa_view::line::{Item, Line, Tone};
+use moa_view::panel::{Out, Panel, Screen};
+use moa_view::text;
+use moa_view::views::worktree::{BUSY, CLOSE_HINT, PICK_HINT, Repos, Start};
+use serde_json::{Value, json};
+
+const SIZE: Size = Size { w: 80, h: 16 };
+
+/// The form's hint on its name line.
+const NAME_HINT: &str = "⏎ create · Tab project · Esc cancel";
+
+/// A project row, as the daemon publishes one, active since the fixture's first day.
+fn project(id: i64, name: &str, path: &str, last: Option<&str>) -> Value {
+    json!({
+        "key": id.to_string(),
+        "id": id,
+        "name": name,
+        "path": path,
+        "status": "active",
+        "summary": null,
+        "last_activity_on": last,
+        "created_at": 0,
+        "updated_at": 0,
+        "look_at": null,
+        "hint": null,
+    })
+}
+
+fn opened_in(folder: &str) -> Start {
+    Start {
+        folder: Some(PathBuf::from(folder)),
+        project: None,
+    }
+}
+
+fn done(text: &str, data: Value) -> Done {
+    Done {
+        text: text.to_string(),
+        data,
+    }
+}
+
+fn texts(lines: &[Line]) -> Vec<String> {
+    lines.iter().map(Line::text).collect()
+}
+
+/// The body's words as they were before wrapping: each row without its indent, joined by a
+/// space, or by nothing where a word was broken across rows.
+fn unwrapped(screen: &Screen) -> String {
+    let mut out = String::new();
+    for (line, _) in &screen.body {
+        let row = line.text();
+        if !out.is_empty() && !line.broken {
+            out.push(' ');
+        }
+        out.push_str(row.trim_start());
+    }
+    out
+}
+
+struct T {
+    panel: Panel,
+    data: Data,
+    ctx: Ctx,
+    size: Size,
+    /// The tag the last op sent went out under.
+    tag: u64,
+}
+
+impl T {
+    fn new(start: Start) -> T {
+        let (data, ctx) = lantern();
+        T::with(data, ctx, start)
+    }
+
+    /// The popup as `moa panel worktree --once` draws it, started on `start`.
+    fn with(data: Data, ctx: Ctx, start: Start) -> T {
+        let mut panel = Panel::new(View::Worktree);
+        panel.set_popup(true);
+        panel.set_start(start);
+        panel.screen(&data, &ctx, SIZE);
+        T {
+            panel,
+            data,
+            ctx,
+            size: SIZE,
+            tag: 0,
+        }
+    }
+
+    fn key(&mut self, k: Key) -> Vec<Out> {
+        let outs = self.panel.key(k, &self.data, &self.ctx, self.size);
+        for _ in outs.iter().filter(|o| matches!(o, Out::Send(_))) {
+            self.tag += 1;
+            self.panel.sent(self.tag);
+        }
+        outs
+    }
+
+    fn replied(&mut self, result: Result<Done, String>) -> Option<Out> {
+        self.panel.replied(self.tag, result)
+    }
+
+    fn typed(&mut self, text: &str) {
+        for c in text.chars() {
+            assert_eq!(self.key(Key::Char(c)), Vec::new(), "typing {c:?}");
+        }
+    }
+
+    fn screen(&mut self) -> Screen {
+        self.panel.screen(&self.data, &self.ctx, self.size)
+    }
+
+    fn head(&mut self, row: usize) -> String {
+        self.screen().head[row].text()
+    }
+
+    fn body(&mut self) -> Vec<String> {
+        self.screen().body.iter().map(|(l, _)| l.text()).collect()
+    }
+
+    fn footer(&mut self) -> String {
+        self.screen().footer.text
+    }
+
+    /// The selected row, as the next frame shows it.
+    fn selected(&mut self) -> Option<Item> {
+        self.screen();
+        self.panel.selected().cloned()
+    }
+
+    /// The request Enter sends now, if it sends one.
+    fn sent(&mut self) -> Option<Op> {
+        match self.key(Key::Enter).as_slice() {
+            [Out::Send(op)] => Some(op.clone()),
+            [] => None,
+            other => panic!("one request or none, got {other:?}"),
+        }
+    }
+}
+
+/// What a request for `name` from `folder` looks like.
+fn request(folder: &str, name: &str) -> Op {
+    Op::WorktreeNew {
+        project: None,
+        folder: Some(PathBuf::from(folder)),
+        name: name.to_string(),
+        bg: false,
+    }
+}
+
+// ---------- where it starts ----------
+
+#[test]
+fn it_starts_on_the_project_of_the_folder_it_opened_in() {
+    let mut t = T::new(opened_in("/h/private/kite/src"));
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.footer(), NAME_HINT);
+    // A folder in one of Kite's worktrees is Kite's.
+    let mut t = T::new(opened_in("/h/private/kite/.claude/worktrees/x"));
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+
+    // A project in a subfolder of its repository, asked from the same subfolder of one of
+    // the repository's worktrees; and a project registered at a worktree's own folder.
+    let (mut data, ctx) = lantern();
+    data.upsert(
+        Topic::Projects,
+        vec![
+            project(5, "Mono", "/h/private/mono", None),
+            project(6, "Pkg", "/h/private/mono/packages/a", None),
+            project(7, "Mono z", "/h/private/mono/.claude/worktrees/z", None),
+        ],
+    );
+    let start = opened_in("/h/private/mono/.claude/worktrees/y/packages/a");
+    let mut t = T::with(data.clone(), ctx.clone(), start);
+    assert_eq!(t.head(0), "project › Pkg  ~/private/mono/packages/a");
+    let start = opened_in("/h/private/mono/.claude/worktrees/z/src");
+    let mut t = T::with(data, ctx, start);
+    assert_eq!(
+        t.head(0),
+        "project › Mono z  ~/private/mono/.claude/worktrees/z"
+    );
+}
+
+#[test]
+fn a_project_flag_wins_over_the_folder() {
+    let start = Start {
+        project: Some(ProjectId(3)),
+        ..opened_in("/h/private/kite")
+    };
+    let mut t = T::new(start);
+    assert_eq!(t.head(0), "project › Harbor  ~/private/harbor");
+    // Beacon has no folder: the folder decides.
+    let start = Start {
+        project: Some(ProjectId(4)),
+        ..opened_in("/h/private/kite")
+    };
+    let mut t = T::new(start);
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+}
+
+#[test]
+fn outside_any_project_the_search_is_open() {
+    for start in [opened_in("/h/elsewhere"), Start::default()] {
+        let mut t = T::new(start);
+        let screen = t.screen();
+        assert_eq!(screen.head[0].text(), "project › ");
+        assert_eq!(screen.head[0].spans[0].tone, Tone::Head);
+        assert_eq!(screen.head[1].spans[0].tone, Tone::Dim, "the name waits");
+        // The cursor stands on the project line, after `project › `.
+        assert_eq!(screen.cursor, Some((2 + 10, 1)));
+        assert_eq!(t.footer(), PICK_HINT);
+        assert_eq!(t.selected(), Some(Item::Project(ProjectId(2))));
+    }
+}
+
+// ---------- the name ----------
+
+#[test]
+fn typing_a_name_shows_the_branch_and_the_folder() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert_eq!(t.body(), Vec::<String>::new(), "nothing before a name");
+    t.typed("v1/toast width");
+    let screen = t.screen();
+    assert_eq!(screen.head[1].text(), "name    › v1/toast width");
+    // The cursor stands after the name.
+    assert_eq!(screen.cursor, Some((2 + 10 + 14, 2)));
+    assert_eq!(
+        t.body(),
+        [
+            "  branch v1/toast-width, from the main branch",
+            "  ~/private/lantern/.claude/worktrees/v1-toast-width",
+        ]
+    );
+    let screen = t.screen();
+    assert!(
+        screen
+            .body
+            .iter()
+            .all(|(l, _)| l.spans[0].tone == Tone::Dim)
+    );
+
+    // A name git can't take says why, in place of both.
+    t.key(Key::Ctrl('u'));
+    t.typed("a..b");
+    assert_eq!(t.body(), ["  a branch name can't have '..' in it"]);
+    assert_eq!(t.screen().body[0].0.spans[0].tone, Tone::Warn);
+    t.key(Key::Ctrl('u'));
+    assert_eq!(t.body(), Vec::<String>::new());
+
+    // A project in a worktree previews a folder under the main checkout.
+    let (mut data, ctx) = lantern();
+    data.upsert(
+        Topic::Projects,
+        vec![project(
+            5,
+            "Mono y",
+            "/h/private/mono/.claude/worktrees/y",
+            None,
+        )],
+    );
+    let mut t = T::with(data, ctx, opened_in("/h/private/mono/.claude/worktrees/y"));
+    t.typed("x");
+    assert_eq!(t.body()[1], "  ~/private/mono/.claude/worktrees/x");
+
+    // Once the walk answers, the folder is under the project's repository.
+    let (mut data, ctx) = lantern();
+    data.upsert(
+        Topic::Projects,
+        vec![project(5, "Pkg", "/h/private/mono/packages/a", None)],
+    );
+    let mut t = T::with(data, ctx, opened_in("/h/private/mono/packages/a"));
+    t.typed("x");
+    assert_eq!(
+        t.body()[1],
+        "  ~/private/mono/packages/a/.claude/worktrees/x"
+    );
+    t.panel.set_repos(Repos {
+        found: vec![PathBuf::from("/h/private/mono")],
+        roots: BTreeMap::from([(
+            PathBuf::from("/h/private/mono/packages/a"),
+            Some(PathBuf::from("/h/private/mono")),
+        )]),
+    });
+    assert_eq!(t.body()[1], "  ~/private/mono/.claude/worktrees/x");
+}
+
+#[test]
+fn enter_sends_the_request_and_ok_closes() {
+    let mut t = T::new(opened_in("/h/private/lantern/src"));
+    t.typed("v1/toast width");
+    assert_eq!(
+        t.sent(),
+        Some(request("/h/private/lantern", "v1/toast width"))
+    );
+    assert_eq!(
+        t.body().last().map(String::as_str),
+        Some("  creating the worktree…")
+    );
+    assert_eq!(BUSY, "creating the worktree…");
+    // While it waits, another Enter sends nothing, and typing waits too.
+    assert_eq!(t.sent(), None);
+    assert_eq!(t.key(Key::Char('x')), Vec::new());
+    assert_eq!(t.key(Key::Tab), Vec::new());
+    assert_eq!(t.key(Key::Ctrl('g')), Vec::new());
+    assert_eq!(t.head(1), "name    › v1/toast width");
+    // The reply with nothing to add closes the popup.
+    let data = json!({"path": "/p", "branch": "v1/toast-width", "base": "origin/main", "session": null, "note": null});
+    assert_eq!(t.replied(Ok(done("worktree …", data))), Some(Out::Close));
+
+    // So does an `Ok` with no data at all.
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("x");
+    assert!(t.sent().is_some());
+    assert_eq!(t.replied(Ok(done("", Value::Null))), Some(Out::Close));
+
+    // Esc closes while it waits.
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("x");
+    assert!(t.sent().is_some());
+    assert_eq!(t.key(Key::Esc), [Out::Close]);
+}
+
+#[test]
+fn a_refusal_stays_open_and_can_be_retried() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("v1/toast width");
+    assert!(t.sent().is_some());
+    let refused = "the branch v1/toast-width already exists";
+    assert_eq!(t.replied(Err(refused.to_string())), None);
+    let screen = t.screen();
+    let (last, _) = screen.body.last().unwrap();
+    assert_eq!(last.text(), format!("  {refused}"));
+    assert_eq!(last.spans[0].tone, Tone::Warn);
+    assert_eq!(t.head(1), "name    › v1/toast width");
+    assert_eq!(t.footer(), NAME_HINT);
+    // Another Enter sends it again; the refusal goes.
+    assert_eq!(
+        t.sent(),
+        Some(request("/h/private/lantern", "v1/toast width"))
+    );
+    assert!(!t.body().iter().any(|l| l.contains(refused)));
+    // A refusal for another op's tag is not the request's.
+    assert_eq!(t.panel.replied(t.tag + 7, Err("other".into())), None);
+    assert_eq!(
+        t.body().last().map(String::as_str),
+        Some("  creating the worktree…")
+    );
+
+    // With a name git can't take, nothing is sent; with none, Enter says it needs one.
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("a..b");
+    assert_eq!(t.sent(), None);
+    t.key(Key::Ctrl('u'));
+    assert_eq!(t.sent(), None);
+    assert_eq!(t.body(), ["  a worktree needs a name"]);
+}
+
+// ---------- the search ----------
+
+/// The fixture with what the walk found: Kite's folder (a project's already), two
+/// repositories no project has, and Kite without a repository of its own.
+fn walked(t: &mut T, kite: Option<&str>) {
+    t.panel.set_repos(Repos {
+        found: vec![
+            PathBuf::from("/h/code/alpha"),
+            PathBuf::from("/h/private/kite"),
+            PathBuf::from("/h/private/zebra"),
+        ],
+        roots: BTreeMap::from([
+            (
+                PathBuf::from("/h/private/lantern"),
+                Some(PathBuf::from("/h/private/lantern")),
+            ),
+            (PathBuf::from("/h/private/kite"), kite.map(PathBuf::from)),
+            (
+                PathBuf::from("/h/private/harbor"),
+                Some(PathBuf::from("/h/private/harbor")),
+            ),
+        ]),
+    });
+}
+
+#[test]
+fn tab_searches_projects_then_found_repositories() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    walked(&mut t, Some("/h/private/kite"));
+    assert_eq!(t.key(Key::Tab), Vec::new());
+    assert_eq!(t.head(0), "project › ");
+    assert_eq!(t.footer(), PICK_HINT);
+    // Projects with a folder, the most recently active first (Kite and Lantern today, by
+    // name), then the repositories no project has, by path.
+    let items: Vec<Option<Item>> = t
+        .screen()
+        .body
+        .iter()
+        .map(|(l, _)| l.item.clone())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            Some(Item::Project(ProjectId(2))),
+            Some(Item::Project(ProjectId(1))),
+            Some(Item::Project(ProjectId(3))),
+            Some(Item::Repo("/h/code/alpha".into())),
+            Some(Item::Repo("/h/private/zebra".into())),
+        ]
+    );
+    let body = t.body();
+    assert!(body[0].starts_with(" Kite "), "{body:?}");
+    assert!(body[0].trim_end().ends_with("~/private/kite"), "{body:?}");
+    assert!(body[3].starts_with(" alpha "), "{body:?}");
+    assert!(body[3].trim_end().ends_with("~/code/alpha"), "{body:?}");
+    // ↓, Ctrl-n, ↑ and Ctrl-p move.
+    t.key(Key::Down);
+    t.key(Key::Ctrl('n'));
+    assert_eq!(t.selected(), Some(Item::Project(ProjectId(3))));
+    t.key(Key::Up);
+    assert_eq!(t.selected(), Some(Item::Project(ProjectId(1))));
+    t.key(Key::Ctrl('p'));
+    assert_eq!(t.selected(), Some(Item::Project(ProjectId(2))));
+
+    // Typing filters, as the picker's query does.
+    t.typed("zeb");
+    assert_eq!(t.head(0), "project › zeb");
+    assert_eq!(t.body().len(), 1);
+    assert_eq!(t.selected(), Some(Item::Repo("/h/private/zebra".into())));
+    t.typed("q");
+    assert_eq!(t.body(), ["  no project or repository matches"]);
+    t.key(Key::Backspace);
+    // Enter picks, and moves to the name.
+    assert_eq!(t.key(Key::Enter), Vec::new());
+    assert_eq!(t.head(0), "project › zebra  ~/private/zebra");
+    assert_eq!(t.footer(), NAME_HINT);
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request("/h/private/zebra", "x")));
+
+    // A click on a row picks it too.
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.key(Key::Tab);
+    let body = t.screen().geometry.body;
+    let clicked = moa_view::panel::Mouse::Click {
+        x: body.x + 1,
+        y: body.y + 2,
+    };
+    let (data, ctx, size) = (t.data.clone(), t.ctx.clone(), t.size);
+    t.panel.mouse(clicked, &data, &ctx, size);
+    assert_eq!(t.head(0), "project › Harbor  ~/private/harbor");
+}
+
+#[test]
+fn a_project_without_a_repository_is_dim_and_refused() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    // Before the walk answers, nothing is dim.
+    t.key(Key::Tab);
+    let screen = t.screen();
+    assert!(screen.body[0].0.spans.iter().any(|s| s.tone == Tone::Text));
+    walked(&mut t, None);
+    let screen = t.screen();
+    let kite = &screen.body[0].0;
+    assert_eq!(kite.item, Some(Item::Project(ProjectId(2))));
+    assert!(kite.spans.iter().all(|s| s.tone == Tone::Dim), "{kite:?}");
+    let lantern = &screen.body[1].0;
+    assert!(lantern.spans.iter().any(|s| s.tone == Tone::Text));
+    // Picking it says why, and stays in the search.
+    assert_eq!(t.key(Key::Enter), Vec::new());
+    assert_eq!(t.footer(), "~/private/kite isn't a git repository");
+    assert_eq!(t.head(0), "project › ");
+    assert_eq!(t.selected(), Some(Item::Project(ProjectId(2))));
+}
+
+// ---------- the keys ----------
+
+#[test]
+fn j_k_q_and_space_are_typed() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("j k q");
+    assert_eq!(t.head(1), "name    › j k q");
+    t.panel.paste("a\nb");
+    assert_eq!(t.head(1), "name    › j k qa b");
+    t.key(Key::Tab);
+    t.typed("jkq g");
+    assert_eq!(t.head(0), "project › jkq g");
+    assert_eq!(t.head(1), "name    › j k qa b");
+}
+
+#[test]
+fn esc_in_the_search_goes_back_and_on_the_name_closes() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    t.typed("x");
+    for back in [Key::Esc, Key::Tab] {
+        t.key(Key::Tab);
+        t.key(Key::Down);
+        t.key(Key::Down);
+        assert_eq!(t.key(back), Vec::new(), "{back:?}");
+        assert_eq!(t.head(0), "project › Lantern  ~/private/lantern");
+        assert_eq!(t.head(1), "name    › x");
+        assert_eq!(t.footer(), NAME_HINT);
+    }
+    for close in [Key::Esc, Key::Ctrl('g'), Key::Ctrl('c')] {
+        assert_eq!(t.key(close), [Out::Close], "{close:?}");
+        assert!(t.panel.quits(close), "{close:?}");
+    }
+    assert!(!t.panel.quits(Key::Char('q')));
+}
+
+#[test]
+fn ok_with_a_note_stays_open_until_enter() {
+    let text = "worktree v1/toast-width created from origin/main at \
+                ~/private/lantern/.claude/worktrees/v1-toast-width as of 3d ago: fetch failed · \
+                opened v1/toast-width with acct-a in \
+                ~/private/lantern/.claude/worktrees/v1-toast-width";
+    let data = json!({
+        "path": "/h/private/lantern/.claude/worktrees/v1-toast-width",
+        "branch": "v1/toast-width",
+        "base": "origin/main",
+        "session": null,
+        "note": "as of 3d ago: fetch failed",
+    });
+    let noted = || {
+        let mut t = T::new(opened_in("/h/private/lantern"));
+        t.typed("v1/toast width");
+        assert!(t.sent().is_some());
+        assert_eq!(t.replied(Ok(done(text, data.clone()))), None);
+        t
+    };
+    for w in [70, 40, 20] {
+        let mut t = noted();
+        t.size = Size { w, h: 24 };
+        let screen = t.screen();
+        // The whole text, wrapped, never cut.
+        for (line, _) in &screen.body {
+            assert!(text::width(&line.text()) <= usize::from(screen.geometry.body.w));
+        }
+        assert_eq!(unwrapped(&screen), text, "at {w}");
+        assert_eq!(screen.footer.text, CLOSE_HINT, "at {w}");
+        assert_eq!(CLOSE_HINT, "⏎ close");
+    }
+    // Other keys do nothing; Enter, Esc, Ctrl-c and Ctrl-g close it.
+    for close in [Key::Enter, Key::Esc, Key::Ctrl('c'), Key::Ctrl('g')] {
+        let mut t = noted();
+        for other in [Key::Char('x'), Key::Tab, Key::Down, Key::Backspace] {
+            assert_eq!(t.key(other), Vec::new(), "{other:?}");
+        }
+        assert_eq!(t.head(1), "name    › v1/toast width");
+        assert_eq!(t.key(close), [Out::Close], "{close:?}");
+    }
+}
+
+#[test]
+fn nothing_is_cut_at_narrow_widths() {
+    let fits = |t: &mut T, what: &str| {
+        let screen = t.screen();
+        let w = usize::from(screen.geometry.body.w);
+        for line in screen.head.iter().chain(screen.body.iter().map(|(l, _)| l)) {
+            assert!(
+                text::width(&line.text()) <= w,
+                "{what}: {:?} at {w}",
+                line.text()
+            );
+        }
+        let footer = usize::from(screen.geometry.footer.w);
+        assert!(
+            text::width(&screen.footer.text) <= footer,
+            "{what}: footer {:?} at {footer}",
+            screen.footer.text
+        );
+        if let Some((x, y)) = screen.cursor {
+            assert!(screen.geometry.head.unwrap().contains(x, y), "{what}");
+        }
+    };
+    for w in [40, 20] {
+        let mut t = T::new(opened_in("/h/private/lantern"));
+        walked(&mut t, None);
+        t.size = Size { w, h: 24 };
+        t.typed("設計レビュー/とても長い名前のブランチ");
+        fits(&mut t, "a CJK name");
+        let shown = unwrapped(&t.screen());
+        let branch = "branch 設計レビュー/とても長い名前のブランチ, from the main branch";
+        assert!(shown.starts_with(branch), "{shown}");
+        let folder = "~/private/lantern/.claude/worktrees/設計レビュー-とても長い名前のブランチ";
+        assert!(shown.ends_with(folder), "{shown}");
+        t.key(Key::Ctrl('u'));
+        t.typed("設計..レビュー");
+        fits(&mut t, "a refused name");
+        assert!(t.sent().is_none());
+        t.key(Key::Tab);
+        fits(&mut t, "the search");
+        t.typed("zz");
+        fits(&mut t, "no match");
+        t.key(Key::Tab);
+        t.key(Key::Ctrl('u'));
+        t.typed("v1/a");
+        assert!(t.sent().is_some());
+        fits(&mut t, "busy");
+        t.replied(Err(format!("git said: {}", "fatal: 設計 ".repeat(8))));
+        fits(&mut t, "refused");
+    }
+}
+
+#[test]
+fn the_view_has_its_word_label_and_hint() {
+    assert_eq!(View::Worktree.word(), "worktree");
+    assert_eq!(View::Worktree.label(), "New worktree");
+    assert!(View::Worktree.is_popup());
+    assert_eq!(moa_view::keys::hint(View::Worktree, false), NAME_HINT);
+    assert_eq!(moa_core::panel::WORKTREE_SIZE, "-w 70% -h 50%");
+    assert_eq!(moa_core::panel::WORKTREE_TITLE, "⑂ new worktree");
+    // The builder on its own draws the form as it starts: nothing typed.
+    let (data, ctx) = lantern();
+    let lines = moa_view::views::build(
+        View::Worktree,
+        &data,
+        &ctx,
+        &moa_view::views::ViewUi::default(),
+        80,
+    );
+    assert!(texts(&lines).iter().all(|l| text::width(l) <= 80));
+}

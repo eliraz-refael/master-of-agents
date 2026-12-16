@@ -805,6 +805,26 @@ fn asked_from_inside_a_worktree_the_project_and_subfolder_are_kept() {
     assert_eq!(st.projects().count(), projects, "no project made");
 }
 
+/// A project registered at a worktree's own folder: asked from there, the request is that
+/// project's, not the main checkout's, and no project is made.
+#[test]
+fn asked_from_a_worktree_that_is_a_project_it_is_that_project() {
+    let (b, mut st) = typical();
+    let mono = b.home.join("private/mono");
+    let main = add_project(&b, &mut st, "Mono", &mono);
+    let x = mono.join(".claude/worktrees/x");
+    let wt = add_project(&b, &mut st, "Mono x", &x);
+    assert_ne!(main, wt);
+    let projects = st.projects().count();
+    let ask = the_git(&send(&b, &mut st, 1, by_folder(x.clone())));
+    assert_eq!(ask.folder, x);
+    let fx = answer(&b, &mut st, ask.job, Ok(made(&mono, "toast-width")));
+    let id = the_open(&fx).0;
+    assert_eq!(st.session(id).unwrap().project_id, Some(wt));
+    assert_eq!(the_workspace(&fx).project_id, Some(wt));
+    assert_eq!(st.projects().count(), projects, "no project made");
+}
+
 /// While moa can't save, git isn't asked: nothing it made could be recorded.
 #[test]
 fn while_moa_cant_save_git_isnt_asked() {

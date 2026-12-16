@@ -20,7 +20,7 @@ use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
 use crate::op::{ConnId, OpError};
 use crate::state::{Caller, State, Table};
 use crate::tmux::link::Said;
-use crate::worktree::{GitAsk, GitDone, branch_name, in_main, note, said, session_dir};
+use crate::worktree::{GitAsk, GitDone, branch_name, in_main, note, project_of, said, session_dir};
 
 const NEEDS_ONE: &str = "worktree new needs a project or a folder";
 
@@ -104,15 +104,15 @@ fn checked(
             (Some(p.id), dir.to_path_buf())
         }
         // git is asked from the folder itself. A folder inside one of the repository's
-        // worktrees has the project of the same folder in the main checkout.
+        // worktrees has the project of the same folder in the main checkout, unless a
+        // project is registered at that worktree ([`project_of`]).
         (None, Some(folder)) => {
             let folder = (state.deps().canonical)(folder);
-            let same = in_main(&folder);
-            match project_for(state, &same) {
+            match project_of(&projects::project_folders(state), &folder) {
                 Some(id) => (Some(id), folder),
                 // It will become a project: one this brain may make.
                 None => {
-                    projects::folder(state, &same)?;
+                    projects::folder(state, &in_main(&folder))?;
                     (None, folder)
                 }
             }

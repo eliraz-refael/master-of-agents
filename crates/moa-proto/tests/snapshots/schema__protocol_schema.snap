@@ -2281,7 +2281,8 @@ expression: all
           "terms",
           "empty-slot",
           "help",
-          "setup"
+          "setup",
+          "worktree"
         ]
       },
       "Leaf": {

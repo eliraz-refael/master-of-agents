@@ -24,12 +24,14 @@ pub mod status;
 pub mod terms;
 pub mod today;
 pub mod tree;
+pub mod worktree;
 
 /// What a view keeps in the panel rather than in the brain: the projects opened in the
 /// projects view, the groups opened in the big picture (kept while the panel runs, not
 /// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
-/// picker's query, as typed. And the session in the agent spot of the panel's window, as its
-/// own `panels` row last said: the tree marks it.
+/// picker's query, as typed (the new-worktree popup's search types into it too). The session
+/// in the agent spot of the panel's window, as its own `panels` row last said: the tree marks
+/// it. And the new-worktree popup's form.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
@@ -37,6 +39,7 @@ pub struct ViewUi {
     pub tab: usize,
     pub query: String,
     pub spot: Option<SessionId>,
+    pub worktree: worktree::Form,
 }
 
 /// The lines of `view`, `width` cells wide.
@@ -53,6 +56,7 @@ pub fn build(view: View, data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec
         View::Terms => terms::lines(data, ctx, width),
         View::EmptySlot => empty_slot::build(width),
         View::Help => help::build(data, ctx, width),
+        View::Worktree => worktree::build(data, ctx, ui, width),
         View::Console => {
             console::build(data, ctx, &console::ConsoleUi::default(), true, width).lines
         }
@@ -79,7 +83,8 @@ pub fn not_yet(view: View) -> Option<&'static str> {
         | View::Picture
         | View::Picker
         | View::Terms
-        | View::Help => None,
+        | View::Help
+        | View::Worktree => None,
     }
 }
 

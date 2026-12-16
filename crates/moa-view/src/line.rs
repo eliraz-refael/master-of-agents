@@ -139,6 +139,8 @@ pub enum Item {
     /// A conversation of the index no session holds yet (the picker's older ones), by its
     /// id.
     Conversation(String),
+    /// A repository the new-worktree popup's walk found, by its folder.
+    Repo(String),
 }
 
 impl Item {
@@ -154,6 +156,7 @@ impl Item {
             Item::Term { .. } => "term",
             Item::Moa => "moa",
             Item::Conversation(_) => "conversation",
+            Item::Repo(_) => "repo",
         }
     }
 }

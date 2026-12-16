@@ -160,7 +160,8 @@ pub fn title(data: &Data, item: &Item) -> Option<String> {
         | Item::Project(_)
         | Item::NoProject
         | Item::Suggestion(_)
-        | Item::Moa => None,
+        | Item::Moa
+        | Item::Repo(_) => None,
     }
 }
 
@@ -333,7 +334,7 @@ fn subsequence(term: &str, hay: &str) -> bool {
 }
 
 /// The query's terms: lowercased and split on spaces.
-fn terms(query: &str) -> Vec<String> {
+pub(crate) fn terms(query: &str) -> Vec<String> {
     query
         .to_lowercase()
         .split_whitespace()
@@ -349,7 +350,7 @@ pub fn rank(query: &str, hay: &str) -> Option<usize> {
 }
 
 /// [`rank`] for a query already split into its lowercase terms.
-fn rank_terms(terms: &[String], hay: &str) -> Option<usize> {
+pub(crate) fn rank_terms(terms: &[String], hay: &str) -> Option<usize> {
     let mut rank = 0;
     for term in terms {
         if !subsequence(term, hay) {
@@ -512,7 +513,7 @@ fn row_line(row: &PickRow, terms: &[String], ctx: &Ctx, width: usize) -> Line {
 }
 
 /// `text` as spans in `tone`, with the graphemes the terms hit in [`Tone::Hit`].
-fn highlighted(text: &str, terms: &[String], tone: Tone, bold: bool) -> Vec<Span> {
+pub(crate) fn highlighted(text: &str, terms: &[String], tone: Tone, bold: bool) -> Vec<Span> {
     let hit = hits(text, terms);
     let mut spans: Vec<Span> = Vec::new();
     for (g, on) in text.graphemes(true).zip(hit) {

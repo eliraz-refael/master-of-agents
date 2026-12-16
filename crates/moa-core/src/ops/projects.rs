@@ -14,7 +14,7 @@ use crate::live::spike_state;
 use crate::model::{Project, ProjectId, ProjectStatus, Session, SessionId};
 use crate::names::{label, newest_first};
 use crate::op::{Done, OpError};
-use crate::route::{is_under, is_under_any};
+use crate::route::{deepest_under, is_under, is_under_any};
 use crate::state::{State, Table};
 use crate::text::cut;
 use crate::time::age;
@@ -48,22 +48,24 @@ fn find<'a>(state: &'a State, name: &str) -> Option<&'a Project> {
 /// ([`State::project_dir`], made so at start), since projects from the spike were never
 /// canonicalised.
 pub(crate) fn project_for(state: &State, path: &Path) -> Option<ProjectId> {
+    // The longest folder; two projects for one folder go to the older one.
+    deepest_under(project_folders(state), path)
+}
+
+/// Each project's folders, as stored and canonical ([`State::project_dir`]), the oldest
+/// project first: what [`project_for`] and [`crate::worktree::project_of`] choose among.
+pub(crate) fn project_folders(state: &State) -> Vec<(ProjectId, &Path)> {
     state
         .projects()
-        .filter_map(|p| {
+        .flat_map(|p| {
             p.path
                 .as_deref()
                 .map(Path::new)
                 .into_iter()
                 .chain(state.project_dir(p.id))
-                .filter(|f| is_under(path, f))
-                .map(|f| f.components().count())
-                .max()
-                .map(|depth| (depth, p.id))
+                .map(move |f| (p.id, f))
         })
-        // The longest folder; two projects for one folder go to the older one.
-        .max_by_key(|(depth, id)| (*depth, std::cmp::Reverse(*id)))
-        .map(|(_, id)| id)
+        .collect()
 }
 
 /// The project `name` finds as [`find`] does, or why none.

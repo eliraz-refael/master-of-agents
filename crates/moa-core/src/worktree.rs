@@ -3,6 +3,7 @@
 //! caller supplies `is_dir` and `canonical`.
 
 use crate::ops::term::with_tilde;
+use crate::route::deepest_under;
 use crate::time::{self, UtcMs};
 use std::path::{Path, PathBuf};
 
@@ -149,6 +150,21 @@ pub fn in_main(path: &Path) -> PathBuf {
             .collect(),
         None => path.to_path_buf(),
     }
+}
+
+/// The project of a folder, among `projects` (each with a folder; the oldest first): the
+/// deepest one the folder itself is under, when that project's own folder is inside one of a
+/// repository's worktrees (a project registered at a worktree); otherwise the deepest one
+/// that the same folder in the main checkout ([`in_main`]) is under. "Deepest" is
+/// [`deepest_under`]'s. `worktree.new` and the new-worktree popup both ask this.
+pub fn project_of<T: Clone>(projects: &[(T, &Path)], folder: &Path) -> Option<T> {
+    let own = deepest_under(projects.iter().map(|(t, f)| ((t, *f), *f)), folder);
+    if let Some((t, f)) = own
+        && in_main(f) != f
+    {
+        return Some(t.clone());
+    }
+    deepest_under(projects.iter().map(|(t, f)| (t, *f)), &in_main(folder)).cloned()
 }
 
 fn shown(path: &Path, home: &Path, canonical: fn(&Path) -> PathBuf) -> String {
@@ -391,6 +407,26 @@ mod tests {
             in_main(Path::new("/r/.claude/worktrees/y/.claude/worktrees/z/a")),
             Path::new("/r/.claude/worktrees/z/a")
         );
+    }
+
+    #[test]
+    fn the_project_of_a_folder_in_a_worktree() {
+        let mono = Path::new("/r");
+        let projects = [
+            (1, mono),
+            (2, Path::new("/r/packages/a")),
+            (3, Path::new("/r/.claude/worktrees/z")),
+        ];
+        let of = |p: &str| project_of(&projects, Path::new(p));
+        assert_eq!(of("/r/src"), Some(1));
+        assert_eq!(of("/r/packages/a/src"), Some(2));
+        // The same folder in the main checkout.
+        assert_eq!(of("/r/.claude/worktrees/y/packages/a"), Some(2));
+        assert_eq!(of("/r/.claude/worktrees/y"), Some(1));
+        // A project registered at a worktree is that worktree's.
+        assert_eq!(of("/r/.claude/worktrees/z"), Some(3));
+        assert_eq!(of("/r/.claude/worktrees/z/packages/a"), Some(3));
+        assert_eq!(of("/elsewhere"), None);
     }
 
     #[test]

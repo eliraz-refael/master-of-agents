@@ -176,6 +176,7 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
         View::Picker => "↵ jump · ↑↓ move · esc close",
         View::Terms => "↵ jump · x close · r name · n note · t timeout · esc close",
         View::Help => "j/k scroll · q close",
+        View::Worktree => "⏎ create · Tab project · Esc cancel",
         View::Console | View::EmptySlot | View::Setup => "",
     }
 }
@@ -200,6 +201,7 @@ pub fn picture_hint(tab: View, adopted_selected: bool) -> &'static str {
         | View::Terms
         | View::EmptySlot
         | View::Help
-        | View::Setup => hint(View::Picture, adopted_selected),
+        | View::Setup
+        | View::Worktree => hint(View::Picture, adopted_selected),
     }
 }

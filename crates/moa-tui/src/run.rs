@@ -35,12 +35,16 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::{Mouse, Out, Panel, Screen};
 use moa_view::text;
+use moa_view::views::worktree::Repos;
+/// Where a panel was started, which the new-worktree popup starts from.
+pub use moa_view::views::worktree::Start;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep, interval_at, sleep, sleep_until};
 
 use crate::draw::draw;
+use crate::repos::{self, Scan};
 use crate::theme::{self, Theme};
 use crate::{clipboard, inbox};
 
@@ -75,6 +79,8 @@ pub struct PanelOptions {
     pub once: bool,
     /// How this panel was started to follow moa's build, if it was ([`Followed::from_env`]).
     pub followed: Option<Followed>,
+    /// Where it was started: the new-worktree popup's project line starts from it.
+    pub start: Start,
 }
 
 /// Taking the terminal: the alternate screen, the cursor hidden, every mouse event (motion
@@ -182,6 +188,7 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
         ],
         (true, View::Terms) => &[Topic::Terms, Topic::Brain],
         (true, View::Help) => &[Topic::Brain, Topic::Layouts],
+        (true, View::Worktree) => &[Topic::Projects, Topic::Brain],
         // moa's inbox: the console's own, its strip's sessions and keep-awake question
         // (`status`) among them.
         (true, View::Console) => &[
@@ -194,6 +201,48 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
             Topic::Status,
         ],
         _ => TOPICS,
+    }
+}
+
+/// When the new-worktree popup walks for repositories: once, as soon as the brain and the
+/// projects have both arrived. No other view walks.
+#[derive(Clone, Debug, Default)]
+pub struct Walk {
+    arrived: BTreeSet<Topic>,
+    asked: bool,
+}
+
+impl Walk {
+    /// `topics` arrived (a snapshot's or a patch's) into `data`, for a panel showing `view`:
+    /// what to walk the first time the brain and the projects are both in; `None` before,
+    /// and ever after.
+    pub fn arrived(
+        &mut self,
+        view: View,
+        topics: impl IntoIterator<Item = Topic>,
+        data: &Data,
+    ) -> Option<Scan> {
+        if view != View::Worktree || self.asked {
+            return None;
+        }
+        self.arrived.extend(topics);
+        if !(self.arrived.contains(&Topic::Brain) && self.arrived.contains(&Topic::Projects)) {
+            return None;
+        }
+        self.asked = true;
+        let roots = data
+            .brain
+            .iter()
+            .flat_map(|b| &b.folders)
+            .map(PathBuf::from)
+            .collect();
+        let folders = data
+            .projects
+            .values()
+            .filter_map(|p| p.path.as_deref().filter(|f| !f.is_empty()))
+            .map(PathBuf::from)
+            .collect();
+        Some(Scan { roots, folders })
     }
 }
 
@@ -513,6 +562,8 @@ enum Wake {
     Copied(Result<(), String>),
     /// moa's inbox opened, or couldn't.
     Opened(Result<(), String>),
+    /// The new-worktree popup's walk ended: what it found.
+    Walked(Repos),
     /// A popup's close waited [`CLOSE_WAIT`] for its replies: it closes anyway.
     CloseDue,
 }
@@ -521,6 +572,7 @@ enum Wake {
 enum Ran {
     Copied(Result<(), String>),
     Opened(Result<(), String>),
+    Walked(Repos),
 }
 
 /// What the connection has for the loop; never ready while it has nothing to say.
@@ -583,6 +635,7 @@ async fn next_wake(
         Some(ran) = ran.recv() => match ran {
             Ran::Copied(copied) => Wake::Copied(copied),
             Ran::Opened(opened) => Wake::Opened(opened),
+            Ran::Walked(repos) => Wake::Walked(repos),
         },
     }
 }
@@ -645,10 +698,12 @@ struct Loop {
     /// Starts a program in the panel's place ([`follow::start_in_place`]); returns only why
     /// it couldn't.
     exec: fn(&Path, &Followed) -> io::Error,
-    /// Where a program run on its own thread (a copy, moa's inbox) says how it went; the
-    /// loop wakes for it.
+    /// Where a program run on its own thread (a copy, moa's inbox, the new-worktree popup's
+    /// walk) says how it went; the loop wakes for it.
     ran: UnboundedSender<Ran>,
     runs: UnboundedReceiver<Ran>,
+    /// When the new-worktree popup walks for repositories.
+    walk: Walk,
 }
 
 impl Drop for Loop {
@@ -691,12 +746,14 @@ impl Loop {
             exec: follow::start_in_place,
             ran,
             runs,
+            walk: Walk::default(),
         };
         // moa tags a panel it places as it starts it (L7), so a placed panel is moa's
         // before its row says so; a panel started by hand isn't, and a popup never is,
         // whatever `MOA_NO_AUTOSTART` says: it has no pane for moa to manage (S8).
         lp.panel.set_managed(lp.placed() && !lp.opts.once);
         lp.panel.set_popup(lp.opts.once);
+        lp.panel.set_start(lp.opts.start.clone());
         lp
     }
 
@@ -818,6 +875,18 @@ impl Loop {
         let ran = self.ran.clone();
         inbox::open(args, move |r| {
             let _ = ran.send(Ran::Opened(r));
+        });
+    }
+
+    /// `topics` arrived: the new-worktree popup's walk starts, on a thread of its own, once
+    /// the brain and the projects are both in ([`Walk`]).
+    fn arrived(&mut self, topics: impl IntoIterator<Item = Topic>) {
+        let Some(scan) = self.walk.arrived(self.panel.view(), topics, &self.data) else {
+            return;
+        };
+        let ran = self.ran.clone();
+        repos::walk_off(scan, move |found| {
+            let _ = ran.send(Ran::Walked(found));
         });
     }
 
@@ -947,6 +1016,10 @@ impl Loop {
                 self.panel.note(&format!("{NO_INBOX}: {why}"));
                 true
             }
+            Wake::Walked(found) => {
+                self.panel.set_repos(found);
+                true
+            }
         };
         Turn::Go(redraw)
     }
@@ -1036,6 +1109,12 @@ impl Loop {
     fn take(&mut self, msg: LiveMsg) -> bool {
         match msg {
             LiveMsg::Patch(patch) => {
+                let topics: Vec<Topic> = patch
+                    .delete
+                    .keys()
+                    .chain(patch.upsert.keys())
+                    .copied()
+                    .collect();
                 for (topic, keys) in patch.delete {
                     self.data.delete(topic, &keys);
                 }
@@ -1043,12 +1122,15 @@ impl Loop {
                     self.data.upsert(topic, rows);
                 }
                 self.follow_row();
+                self.arrived(topics);
             }
             LiveMsg::Snapshot(snapshot) => {
+                let topics: Vec<Topic> = snapshot.topics.keys().copied().collect();
                 for (topic, rows) in snapshot.topics {
                     self.data.replace(topic, rows);
                 }
                 self.follow_row();
+                self.arrived(topics);
             }
             LiveMsg::Event(CoreEvent::Error { message }) => self.panel.error(&message, now()),
             // Every panel hears it: it shows a while, dim, and goes (its deadline wakes us).
@@ -1128,9 +1210,11 @@ impl Loop {
         match result {
             Ok(linked) => {
                 self.data = Data::default();
+                let topics: Vec<Topic> = linked.snapshot.topics.keys().copied().collect();
                 for (topic, rows) in linked.snapshot.topics {
                     self.data.replace(topic, rows);
                 }
+                self.arrived(topics);
                 if let Some(view) = linked.view {
                     self.panel.set_view(view);
                 }
@@ -1538,7 +1622,7 @@ mod tests {
 
     use super::{
         Failed, Fault, Followed, Link, Logbook, Loop, MISMATCH, ONCE_DOWN, ONCE_MISMATCH,
-        PanelOptions, TRYING, Turn, Wake, now,
+        PanelOptions, Start, TRYING, Turn, Wake, now,
     };
     use crate::theme::{ColorMode, Theme};
 
@@ -1567,6 +1651,7 @@ mod tests {
             log: None,
             once: false,
             followed: None,
+            start: Start::default(),
         };
         let theme = Theme {
             mode: ColorMode::True,

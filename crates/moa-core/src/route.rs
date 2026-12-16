@@ -29,6 +29,25 @@ pub fn is_under_any(path: &Path, folders: &[PathBuf]) -> bool {
     folders.iter().any(|f| is_under(path, f))
 }
 
+/// The `T` whose folder is the longest whole-folder prefix of `path`, as [`is_under`] judges;
+/// between equals, the first given. `None` when `path` is under none of them.
+pub fn deepest_under<'a, T>(
+    folders: impl IntoIterator<Item = (T, &'a Path)>,
+    path: &Path,
+) -> Option<T> {
+    let mut best: Option<(usize, T)> = None;
+    for (t, folder) in folders {
+        if !is_under(path, folder) {
+            continue;
+        }
+        let depth = folder.components().count();
+        if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+            best = Some((depth, t));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
 /// Routes `cwd` for `account`. `home` is the opener's brain, else `default`.
 ///
 /// - No account, or one moa.toml doesn't list: `home`. (`moactl` writes from an unlisted
@@ -194,6 +213,27 @@ store = "~/.claude-b"
         for cwd in ["/", "/anywhere", "/h/private"] {
             assert_eq!(route(&c, Some(&b), p(cwd), None), Route::NotAvailable);
         }
+    }
+
+    #[test]
+    fn the_deepest_folder_wins_and_the_first_of_equals() {
+        let folders = [
+            ('a', p("/h/private")),
+            ('b', p("/h/private/lantern")),
+            ('c', p("/h/private/lantern/")),
+            ('d', p("/h/private/lan")),
+        ];
+        let deepest = |path: &str| deepest_under(folders, p(path));
+        assert_eq!(deepest("/h/private/lantern/src"), Some('b'));
+        assert_eq!(deepest("/h/private/lantern"), Some('b'));
+        assert_eq!(deepest("/h/private/kite"), Some('a'));
+        assert_eq!(
+            deepest("/h/private/lantern2"),
+            Some('a'),
+            "whole folders only"
+        );
+        assert_eq!(deepest("/h/elsewhere"), None);
+        assert_eq!(deepest("/h/private/../private/lantern"), None);
     }
 
     #[test]
