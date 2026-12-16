@@ -38,6 +38,7 @@ use crate::tmux::{self, TmuxCmd, TmuxLink};
 
 mod caffeinate;
 mod drain;
+mod git;
 mod recover;
 mod scan;
 #[cfg(test)]
@@ -162,6 +163,10 @@ enum Item {
     Stop(oneshot::Sender<()>),
     /// Tests only: panics outside `catch_unwind`.
     Crash,
+    /// Tests only: runs on the core task between steps, with the core's parts at hand (to
+    /// swap one, or carry out an effect as the drain does).
+    #[cfg(test)]
+    OnCore(Box<dyn FnOnce(&mut Core) + Send + Sync>),
 }
 
 /// Appends hook lines to the spool, as `moa hook` does when the daemon is down. A line that
@@ -404,6 +409,7 @@ impl CoreHandle {
             start_drained_again: false,
             spool: spool.clone(),
             scans: scan::Scans::claude(),
+            gits: git::Gits::real(moa_platform::Spawner),
             caffeinate,
             panic_next: panic_next.clone(),
             finished_tx,

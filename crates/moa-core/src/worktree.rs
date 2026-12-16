@@ -60,7 +60,8 @@ pub struct GitDone {
     pub result: Result<Made, Refusal>,
 }
 
-/// The branch a typed name gives: trimmed, each space written `-`; or why it can't be one.
+/// The branch a typed name gives: trimmed, each space written `-`, at most 250 bytes; or why
+/// it can't be one.
 pub fn branch_name(typed: &str) -> Result<String, String> {
     let name = typed.trim().replace(' ', "-");
     if name.is_empty() {
@@ -84,6 +85,12 @@ pub fn branch_name(typed: &str) -> Result<String, String> {
         || name == "HEAD"
     {
         return Err(format!("'{name}' can't be a branch name"));
+    }
+    // A file name has at most 255 bytes, and git writes `<branch>.lock` first. `git worktree
+    // add -b` makes the branch before the folder: a name whose folder can't be made would
+    // leave its branch behind.
+    if name.len() > 250 {
+        return Err("a worktree's name can be at most 250 bytes".into());
     }
     Ok(name)
 }
@@ -252,6 +259,26 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_quotes_the_converted_name() {
+        assert_eq!(
+            branch_name(" -a b"),
+            Err("'-a-b' can't be a branch name".into())
+        );
+    }
+
+    #[test]
+    fn a_name_is_at_most_250_bytes() {
+        let longest = "a".repeat(250);
+        assert_eq!(branch_name(&longest), Ok(longest.clone()));
+        let too_long = "a worktree's name can be at most 250 bytes";
+        assert_eq!(branch_name(&"a".repeat(251)), Err(too_long.into()));
+        // 200 characters of three bytes each.
+        let cjk = "設".repeat(200);
+        assert_eq!(cjk.len(), 600);
+        assert_eq!(branch_name(&cjk), Err(too_long.into()));
+    }
+
+    #[test]
     fn folder_names() {
         assert_eq!(dir_name("v1/a/b"), "v1-a-b");
         assert_eq!(
@@ -268,7 +295,7 @@ mod tests {
         let dir = |project: &str, is_dir: &dyn Fn(&Path) -> bool| {
             session_dir(main, wt, Path::new(project), is_dir)
         };
-        assert_eq!(dir("/r", &there), wt);
+        assert_eq!(dir("/r", &|_| true), wt);
         assert_eq!(dir("/r/packages/a", &there), wt.join("packages/a"));
         assert_eq!(dir("/r/packages/a", &|_| false), wt);
         assert_eq!(dir("/r/.claude/worktrees/old", &|_| true), wt);

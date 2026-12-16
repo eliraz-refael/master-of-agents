@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 libc.workspace = true
-tokio = { workspace = true, features = ["net", "sync", "process", "io-util", "rt"] }
+tokio = { workspace = true, features = ["net", "sync", "process", "io-util", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

@@ -801,6 +801,8 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         Input::LayoutsChanged => config_reload::layouts(state),
         Input::InstructionsChanged => config_reload::instructions(state, now),
         Input::Conversations(found) => conversations::found(state, found),
+        // Task 4 fills this in.
+        Input::Git(_) => Vec::new(),
         // Answered once the ask ends or its wait runs out (A4), or at once when refused.
         Input::Client {
             conn,

@@ -1,6 +1,7 @@
 //! Test support for moa: a throwaway tmux server in an isolated home and environment.
 
 pub mod brain;
+mod git;
 pub mod recording;
 mod sandbox;
 pub mod spike_fixture;
@@ -9,6 +10,7 @@ pub mod stub;
 pub mod temp_brain;
 mod terminal;
 
+pub use git::{git, git_repo, git_succeeds};
 pub use sandbox::{Sandbox, TMUX_NOT_FOUND, tmux_path, wait_for};
 pub use spike_fixture::{OLD_SCHEMA_SQL, Scenario, SpikeBrain, SpikeFixture, ids};
 pub use stub::{StubStep, stub_log, write_stub_script};

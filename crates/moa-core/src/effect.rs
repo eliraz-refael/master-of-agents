@@ -126,6 +126,8 @@ pub enum Input {
     Conversations(Vec<crate::model::FoundConversation>),
     /// The keep-awake switch's shared folder, as the daemon read it ([`crate::caffeinate`]).
     Caffeinate(crate::caffeinate::Shared),
+    /// A git job's answer ([`Effect::Git`]).
+    Git(crate::worktree::GitDone),
 }
 
 /// A file in the keep-awake switch's shared folder, `<state dir>/caffeinate/`.
@@ -296,13 +298,17 @@ pub enum Effect {
     /// Starts (`true`) or stops the program that keeps the machine awake. At once, as
     /// [`Effect::CaffeinateFile`] is.
     KeepAwake(bool),
+    /// Make a new worktree on a new branch, off the core task, and hand back git's answer as
+    /// [`Input::Git`] ([`crate::worktree`]). Jobs run one at a time, in the order asked. It
+    /// says nothing of saved state, so it runs at once.
+    Git(crate::worktree::GitAsk),
 }
 
 impl Effect {
-    /// Timers, logs, scans, the keep-awake switch, the link's plumbing and moa's agent's
-    /// commands but a prompt don't wait for a commit; everything else does. The plumbing reveals nothing about saved
-    /// state, and held behind a failed commit it would be lost while the link waits for its
-    /// answer.
+    /// Timers, logs, scans, git jobs, the keep-awake switch, the link's plumbing and moa's
+    /// agent's commands but a prompt don't wait for a commit; everything else does. The
+    /// plumbing reveals nothing about saved state, and held behind a failed commit it would
+    /// be lost while the link waits for its answer.
     /// An `open`'s new window is not plumbing: the agent it starts sends events for a
     /// session that must be saved first. Held behind a failed commit it is dropped, and the
     /// reload answers the open. So is a prompt to moa, or your answer to its agent: each goes
@@ -318,6 +324,7 @@ impl Effect {
                 | Effect::ScanConversations { .. }
                 | Effect::CaffeinateFile { .. }
                 | Effect::KeepAwake(_)
+                | Effect::Git(_)
                 | Effect::Tmux {
                     token: Some(
                         TmuxToken::Refresh

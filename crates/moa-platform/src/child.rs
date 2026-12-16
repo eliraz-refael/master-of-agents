@@ -1,14 +1,20 @@
 //! A child process's end and its stderr: a reaper that reports the exit while the pid is
-//! still the child's, signals that never reach a reused pid, and stderr read line by line.
+//! still the child's, signals that never reach a reused pid, stderr read line by line, and a
+//! child run to its end within a time limit.
 
 use std::io;
-use std::process::Child;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, BufReader};
-use tokio::process::ChildStderr;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt as _, BufReader};
+use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::{oneshot, watch};
 
-use crate::sys::wait_exited;
+use crate::spawn::Spawner;
+use crate::sys::{kill_group, wait_exited};
 
 /// A child's exit, seen by a thread of its own: a flag that goes up once the child has
 /// exited, raised while the pid is still the child's (a zombie), and only then the reap. So
@@ -17,6 +23,8 @@ use crate::sys::wait_exited;
 pub struct Reaper {
     pid: u32,
     exited: watch::Receiver<bool>,
+    /// How it exited, once reaped; `None` until then, and for good if the reap failed.
+    status: watch::Receiver<Option<ExitStatus>>,
 }
 
 impl Reaper {
@@ -26,6 +34,7 @@ impl Reaper {
     pub fn watch(mut child: Child, on_exit: impl FnOnce() + Send + 'static) -> Reaper {
         let pid = child.id();
         let (exit_tx, exited) = watch::channel(false);
+        let (status_tx, status) = watch::channel(None);
         std::thread::spawn(move || {
             after_wait(
                 wait_exited(pid),
@@ -33,10 +42,16 @@ impl Reaper {
                     on_exit();
                     let _ = exit_tx.send(true);
                 },
-                || drop(child.wait()),
+                || {
+                    let _ = status_tx.send(child.wait().ok());
+                },
             );
         });
-        Reaper { pid, exited }
+        Reaper {
+            pid,
+            exited,
+            status,
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -48,6 +63,14 @@ impl Reaper {
         let mut exited = self.exited.clone();
         // An error means the reaper thread is gone, and so is the child.
         let _ = exited.wait_for(|gone| *gone).await;
+    }
+
+    /// Waits for the child to be reaped: how it exited, or `None` when the reap failed.
+    pub async fn status(&self) -> Option<ExitStatus> {
+        let mut status = self.status.clone();
+        // An error means the reaper thread is gone without a status.
+        let _ = status.wait_for(Option::is_some).await;
+        *status.borrow()
     }
 
     /// Runs `kill` with the pid only while the exit has not been reported, so a reused pid
@@ -83,6 +106,95 @@ pub fn after_wait(waited: io::Result<()>, flag: impl FnOnce(), reap: impl FnOnce
             flag();
         }
     }
+}
+
+/// What a child run by [`run_within`] wrote, and how it exited (`None` when that couldn't be
+/// read).
+#[derive(Debug)]
+pub struct Ran {
+    pub status: Option<ExitStatus>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Ran {
+    /// Whether it exited 0.
+    pub fn success(&self) -> bool {
+        self.status.is_some_and(|s| s.success())
+    }
+}
+
+/// How long a child [`run_within`] cut at its limit has, after `SIGTERM`, before `SIGKILL`.
+const CUT_GRACE: Duration = Duration::from_secs(1);
+
+/// Runs `cmd`, started by `spawner` in a process group of its own, to its end, reading its
+/// stdout and stderr (the first `max` bytes of each kept, the rest read and dropped, so a
+/// chatty child never blocks on a full pipe). `None` when that takes longer than `limit`: the
+/// group is then sent `SIGTERM` (git, for one, removes its lock files on it), and `SIGKILL` if
+/// its leader is still there `CUT_GRACE` later; and once the leader of a cut group has exited,
+/// what is left of its group is sent `SIGKILL`, so nothing it started outlives it. Signals go
+/// only while the leader is unreaped, so the group's id can't have been reused.
+pub async fn run_within(
+    spawner: &Spawner,
+    cmd: &mut Command,
+    limit: Duration,
+    max: u64,
+) -> io::Result<Option<Ran>> {
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = spawner.spawn(cmd)?;
+    let pid = child.id();
+    let pipes = (child.stdout.take(), child.stderr.take());
+    let cut = Arc::new(AtomicBool::new(false));
+    let reaper = Reaper::watch(child, {
+        let cut = Arc::clone(&cut);
+        move || {
+            if cut.load(Ordering::SeqCst) {
+                kill_group(pid, libc::SIGKILL);
+            }
+        }
+    });
+    let stdout = pipes.0.map(ChildStdout::from_std).transpose();
+    let stderr = pipes.1.map(ChildStderr::from_std).transpose();
+    let (Ok(stdout), Ok(stderr)) = (stdout, stderr) else {
+        cut.store(true, Ordering::SeqCst);
+        reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
+        return Err(io::Error::other("the child's pipes couldn't be read"));
+    };
+    let ran = async {
+        let (stdout, stderr) = tokio::join!(kept(stdout, max), kept(stderr, max));
+        let status = reaper.status().await;
+        Ran {
+            status,
+            stdout,
+            stderr,
+        }
+    };
+    match tokio::time::timeout(limit, ran).await {
+        Ok(ran) => Ok(Some(ran)),
+        Err(_) => {
+            cut.store(true, Ordering::SeqCst);
+            reaper.kill_unless_exited(|group| kill_group(group, libc::SIGTERM));
+            if tokio::time::timeout(CUT_GRACE, reaper.exited())
+                .await
+                .is_err()
+            {
+                reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The first `max` bytes `pipe` gives, read to its end.
+async fn kept(pipe: Option<impl AsyncRead + Unpin>, max: u64) -> Vec<u8> {
+    let mut kept = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = (&mut pipe).take(max).read_to_end(&mut kept).await;
+        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+    }
+    kept
 }
 
 /// Reads stderr to its end, handing back the first line and discarding the rest.
@@ -148,6 +260,21 @@ mod tests {
     fn a_failed_wait_reaps_before_it_flags() {
         let failed = io::Error::from(io::ErrorKind::InvalidInput);
         assert_eq!(reaper_steps(Err(failed)), ["reap", "flag"]);
+    }
+
+    /// A child run to its end: what it wrote to each pipe, and how it exited.
+    #[tokio::test]
+    async fn a_child_run_within_its_limit_says_what_it_wrote() {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "printf out; printf err >&2; exit 3"])
+            .stdin(Stdio::null());
+        let ran = run_within(&Spawner, &mut cmd, Duration::from_secs(10), 2)
+            .await
+            .unwrap()
+            .expect("it ends in time");
+        assert_eq!(ran.status.and_then(|s| s.code()), Some(3));
+        assert!(!ran.success());
+        assert_eq!((&ran.stdout[..], &ran.stderr[..]), (&b"ou"[..], &b"er"[..]));
     }
 
     /// Every line, without its ending (`\n` or `\r\n`), the last one too; a byte that isn't
