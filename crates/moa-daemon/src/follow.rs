@@ -23,7 +23,7 @@ use crate::core_task::CoreHandle;
 use crate::settled::Settled;
 
 /// The most of the new program's answer that is read.
-const PROBE_MAX: u64 = 256;
+const PROBE_MAX: usize = 256;
 
 /// How long a new program has to say its build: `first`, and, when it said nothing in that
 /// time, `again`, asked once more at once (a first launch can be slow: a large program, a

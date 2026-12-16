@@ -126,19 +126,33 @@ impl Ran {
 
 /// How long a child [`run_within`] cut at its limit has, after `SIGTERM`, before `SIGKILL`.
 const CUT_GRACE: Duration = Duration::from_secs(1);
+/// How long [`run_within`] waits for a child to go after `SIGKILL`.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+/// How long [`run_within`] goes on reading a child's pipes once it has exited: what it wrote
+/// is in them already; only a process it left behind could keep them open.
+const DRAIN: Duration = Duration::from_millis(200);
 
-/// Runs `cmd`, started by `spawner` in a process group of its own, to its end, reading its
-/// stdout and stderr (the first `max` bytes of each kept, the rest read and dropped, so a
-/// chatty child never blocks on a full pipe). `None` when that takes longer than `limit`: the
-/// group is then sent `SIGTERM` (git, for one, removes its lock files on it), and `SIGKILL` if
-/// its leader is still there `CUT_GRACE` later; and once the leader of a cut group has exited,
-/// what is left of its group is sent `SIGKILL`, so nothing it started outlives it. Signals go
-/// only while the leader is unreaped, so the group's id can't have been reused.
+/// Runs `cmd`, started by `spawner` in a process group of its own, until it exits, reading its
+/// stdout and stderr all the while (the first `max` bytes of each kept, the rest read and
+/// dropped, so a chatty child never blocks on a full pipe).
+///
+/// The limit is on the child's exit, not on its pipes. Once it has exited, the pipes are read
+/// for at most [`DRAIN`] more, and what came is answered with its real status. A process it
+/// left behind that still holds them (a hook's `watcher &`) isn't waited for, and isn't
+/// stopped: the child ended by itself, and only what is cut is stopped. Its pipes go on being
+/// read, and dropped, until it closes them, so it isn't killed by a write to a pipe with no
+/// reader.
+///
+/// `None` when the child hasn't exited by `limit`. Then its group is sent `SIGTERM` (git, for
+/// one, removes its lock files on it), and once the child has exited, `SIGKILL` goes to what is
+/// left of the group; a child still there `CUT_GRACE` after the `SIGTERM` is sent `SIGKILL`
+/// with its group, and waited for up to [`KILL_WAIT`]. Signals go only while the child is
+/// unreaped, so the group's id can't have been reused.
 pub async fn run_within(
     spawner: &Spawner,
     cmd: &mut Command,
     limit: Duration,
-    max: u64,
+    max: usize,
 ) -> io::Result<Option<Ran>> {
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -162,39 +176,59 @@ pub async fn run_within(
         reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
         return Err(io::Error::other("the child's pipes couldn't be read"));
     };
-    let ran = async {
-        let (stdout, stderr) = tokio::join!(kept(stdout, max), kept(stderr, max));
-        let status = reaper.status().await;
-        Ran {
-            status,
-            stdout,
-            stderr,
+    let (out, out_read) = kept(stdout, max);
+    let (err, err_read) = kept(stderr, max);
+    if tokio::time::timeout(limit, reaper.exited()).await.is_err() {
+        cut.store(true, Ordering::SeqCst);
+        reaper.kill_unless_exited(|group| kill_group(group, libc::SIGTERM));
+        if tokio::time::timeout(CUT_GRACE, reaper.exited())
+            .await
+            .is_err()
+        {
+            reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
+            let _ = tokio::time::timeout(KILL_WAIT, reaper.exited()).await;
         }
-    };
-    match tokio::time::timeout(limit, ran).await {
-        Ok(ran) => Ok(Some(ran)),
-        Err(_) => {
-            cut.store(true, Ordering::SeqCst);
-            reaper.kill_unless_exited(|group| kill_group(group, libc::SIGTERM));
-            if tokio::time::timeout(CUT_GRACE, reaper.exited())
-                .await
-                .is_err()
-            {
-                reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
-            }
-            Ok(None)
-        }
+        return Ok(None);
     }
+    let _ = tokio::time::timeout(DRAIN, async {
+        let _ = out_read.await;
+        let _ = err_read.await;
+    })
+    .await;
+    let take = |kept: &Kept| crate::lock(kept).take().unwrap_or_default();
+    Ok(Some(Ran {
+        status: reaper.status().await,
+        stdout: take(&out),
+        stderr: take(&err),
+    }))
 }
 
-/// The first `max` bytes `pipe` gives, read to its end.
-async fn kept(pipe: Option<impl AsyncRead + Unpin>, max: u64) -> Vec<u8> {
-    let mut kept = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = (&mut pipe).take(max).read_to_end(&mut kept).await;
-        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
-    }
-    kept
+/// What a pipe has given so far; `None` once taken, after which it is read and dropped.
+type Kept = Arc<std::sync::Mutex<Option<Vec<u8>>>>;
+
+/// Reads `pipe` to its end on a task of its own, keeping the first `max` bytes it gives.
+fn kept(
+    pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
+    max: usize,
+) -> (Kept, tokio::task::JoinHandle<()>) {
+    let kept: Kept = Arc::new(std::sync::Mutex::new(Some(Vec::new())));
+    let into = Arc::clone(&kept);
+    let read = tokio::spawn(async move {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    if let Some(kept) = crate::lock(&into).as_mut() {
+                        let room = max.saturating_sub(kept.len());
+                        kept.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                }
+            }
+        }
+    });
+    (kept, read)
 }
 
 /// Reads stderr to its end, handing back the first line and discarding the rest.
@@ -275,6 +309,27 @@ mod tests {
         assert_eq!(ran.status.and_then(|s| s.code()), Some(3));
         assert!(!ran.success());
         assert_eq!((&ran.stdout[..], &ran.stderr[..]), (&b"ou"[..], &b"er"[..]));
+    }
+
+    /// A leader that exits 0, leaving a child in the background that holds its pipes, is
+    /// answered when it exits, with what it wrote; the child is left running.
+    #[tokio::test]
+    async fn a_leader_that_leaves_a_child_holding_its_pipes_is_answered_when_it_exits() {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 & echo $!; exit 0"])
+            .stdin(Stdio::null());
+        let started = std::time::Instant::now();
+        let ran = run_within(&Spawner, &mut cmd, Duration::from_secs(10), 64)
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        let ran = ran.expect("it ended by itself");
+        let pid: u32 = String::from_utf8_lossy(&ran.stdout).trim().parse().unwrap();
+        let left = crate::pid_alive(pid);
+        crate::kill_term(pid);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(ran.success());
+        assert!(left, "the child is left running");
     }
 
     /// Every line, without its ending (`\n` or `\r\n`), the last one too; a byte that isn't

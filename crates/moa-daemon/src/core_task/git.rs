@@ -36,7 +36,7 @@ const TOO_SLOW: &str = "git didn't answer in time";
 /// The answer when git failed without a line on stderr.
 const NO_WORD: &str = "git failed without saying why";
 /// The most of each of git's outputs a job keeps.
-const OUT_MAX: u64 = 64 * 1024;
+const OUT_MAX: usize = 64 * 1024;
 /// Variables that would name a repository other than the folder a call is about.
 const REPO_ENV: [&str; 4] = [
     "GIT_DIR",
@@ -435,7 +435,7 @@ mod tests {
     use std::time::Instant;
 
     use moa_core::worktree::{Fetch, GitAsk, GitDone, Made, Refusal};
-    use moa_platform::{Spawner, lock, pid_alive, which};
+    use moa_platform::{Spawner, kill_term, lock, pid_alive, which};
     use moa_testkit::{git, git_repo, git_succeeds, wait_for};
     use tempfile::TempDir;
     use tokio::sync::mpsc;
@@ -626,18 +626,23 @@ mod tests {
         )
     }
 
-    /// The sleeping child is gone, if it started at all (no file: it never did). A zombie
-    /// counts as alive.
+    /// The pid a sleeping child wrote: it started. The shell makes the file before it writes
+    /// to it, so an empty one is read again for a while.
+    fn sleeper_pid(pid_file: &Path) -> u32 {
+        assert!(pid_file.exists(), "the sleeping child started");
+        let read = || fs::read_to_string(pid_file).ok()?.trim().parse().ok();
+        wait_for(Duration::from_secs(2), read).expect("the sleeping child wrote its pid")
+    }
+
+    /// The sleeping child started, and is gone now. A zombie counts as alive.
     fn the_sleeper_is_gone(pid_file: &Path, started: Instant) {
-        if let Ok(pid) = fs::read_to_string(pid_file) {
-            let pid: u32 = pid.trim().parse().expect("a pid");
-            println!(
-                "the sleeping child started, and the job took {:?}",
-                started.elapsed()
-            );
-            let gone = wait_for(Duration::from_secs(5), || (!pid_alive(pid)).then_some(()));
-            assert!(gone.is_some(), "the sleeping child is still there");
-        }
+        let pid = sleeper_pid(pid_file);
+        println!(
+            "the sleeping child started, and the job took {:?}",
+            started.elapsed()
+        );
+        let gone = wait_for(Duration::from_secs(5), || (!pid_alive(pid)).then_some(()));
+        assert!(gone.is_some(), "the sleeping child is still there");
     }
 
     /// An executable script at `path`.
@@ -667,7 +672,7 @@ mod tests {
         script(&fake, &text);
         let git = Git {
             exe: Some(fake),
-            fetch_limit: Duration::from_millis(200),
+            fetch_limit: Duration::from_secs(1),
             ..git_job()
         };
 
@@ -720,21 +725,14 @@ mod tests {
     async fn a_hook_that_hangs_is_cut_and_the_worktree_is_named() {
         let root = root();
         let sleeper = root.path().join("sleeper");
-        let armed = root.path().join("armed");
-        let body = format!(
-            "if [ -e '{}' ]; then {}; fi",
-            armed.display(),
-            sleeping_child(&sleeper)
+        let main = with_hook(
+            root.path(),
+            &format!("{}\nexit 0", sleeping_child(&sleeper)),
         );
-        let main = with_hook(root.path(), &body);
-        // Run once, unarmed: the first run of a new script can take a quarter of a second
-        // (macOS checks it), and git must be in the hook, sleeping, when it is cut.
-        let hook = main.join(".git/hooks/post-checkout");
-        let warm = std::process::Command::new(&hook).status().unwrap();
-        assert!(warm.success());
-        fs::write(&armed, "").unwrap();
+        // Long enough for the calls before the add, the checkout and the hook's start, on a
+        // busy machine too; the hook sleeps far longer.
         let git = Git {
-            add_limit: Duration::from_millis(300),
+            add_limit: Duration::from_secs(2),
             ..git_job()
         };
 
@@ -749,8 +747,31 @@ mod tests {
         );
         assert_eq!(made.but, Some(Refusal::Slow));
         assert_eq!(worktrees(&main), [main.clone(), made.path.clone()]);
-        assert!(sleeper.exists(), "the hook was sleeping when git was cut");
         the_sleeper_is_gone(&sleeper, started);
+    }
+
+    /// A hook that starts a child in the background and exits 0: git ends at once, but the
+    /// child holds git's stderr. The job is answered when git exits, and the child, started by
+    /// the repository's own hook from a git that ended by itself, is left running.
+    #[tokio::test]
+    async fn a_hook_that_leaves_a_child_behind_isnt_called_slow() {
+        let root = root();
+        let sleeper = root.path().join("sleeper");
+        let body = format!("sleep 30 &\necho $! > '{}'\nexit 0", sleeper.display());
+        let main = with_hook(root.path(), &body);
+
+        let started = Instant::now();
+        let made = made(&main, "busy").await;
+        let took = started.elapsed();
+        let pid = sleeper_pid(&sleeper);
+        let left = pid_alive(pid);
+        kill_term(pid);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(made.but, None);
+        assert_eq!(worktrees(&main), [main.clone(), made.path.clone()]);
+        assert!(left, "the hook's child is left running");
+        let gone = wait_for(Duration::from_secs(5), || (!pid_alive(pid)).then_some(()));
+        assert!(gone.is_some(), "the test's own sleeper is stopped");
     }
 
     /// `.claude` is a file: git can't make the folder. Whether it left the branch it made
