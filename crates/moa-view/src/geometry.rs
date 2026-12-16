@@ -73,10 +73,11 @@ pub const STRIP: u16 = 7;
 /// footer on the last line; a screen too short for the strip leaves it out. Anything else
 /// without a frame is laid out like the empty slot: the spike's margins, the body at x 2,
 /// y 1, and the footer on the last line. The picker's head takes the first [`HEAD`] lines of
-/// its body, framed or not, and the new-worktree form's the first [`FORM`]. The console's body is, from the top: its head line, the feed, its
-/// input line and its bar, a line each but the feed (an open palette takes rows above the
-/// input line, from the feed); a body too short for all of them keeps
-/// the input first, then the head line, then the bar. Parts too small to have cells are empty.
+/// its body, framed or not, and the new-worktree form's the first [`FORM`]. The console's
+/// body is, from the top: its head line, the feed, its input line and its bar, a line each
+/// but the feed (an open palette takes rows above the input line, from the feed); a body too
+/// short for all of them keeps the input first, then the head line, then the bar. Parts too
+/// small to have cells are empty.
 pub fn geometry(view: View, framed: bool, size: Size) -> Geometry {
     let mut g = layout(view, framed, size);
     let b = g.body;

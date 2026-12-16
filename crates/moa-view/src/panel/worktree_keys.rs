@@ -14,7 +14,7 @@ use crate::data::Data;
 use crate::keys::Key;
 use crate::line::Item;
 use crate::list::ListState;
-use crate::views::worktree::{self, Chosen, Repos, Start};
+use crate::views::worktree::{Chosen, Repos, Start};
 
 impl Panel {
     /// Where the new-worktree popup opened: its project line is decided from it once the
@@ -31,18 +31,31 @@ impl Panel {
         self.ui.worktree.repos = Some(repos);
     }
 
-    /// The project line starts on the project [`worktree::start_project`] finds, else empty
-    /// with the search open. Decided once, when the data is in: the brain's row stands for
-    /// it, as it comes in the same snapshot as the projects.
+    /// The project line starts on the project [`Form::start_project`](crate::views::worktree::Form::start_project)
+    /// finds, else empty with the search open. Decided when the data is in (the brain's row
+    /// stands for it, as it comes in the same snapshot as the projects), and once more when
+    /// the walk answers with the project folders' canonical forms: then an empty line may
+    /// take a project, and the search opened for want of one closes if nothing was done in
+    /// it. A project on the line is never changed.
     pub(super) fn start_form(&mut self, data: &Data) {
         let form = &mut self.ui.worktree;
-        if form.started || data.brain.is_none() {
-            return;
+        if !form.started && data.brain.is_some() {
+            form.started = true;
+            form.chosen = form.start_project(data).map(Chosen::Project);
+            if form.chosen.is_none() {
+                self.open_search();
+                self.ui.worktree.auto_search = true;
+            }
         }
-        form.started = true;
-        form.chosen = worktree::start_project(data, &form.start).map(Chosen::Project);
-        if form.chosen.is_none() {
-            self.open_search();
+        let form = &mut self.ui.worktree;
+        if form.started && !form.rechecked && form.repos.is_some() {
+            form.rechecked = true;
+            if form.chosen.is_none() {
+                form.chosen = form.start_project(data).map(Chosen::Project);
+                if form.chosen.is_some() && form.auto_search {
+                    form.searching = false;
+                }
+            }
         }
     }
 
@@ -90,6 +103,7 @@ impl Panel {
     /// The search on the project line: Enter picks, Tab or Esc goes back without changing the
     /// project, ↑/↓ and Ctrl-p/Ctrl-n move; typing filters, as the picker's query does.
     fn search_key(&mut self, k: Key, data: &Data, ctx: &Ctx, body: usize) -> Vec<Out> {
+        self.ui.worktree.auto_search = false;
         match k {
             Key::Enter => return self.form_pick(data, ctx),
             Key::Tab | Key::Esc => self.ui.worktree.searching = false,
@@ -109,6 +123,7 @@ impl Panel {
     /// The search opens on the project line, its query empty and its first row selected.
     fn open_search(&mut self) {
         self.ui.worktree.searching = true;
+        self.ui.worktree.auto_search = false;
         self.ui.query.clear();
         self.list = ListState::default();
         self.hover = None;
@@ -170,6 +185,7 @@ impl Panel {
             return;
         }
         if form.searching {
+            form.auto_search = false;
             self.edit_query(|e| e.paste(text));
         } else {
             form.name.paste(text);

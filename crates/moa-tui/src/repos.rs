@@ -71,7 +71,7 @@ pub fn root_of(folder: &Path) -> Option<PathBuf> {
 }
 
 /// What the walk is asked: the brain's folders, to search; and the projects' folders, to
-/// find the repository of.
+/// find the repository and the canonical form of.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Scan {
     pub roots: Vec<PathBuf>,
@@ -82,6 +82,11 @@ impl Scan {
     /// The walk, here and now: what the popup's loop runs on a thread ([`walk_off`]).
     pub fn run(self) -> Repos {
         let found = find(&self.roots, DEPTH);
+        let canonical = self
+            .folders
+            .iter()
+            .map(|f| (f.clone(), canonical(f)))
+            .collect();
         let roots = self
             .folders
             .into_iter()
@@ -90,7 +95,11 @@ impl Scan {
                 (f, root)
             })
             .collect();
-        Repos { found, roots }
+        Repos {
+            found,
+            roots,
+            canonical,
+        }
     }
 }
 

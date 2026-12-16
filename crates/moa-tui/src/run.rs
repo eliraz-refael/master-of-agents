@@ -35,9 +35,9 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::{Mouse, Out, Panel, Screen};
 use moa_view::text;
-use moa_view::views::worktree::Repos;
 /// Where a panel was started, which the new-worktree popup starts from.
 pub use moa_view::views::worktree::Start;
+use moa_view::views::worktree::{Repos, folder_of};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -236,11 +236,12 @@ impl Walk {
             .flat_map(|b| &b.folders)
             .map(PathBuf::from)
             .collect();
+        // Keyed as the form looks them up.
         let folders = data
             .projects
             .values()
-            .filter_map(|p| p.path.as_deref().filter(|f| !f.is_empty()))
-            .map(PathBuf::from)
+            .filter_map(folder_of)
+            .map(Path::to_path_buf)
             .collect();
         Some(Scan { roots, folders })
     }
@@ -2719,5 +2720,98 @@ mod tests {
         assert!(mismatched, "it was never another build");
         assert!(linked.is_ok(), "never linked: {:?}", lp.link_line());
         assert_eq!(lp.link_line(), None);
+    }
+
+    /// The new-worktree popup's loop walks for repositories once the brain and the projects
+    /// are in, from a snapshot or from patches, on a thread whose answer reaches the panel.
+    #[tokio::test]
+    async fn the_worktree_popup_walks_from_a_snapshot_or_patches_and_hears_the_answer() {
+        use moa_core::publish::Topic;
+        use moa_proto::{Patch, SnapshotMsg};
+        use serde_json::json;
+
+        let dir = tempfile::Builder::new()
+            .prefix("moa-walk")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("alpha/.git")).unwrap();
+        std::fs::create_dir_all(root.join("beta/.git")).unwrap();
+        let brain = json!({
+            "key": "brain",
+            "name": "default",
+            "folders": [root.display().to_string()],
+            "accounts": [],
+            "open_account": null,
+            "folded": [],
+        });
+        let project = json!({
+            "key": "1", "id": 1, "name": "Alpha", "path": root.join("alpha").display().to_string(),
+            "status": "active", "summary": null, "last_activity_on": null, "created_at": 0,
+            "updated_at": 0, "look_at": null, "hint": null,
+        });
+        let heard = async |lp: &mut Loop| {
+            let ran = tokio::time::timeout(std::time::Duration::from_secs(10), lp.runs.recv());
+            match ran.await {
+                Ok(Some(super::Ran::Walked(repos))) => repos,
+                Ok(_) => panic!("not a walk's answer"),
+                Err(_) => panic!("the walk never answered"),
+            }
+        };
+
+        // From a snapshot: one walk, whose answer the panel takes.
+        let mut lp = looped(Some(View::Worktree), false);
+        lp.take(LiveMsg::Snapshot(SnapshotMsg {
+            rev: 1,
+            topics: [
+                (Topic::Projects, vec![project.clone()]),
+                (Topic::Brain, vec![brain.clone()]),
+            ]
+            .into_iter()
+            .collect(),
+        }));
+        let repos = heard(&mut lp).await;
+        assert_eq!(repos.found, [root.join("alpha"), root.join("beta")]);
+        // The search (open: the popup started in no project) lists the project only, until
+        // the answer reaches the panel; then the repository no project has too.
+        let ctx = lp.ctx();
+        let rows = |lp: &mut Loop| -> String {
+            let screen = lp.panel.screen(&lp.data, &ctx, SIZE);
+            screen.body.iter().map(|(l, _)| l.text()).collect()
+        };
+        assert!(!rows(&mut lp).contains("beta"));
+        assert!(matches!(lp.turn(Wake::Walked(repos)), Turn::Go(true)));
+        let listed = rows(&mut lp);
+        assert!(
+            listed.contains("Alpha") && listed.contains("beta"),
+            "{listed}"
+        );
+        // Never again.
+        lp.take(LiveMsg::Snapshot(SnapshotMsg {
+            rev: 2,
+            topics: [(Topic::Brain, vec![brain.clone()])].into_iter().collect(),
+        }));
+        assert!(lp.runs.try_recv().is_err());
+
+        // From patches: the projects, then the brain.
+        let mut lp = looped(Some(View::Worktree), false);
+        let patch = |topic: Topic, row: &serde_json::Value| {
+            LiveMsg::Patch(Patch {
+                rev: 1,
+                upsert: [(topic, vec![row.clone()])].into_iter().collect(),
+                delete: Default::default(),
+            })
+        };
+        lp.take(patch(Topic::Projects, &project));
+        assert!(lp.runs.try_recv().is_err(), "the brain isn't in yet");
+        lp.take(patch(Topic::Brain, &brain));
+        let found = heard(&mut lp).await.found;
+        assert_eq!(found, [root.join("alpha"), root.join("beta")]);
+
+        // Another view never walks.
+        let mut lp = looped(Some(View::Picker), false);
+        lp.take(patch(Topic::Projects, &project));
+        lp.take(patch(Topic::Brain, &brain));
+        assert!(lp.runs.try_recv().is_err());
     }
 }

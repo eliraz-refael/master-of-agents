@@ -1493,6 +1493,7 @@ dependencies = [
  "moa-proto",
  "moa-view",
  "ratatui",
+ "serde_json",
  "tempfile",
  "tokio",
  "unicode-segmentation",

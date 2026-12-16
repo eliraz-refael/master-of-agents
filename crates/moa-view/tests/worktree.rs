@@ -17,13 +17,15 @@ use moa_view::keys::Key;
 use moa_view::line::{Item, Line, Tone};
 use moa_view::panel::{Out, Panel, Screen};
 use moa_view::text;
-use moa_view::views::worktree::{BUSY, CLOSE_HINT, PICK_HINT, Repos, Start};
+use moa_view::views::worktree::{
+    BUSY, BUSY_HINT, CLOSE_HINT, LOOKING, NO_MATCH, NOTHING_FOUND, PICK_HINT, Repos, Start,
+};
 use serde_json::{Value, json};
 
 const SIZE: Size = Size { w: 80, h: 16 };
 
 /// The form's hint on its name line.
-const NAME_HINT: &str = "⏎ create · Tab project · Esc cancel";
+const NAME_HINT: &str = "↵ create · tab project · esc cancel";
 
 /// A project row, as the daemon publishes one, active since the fixture's first day.
 fn project(id: i64, name: &str, path: &str, last: Option<&str>) -> Value {
@@ -298,6 +300,7 @@ fn typing_a_name_shows_the_branch_and_the_folder() {
             PathBuf::from("/h/private/mono/packages/a"),
             Some(PathBuf::from("/h/private/mono")),
         )]),
+        ..Repos::default()
     });
     assert_eq!(t.body()[1], "  ~/private/mono/.claude/worktrees/x");
 }
@@ -315,6 +318,9 @@ fn enter_sends_the_request_and_ok_closes() {
         Some("  creating the worktree…")
     );
     assert_eq!(BUSY, "creating the worktree…");
+    // The hint offers only what works: Esc closes, and moa goes on.
+    assert_eq!(t.footer(), BUSY_HINT);
+    assert_eq!(BUSY_HINT, "esc close · moa still makes the worktree");
     // While it waits, another Enter sends nothing, and typing waits too.
     assert_eq!(t.sent(), None);
     assert_eq!(t.key(Key::Char('x')), Vec::new());
@@ -395,6 +401,7 @@ fn walked(t: &mut T, kite: Option<&str>) {
                 Some(PathBuf::from("/h/private/harbor")),
             ),
         ]),
+        ..Repos::default()
     });
 }
 
@@ -486,6 +493,86 @@ fn a_project_without_a_repository_is_dim_and_refused() {
     assert_eq!(t.selected(), Some(Item::Project(ProjectId(2))));
 }
 
+/// A project stored under another spelling of the folder the popup opened in (a link): it
+/// is found once the walk answers with the folder's canonical form, and listed once.
+#[test]
+fn a_project_stored_under_another_spelling_is_found_once_the_walk_answers() {
+    let (mut data, ctx) = lantern();
+    data.upsert(
+        Topic::Projects,
+        vec![project(5, "Mono", "/h/private/link-to-mono", None)],
+    );
+    let walked = Repos {
+        found: vec![PathBuf::from("/h/private/mono")],
+        roots: BTreeMap::from([(
+            PathBuf::from("/h/private/link-to-mono"),
+            Some(PathBuf::from("/h/private/mono")),
+        )]),
+        canonical: BTreeMap::from([(
+            PathBuf::from("/h/private/link-to-mono"),
+            PathBuf::from("/h/private/mono"),
+        )]),
+    };
+    let mut t = T::with(data.clone(), ctx.clone(), opened_in("/h/private/mono/src"));
+    // Before the walk answers, the stored folders are all there is.
+    assert_eq!(t.head(0), "project › ");
+    t.panel.set_repos(walked.clone());
+    assert_eq!(t.head(0), "project › Mono  ~/private/link-to-mono");
+    assert_eq!(
+        t.footer(),
+        NAME_HINT,
+        "the search it opened for want of one closed"
+    );
+    t.key(Key::Tab);
+    let items: Vec<Option<Item>> = t
+        .screen()
+        .body
+        .iter()
+        .map(|(l, _)| l.item.clone())
+        .collect();
+    assert!(items.contains(&Some(Item::Project(ProjectId(5)))));
+    assert!(
+        !items.contains(&Some(Item::Repo("/h/private/mono".into()))),
+        "{items:?}"
+    );
+
+    // Something done in the search keeps it open; the line still takes the project.
+    let mut t = T::with(data.clone(), ctx.clone(), opened_in("/h/private/mono/src"));
+    t.typed("mo");
+    t.panel.set_repos(walked.clone());
+    assert_eq!(t.head(0), "project › mo");
+    t.key(Key::Esc);
+    assert_eq!(t.head(0), "project › Mono  ~/private/link-to-mono");
+
+    // A project on the line never changes: one picked stays.
+    let mut t = T::with(data, ctx, opened_in("/h/private/mono/src"));
+    t.typed("kite");
+    t.key(Key::Enter);
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+    t.panel.set_repos(walked);
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+}
+
+/// With nothing typed and nothing to list, the search says it is looking until the walk
+/// answers, then that there is nothing; with something typed, that nothing matches.
+#[test]
+fn an_empty_search_says_why() {
+    let (mut data, ctx) = lantern();
+    data.projects.clear();
+    data.touch();
+    let mut t = T::with(data, ctx, opened_in("/h/elsewhere"));
+    assert_eq!(t.body(), [format!("  {LOOKING}")]);
+    assert_eq!(LOOKING, "looking for repositories…");
+    t.panel.set_repos(Repos::default());
+    assert_eq!(t.body(), [format!("  {NOTHING_FOUND}")]);
+    assert_eq!(
+        NOTHING_FOUND,
+        "no projects or repositories under this brain's folders"
+    );
+    t.typed("zz");
+    assert_eq!(t.body(), [format!("  {NO_MATCH}")]);
+}
+
 // ---------- the keys ----------
 
 #[test]
@@ -551,7 +638,7 @@ fn ok_with_a_note_stays_open_until_enter() {
         }
         assert_eq!(unwrapped(&screen), text, "at {w}");
         assert_eq!(screen.footer.text, CLOSE_HINT, "at {w}");
-        assert_eq!(CLOSE_HINT, "⏎ close");
+        assert_eq!(CLOSE_HINT, "↵ close");
     }
     // Other keys do nothing; Enter, Esc, Ctrl-c and Ctrl-g close it.
     for close in [Key::Enter, Key::Esc, Key::Ctrl('c'), Key::Ctrl('g')] {
@@ -613,12 +700,33 @@ fn nothing_is_cut_at_narrow_widths() {
         t.replied(Err(format!("git said: {}", "fatal: 設計 ".repeat(8))));
         fits(&mut t, "refused");
     }
+    // A 200-character name is previewed whole, its cursor in the head; a 251-byte one is
+    // refused, and the refusal shows in full.
+    for w in [70, 40, 20] {
+        let mut t = T::new(opened_in("/h/private/lantern"));
+        t.size = Size { w, h: 40 };
+        let long = format!("v1/{}", "a".repeat(197));
+        t.panel.paste(&long);
+        fits(&mut t, "a 200-character name");
+        let shown = unwrapped(&t.screen());
+        let branch = format!("branch {long}, from the main branch");
+        assert!(shown.starts_with(&branch), "at {w}: {shown}");
+        let folder = format!("~/private/lantern/.claude/worktrees/v1-{}", "a".repeat(197));
+        assert!(shown.ends_with(&folder), "at {w}: {shown}");
+        assert!(t.screen().cursor.is_some());
+        t.panel.paste(&"b".repeat(51));
+        fits(&mut t, "a 251-byte name");
+        let refused = "a worktree's name can be at most 250 bytes";
+        assert_eq!(unwrapped(&t.screen()), refused, "at {w}");
+        assert!(t.sent().is_none());
+    }
 }
 
 #[test]
 fn the_view_has_its_word_label_and_hint() {
     assert_eq!(View::Worktree.word(), "worktree");
-    assert_eq!(View::Worktree.label(), "New worktree");
+    assert_eq!(View::Worktree.label(), "new worktree");
+    assert_eq!(PICK_HINT, "↵ pick · tab back · esc back");
     assert!(View::Worktree.is_popup());
     assert_eq!(moa_view::keys::hint(View::Worktree, false), NAME_HINT);
     assert_eq!(moa_core::panel::WORKTREE_SIZE, "-w 70% -h 50%");

@@ -27,13 +27,22 @@ use crate::views::{ViewUi, projects};
 pub const BUSY: &str = "creating the worktree…";
 
 /// The hint line in the search.
-pub const PICK_HINT: &str = "⏎ pick · Tab back · Esc back";
+pub const PICK_HINT: &str = "↵ pick · tab back · esc back";
 
 /// The hint line while an answer with a note is shown.
-pub const CLOSE_HINT: &str = "⏎ close";
+pub const CLOSE_HINT: &str = "↵ close";
 
-/// What the search lists when nothing matches.
+/// The hint line while the request waits: Esc only closes the popup.
+pub const BUSY_HINT: &str = "esc close · moa still makes the worktree";
+
+/// What the search lists when what was typed matches nothing.
 pub const NO_MATCH: &str = "no project or repository matches";
+
+/// What the search lists with nothing typed and nothing to list, until the walk answers.
+pub const LOOKING: &str = "looking for repositories…";
+
+/// What the search lists with nothing typed and nothing to list, once the walk answered.
+pub const NOTHING_FOUND: &str = "no projects or repositories under this brain's folders";
 
 /// The project line before a project is chosen.
 pub const NO_PROJECT: &str = "none yet: Tab picks one";
@@ -56,11 +65,13 @@ pub struct Start {
 }
 
 /// What the walk found: the repositories under the brain's folders, and each project
-/// folder's repository (`None` when it has none).
+/// folder's repository (`None` when it has none) and canonical form, by the folder as
+/// stored.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Repos {
     pub found: Vec<PathBuf>,
     pub roots: BTreeMap<PathBuf, Option<PathBuf>>,
+    pub canonical: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// What the project line holds: a project, or a repository the walk found.
@@ -88,10 +99,15 @@ pub struct Form {
     pub done: Option<String>,
     /// The project line was decided from [`Start`].
     pub(crate) started: bool,
+    /// It was decided again once the walk answered (the project folders' canonical forms).
+    pub(crate) rechecked: bool,
+    /// The search is open because no project was found to start on, and nothing was done in
+    /// it yet: a project found once the walk answers closes it.
+    pub(crate) auto_search: bool,
 }
 
 /// A project's folder; `None` for one without (an idea).
-fn folder_of(p: &Project) -> Option<&Path> {
+pub fn folder_of(p: &Project) -> Option<&Path> {
     p.path.as_deref().filter(|f| !f.is_empty()).map(Path::new)
 }
 
@@ -103,25 +119,34 @@ fn repo_name(folder: &Path) -> String {
     )
 }
 
-/// The project the line starts on: `start.project` when it names a project with a folder;
-/// else the project of the folder the popup opened in ([`project_of`]); else none.
-pub fn start_project(data: &Data, start: &Start) -> Option<ProjectId> {
-    if let Some(id) = start.project
-        && data.projects.get(&id).and_then(folder_of).is_some()
-    {
-        return Some(id);
-    }
-    let folder = start.folder.as_deref()?;
-    // The data's projects are by id: the oldest first.
-    let folders: Vec<(ProjectId, &Path)> = data
-        .projects
-        .values()
-        .filter_map(|p| Some((p.id, folder_of(p)?)))
-        .collect();
-    project_of(&folders, folder)
-}
-
 impl Form {
+    /// The project the line starts on: `start.project` when it names a project with a
+    /// folder; else the project of the folder the popup opened in ([`project_of`], over the
+    /// projects' folders as stored and canonical, as the core asks it); else none.
+    pub fn start_project(&self, data: &Data) -> Option<ProjectId> {
+        if let Some(id) = self.start.project
+            && data.projects.get(&id).and_then(folder_of).is_some()
+        {
+            return Some(id);
+        }
+        let folder = self.start.folder.as_deref()?;
+        project_of(&self.project_folders(data), folder)
+    }
+
+    /// Each project's folder as stored and, once the walk answered, canonical; the oldest
+    /// project first (the data's projects are by id).
+    fn project_folders<'a>(&'a self, data: &'a Data) -> Vec<(ProjectId, &'a Path)> {
+        let canonical = self.repos.as_ref().map(|r| &r.canonical);
+        data.projects
+            .values()
+            .filter_map(|p| Some((p.id, folder_of(p)?)))
+            .flat_map(|(id, folder)| {
+                let same = canonical.and_then(|c| c.get(folder)).map(PathBuf::as_path);
+                std::iter::once((id, folder)).chain(same.map(|c| (id, c)))
+            })
+            .collect()
+    }
+
     /// The folder the request names: the chosen project's, or the chosen repository.
     pub fn folder<'a>(&'a self, data: &'a Data) -> Option<&'a Path> {
         self.named(data).map(|(_, folder)| folder)
@@ -258,7 +283,8 @@ fn rows(data: &Data, ctx: &Ctx, form: &Form) -> Vec<Row> {
         .filter(|p| folder_of(p).is_some())
         .collect();
     projects.sort_by(|a, b| projects::by_activity(a, b));
-    let taken: BTreeSet<&Path> = projects.iter().filter_map(|p| folder_of(p)).collect();
+    let folders = form.project_folders(data);
+    let taken: BTreeSet<&Path> = folders.iter().map(|(_, f)| *f).collect();
     let mut out: Vec<Row> = projects
         .iter()
         .filter_map(|p| {
@@ -283,7 +309,8 @@ fn rows(data: &Data, ctx: &Ctx, form: &Form) -> Vec<Row> {
 }
 
 /// The rows the query keeps, by rank, then in the rows' order, as the picker ranks them; or
-/// [`NO_MATCH`].
+/// [`NO_MATCH`]. With nothing typed and nothing to list, [`LOOKING`] until the walk
+/// answers, then [`NOTHING_FOUND`].
 fn list(data: &Data, ctx: &Ctx, form: &Form, query: &str, width: usize) -> Vec<Line> {
     let terms = terms(query);
     let mut ranked: Vec<(usize, Row)> = rows(data, ctx, form)
@@ -291,7 +318,12 @@ fn list(data: &Data, ctx: &Ctx, form: &Form, query: &str, width: usize) -> Vec<L
         .filter_map(|r| rank_terms(&terms, &r.hay).map(|n| (n, r)))
         .collect();
     if ranked.is_empty() {
-        return said(NO_MATCH, Tone::Dim, width);
+        let empty = match (terms.is_empty(), form.repos.is_some()) {
+            (false, _) => NO_MATCH,
+            (true, false) => LOOKING,
+            (true, true) => NOTHING_FOUND,
+        };
+        return said(empty, Tone::Dim, width);
     }
     // Stable: rows of one rank keep their order.
     ranked.sort_by_key(|(n, _)| *n);
@@ -412,10 +444,14 @@ pub fn cursor_row(form: &Form) -> Option<u16> {
 /// The hint line for the form as it stands, as many of its keys as fit `width` cells, each
 /// whole.
 pub fn hint(form: &Form, width: usize) -> String {
-    let hint = match (form.done.is_some(), form.searching) {
-        (true, _) => CLOSE_HINT,
-        (false, true) => PICK_HINT,
-        (false, false) => keys::hint(View::Worktree, false),
+    let hint = if form.done.is_some() {
+        CLOSE_HINT
+    } else if form.busy {
+        BUSY_HINT
+    } else if form.searching {
+        PICK_HINT
+    } else {
+        keys::hint(View::Worktree, false)
     };
     let mut out = String::new();
     for key in hint.split(" · ") {

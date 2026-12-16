@@ -99,7 +99,7 @@ impl View {
             View::Picker => "find a session",
             View::Terms => "⌨ terminals",
             View::Help => "keys and help",
-            View::Worktree => "New worktree",
+            View::Worktree => "new worktree",
             View::Setup => self.word(),
         }
     }

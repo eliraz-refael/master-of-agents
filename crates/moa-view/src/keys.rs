@@ -176,7 +176,7 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
         View::Picker => "↵ jump · ↑↓ move · esc close",
         View::Terms => "↵ jump · x close · r name · n note · t timeout · esc close",
         View::Help => "j/k scroll · q close",
-        View::Worktree => "⏎ create · Tab project · Esc cancel",
+        View::Worktree => "↵ create · tab project · esc cancel",
         View::Console | View::EmptySlot | View::Setup => "",
     }
 }

@@ -515,4 +515,10 @@ fn the_worktree_popup_reads_projects_and_the_brain_and_walks_once() {
         Some(&Some(canon(root.join("app"))))
     );
     assert_eq!(repos.roots.get(&root.join("plain")), Some(&None));
+    // Each project folder's canonical form, by the folder as given (`/tmp` is a link on
+    // macOS).
+    assert_eq!(
+        repos.canonical.get(&root.join("plain")),
+        Some(&canon(root.join("plain")))
+    );
 }
