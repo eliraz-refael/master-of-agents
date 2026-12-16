@@ -145,6 +145,7 @@ pub(crate) fn answered(state: &mut State, now: &Now, token: u64, text: &str) -> 
                 title: (!text.is_empty()).then_some(text),
                 group: None,
                 prompt: None,
+                project: None,
             };
             open_told(state, now, &args, Tell::Notice(client), true)
         }

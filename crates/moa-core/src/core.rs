@@ -510,9 +510,9 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         ) => Vec::new(),
         // The shared folder is fed to the switch at the end of `handle`.
         Input::Caffeinate(_) => Vec::new(),
-        // Its waiters are dropped; a launch it asked for goes on, as does moa's turn, and a
-        // terminal's tab still gets its tags (R26). A panel on it goes, and `panels` says so;
-        // a popup's going may nudge tmux to reap it.
+        // Its waiters are dropped; a launch it asked for goes on, as do a worktree's git job
+        // and moa's turn, and a terminal's tab still gets its tags (R26). A panel on it goes,
+        // and `panels` says so; a popup's going may nudge tmux to reap it.
         Input::ClientGone(conn) => {
             // A panel moa placed keeps its connection for life: once it goes, its program
             // has ended, and a listing shows whether its pane is dead (L12).
@@ -524,6 +524,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             state.term_ls.retain(|(c, _)| *c != conn);
             central::client_gone(state, conn);
             asks::client_gone(state, conn);
+            ops::worktree::client_gone(state, conn);
             cockpit::run::client_gone(state, conn);
             let mut fx = panel::gone(state, conn);
             if ended {
@@ -638,8 +639,32 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                 title: title.as_deref(),
                 group: group.as_deref(),
                 prompt: prompt.as_deref(),
+                project: None,
             };
             ops::launch::open_told(state, now, &asked, Tell::Reply(conn, req), !bg)
+        }
+        // Answered at once when refused; otherwise once git has made the worktree and tmux
+        // says how its session's tab turned out ([`ops::worktree::made`]).
+        Input::Client {
+            conn,
+            req,
+            caller,
+            op:
+                Op::WorktreeNew {
+                    project,
+                    folder,
+                    name,
+                    bg,
+                },
+        } => {
+            let caller = state.caller(&caller);
+            let args = ops::worktree::NewArgs {
+                project,
+                folder,
+                name,
+                focus: !bg,
+            };
+            ops::worktree::new(state, &caller, args, Tell::Reply(conn, req))
         }
         // Answered now, or once the tab it waits for is bound.
         Input::Client {
@@ -801,8 +826,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         Input::LayoutsChanged => config_reload::layouts(state),
         Input::InstructionsChanged => config_reload::instructions(state, now),
         Input::Conversations(found) => conversations::found(state, found),
-        // Task 4 fills this in.
-        Input::Git(_) => Vec::new(),
+        Input::Git(done) => ops::worktree::made(state, now, done),
         // Answered once the ask ends or its wait runs out (A4), or at once when refused.
         Input::Client {
             conn,
@@ -1261,6 +1285,7 @@ pub(crate) fn unknown_message(state: &State, table: &str, key: &str) -> String {
         "nags" => "nag",
         "reports" => "session report",
         "terminals" => "terminal",
+        "workspaces" => "worktree",
         "pane_bindings" | "spike_panes" => "pane",
         other => other,
     };

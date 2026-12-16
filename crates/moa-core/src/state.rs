@@ -22,6 +22,7 @@ use crate::effect::RefuseWrites;
 use crate::layout::{self, Layouts};
 use crate::model::*;
 use crate::op::{ConnId, Op, ReqId};
+use crate::ops::worktree::WorktreeJob;
 use crate::panel::{PanelReg, View};
 use crate::prompt::Asking;
 use crate::publish::{ACTIVITY_SHOWN, FEED_SHOWN, MoaRow, Model};
@@ -118,6 +119,7 @@ pub struct Snapshot {
     pub task_blocks: Vec<TaskBlock>,
     /// The open terminals only: a closed one's row stays on disk, as history.
     pub terminals: Vec<Terminal>,
+    /// Every `workspaces` row, by id.
     pub workspaces: Vec<Workspace>,
     pub activity_tail: Vec<ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows, oldest first.
@@ -495,6 +497,11 @@ pub struct State {
     pub(crate) caffeinate: Caffeinate,
     /// The idle deadline its timer is armed at, if any, as `sleep_at` is.
     pub(crate) caffeinate_at: Option<UtcMs>,
+    /// The `worktree.new` requests waiting for their git job, by job
+    /// ([`crate::ops::worktree`]). Kept in memory: a reload keeps them.
+    pub(crate) worktree_jobs: BTreeMap<u64, WorktreeJob>,
+    /// The last git job's number: jobs never repeat while this daemon runs.
+    pub(crate) last_worktree_job: u64,
 }
 
 impl State {
@@ -560,6 +567,8 @@ impl State {
             found: Vec::new(),
             caffeinate: Caffeinate::default(),
             caffeinate_at: None,
+            worktree_jobs: BTreeMap::new(),
+            last_worktree_job: 0,
         }
     }
 

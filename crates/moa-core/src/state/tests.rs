@@ -430,6 +430,35 @@ fn applying_a_closed_terminal_drops_it_and_keeps_its_id() {
     assert_eq!(s.next_id(Table::Terminal), 3);
 }
 
+fn workspace(id: i64, branch: &str) -> Workspace {
+    Workspace {
+        id: WorkspaceId(id),
+        path: format!("/tmp/r/.claude/worktrees/{branch}"),
+        repo: "/tmp/r".into(),
+        branch: branch.into(),
+        base_ref: "origin/main".into(),
+        base_commit: "abc".into(),
+        created_by: CreatedBy::You,
+        project_id: None,
+        session_id: None,
+        created_at: UtcMs(1),
+    }
+}
+
+/// Every workspace applied is kept, by id, and its id is taken.
+#[test]
+fn applying_workspaces_keeps_them_by_id() {
+    let mut s = new_state();
+    assert_eq!(s.next_id(Table::Workspace), 1);
+    s.apply(&Change::Workspace(workspace(2, "b")));
+    s.apply(&Change::Workspace(workspace(1, "a")));
+    assert_eq!(
+        s.workspaces().cloned().collect::<Vec<_>>(),
+        [workspace(1, "a"), workspace(2, "b")]
+    );
+    assert_eq!(s.next_id(Table::Workspace), 3);
+}
+
 #[test]
 fn apply_edits_rows_in_memory() {
     let mut s = state();

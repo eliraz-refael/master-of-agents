@@ -312,6 +312,9 @@ pub(crate) struct Launching {
     pub waiters: Vec<(ConnId, ReqId)>,
     /// When the launch was committed: the binding's `bound_at`.
     pub launched_at: UtcMs,
+    /// What the caller hears before the launch's own answer: a worktree's sentence
+    /// ([`crate::worktree::said`]); `None` for any other launch.
+    pub said: Option<String>,
 }
 
 /// A launch that has its answer.

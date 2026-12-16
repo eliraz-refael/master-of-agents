@@ -397,6 +397,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["conversations"],
     &["send", "x", "y"],
     &["caffeinate"],
+    &["worktree", "new", "x", "y"],
     &["setup"],
     &["import-herdr"],
 ];
@@ -1416,4 +1417,58 @@ fn term_close_and_timeout_parse() {
             after_ms: Some(HOUR * 3 / 2)
         }
     );
+}
+
+/// `worktree new PROJECT NAME`: a first word starting with `/`, `~` or `.` is a folder,
+/// anything else a project's name.
+#[test]
+fn worktree_new_parses() {
+    assert_eq!(
+        op(&["worktree", "new", "moa", "toast-width"]),
+        Op::WorktreeNew {
+            project: Some("moa".into()),
+            folder: None,
+            name: "toast-width".into(),
+            bg: false,
+        }
+    );
+    assert_eq!(
+        op(&["worktree", "new", "~/x", "n", "--bg"]),
+        Op::WorktreeNew {
+            project: None,
+            folder: Some("/h/x".into()),
+            name: "n".into(),
+            bg: true,
+        }
+    );
+    for (folder, want) in [
+        ("/r/app", "/r/app"),
+        (".", "/h/private/lantern"),
+        ("../tidepool", "/h/private/tidepool"),
+    ] {
+        assert_eq!(
+            op(&["worktree", "new", folder, "n"]),
+            Op::WorktreeNew {
+                project: None,
+                folder: Some(want.into()),
+                name: "n".into(),
+                bg: false,
+            },
+            "{folder}"
+        );
+    }
+    // A name of more than one word is one name: the core writes its spaces as `-`.
+    assert_eq!(
+        op(&["worktree", "new", "moa", "toast width"]),
+        Op::WorktreeNew {
+            project: Some("moa".into()),
+            folder: None,
+            name: "toast width".into(),
+            bg: false,
+        }
+    );
+    let usage = "moactl worktree new PROJECT|FOLDER NAME [--bg]";
+    assert_eq!(err(&["worktree", "new", "moa"]), usage);
+    assert_eq!(err(&["worktree", "new"]), usage);
+    assert_eq!(err(&["worktree", "new", "moa", "a", "b"]), usage);
 }

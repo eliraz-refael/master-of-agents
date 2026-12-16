@@ -1,0 +1,250 @@
+//! `worktree.new`: a new git worktree on a new branch, and a fresh session in it. [`new`]
+//! checks everything it can and asks the daemon to run git ([`Effect::Git`]); [`made`] takes
+//! git's answer, records the worktree, makes a project of a repository that wasn't one, and
+//! opens the session as `open` does, its reply held until the tab is up. Once git has made a
+//! worktree it is recorded and the answer names its folder, whatever becomes of the session.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::launch::{OpenArgs, check_open, hold, open, warn};
+use super::project_named;
+use super::projects::{self, project_for};
+use super::term::{Tell, told};
+use crate::Now;
+use crate::change::Change;
+use crate::core::{Tx, post_commit};
+use crate::effect::Effect;
+use crate::model::{CreatedBy, ProjectId, SessionId, Workspace, WorkspaceId};
+use crate::op::{ConnId, Done, OpError};
+use crate::state::{Caller, State, Table};
+use crate::worktree::{GitAsk, GitDone, branch_name, said, session_dir};
+
+const NEEDS_ONE: &str = "worktree new needs a project or a folder";
+
+/// What `worktree.new` was asked.
+pub(crate) struct NewArgs {
+    pub project: Option<String>,
+    pub folder: Option<PathBuf>,
+    pub name: String,
+    /// The tab comes to the screen once it is bound (not `bg`).
+    pub focus: bool,
+}
+
+/// A `worktree.new` waiting for its git job.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct WorktreeJob {
+    /// Whom to tell how it turned out; nobody once the caller's connection closed.
+    pub tell: Tell,
+    /// The project asked for, or the one the folder is in; `None` when the repository is to
+    /// become one.
+    pub project: Option<ProjectId>,
+    /// The folder git is asked from.
+    pub folder: PathBuf,
+    pub branch: String,
+    pub created_by: CreatedBy,
+    pub focus: bool,
+}
+
+/// `worktree.new`: checked, then one git job, whose answer [`made`] takes. A refusal is told
+/// at once, and nothing is made.
+pub(crate) fn new(state: &mut State, caller: &Caller, args: NewArgs, tell: Tell) -> Vec<Effect> {
+    let (project, folder, branch) = match checked(state, &args) {
+        Ok(found) => found,
+        Err(e) => return told(state, Some(tell), Err(e)).into_iter().collect(),
+    };
+    state.last_worktree_job += 1;
+    let job = state.last_worktree_job;
+    let ask = GitAsk {
+        job,
+        folder: folder.clone(),
+        branch: branch.clone(),
+    };
+    let created_by = match caller {
+        Caller::Moa => CreatedBy::Moa,
+        Caller::Session(..) => CreatedBy::Agent,
+        Caller::Unknown { .. } => CreatedBy::You,
+    };
+    let waiting = WorktreeJob {
+        tell,
+        project,
+        folder,
+        branch,
+        created_by,
+        focus: args.focus,
+    };
+    state.worktree_jobs.insert(job, waiting);
+    vec![Effect::Git(ask)]
+}
+
+/// What `new` checks before it asks git: the branch, the repository's project and folder,
+/// and that `open` would take the session there. The project, the folder (canonical) and
+/// the branch.
+fn checked(state: &State, args: &NewArgs) -> Result<(Option<ProjectId>, PathBuf, String), OpError> {
+    // git takes the branch as an argument: only a name `branch_name` accepted goes to it.
+    let branch = branch_name(&args.name).map_err(OpError)?;
+    let (project, folder) = match (&args.project, &args.folder) {
+        (Some(name), None) => {
+            let p = projects::matching(state, name)?;
+            let dir = state
+                .project_dir(p.id)
+                .ok_or_else(|| OpError(format!("no folder for {}", p.name)))?;
+            (Some(p.id), dir.to_path_buf())
+        }
+        (None, Some(folder)) => {
+            let folder = (state.deps().canonical)(folder);
+            match project_for(state, &folder) {
+                Some(id) => (Some(id), folder),
+                // It will become a project: one this brain may make.
+                None => {
+                    projects::folder(state, &folder)?;
+                    (None, folder)
+                }
+            }
+        }
+        _ => return Err(OpError(NEEDS_ONE.into())),
+    };
+    let asked = OpenArgs {
+        path: &folder,
+        account: None,
+        title: Some(&branch),
+        group: None,
+        prompt: None,
+        project,
+    };
+    check_open(state, &asked)?;
+    Ok((project, folder, branch))
+}
+
+/// git's answer to job `done.job`. A refusal is told, and nothing is recorded. A worktree
+/// made is, in one commit: its project (the waiting one, else a new one for the repository),
+/// a session opened in it as `open` opens one, and its record, kept whether the session
+/// opened or not. The caller hears once the tab is up: the worktree's sentence, then the
+/// launch's answer.
+pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
+    let Some(job) = state.worktree_jobs.remove(&done.job) else {
+        return vec![warn(format!(
+            "git answered job {}, which nothing was waiting for",
+            done.job
+        ))];
+    };
+    let deps = state.deps().clone();
+    let made = match done.result {
+        Ok(made) => made,
+        Err(refusal) => {
+            let text = refusal.text(&deps.home, deps.canonical);
+            return told(state, Some(job.tell), Err(OpError(text)))
+                .into_iter()
+                .collect();
+        }
+    };
+    let said = said(&made, now.wall, &deps.home, deps.canonical);
+    let mut tx = Tx::new(now);
+    let project = job
+        .project
+        .or_else(|| new_project(state, &mut tx, now, &made.main))
+        .or_else(|| project_for(state, &made.path));
+    // The project's own folder inside the worktree, when it has one there.
+    let inside = project
+        .and_then(|id| state.project_dir(id))
+        .map_or_else(|| made.main.clone(), Path::to_path_buf);
+    let dir = session_dir(&made.main, &made.path, &inside, deps.is_dir);
+    let asked = OpenArgs {
+        path: &dir,
+        account: None,
+        title: Some(&made.branch),
+        group: None,
+        prompt: None,
+        project,
+    };
+    let opened = open(state, &mut tx, now, &asked);
+    let record = Workspace {
+        id: WorkspaceId(tx.next_id(state, Table::Workspace)),
+        path: made.path.display().to_string(),
+        repo: made.main.display().to_string(),
+        branch: made.branch.clone(),
+        base_ref: made.base_ref.clone(),
+        base_commit: made.base_commit.clone(),
+        created_by: job.created_by,
+        project_id: project,
+        session_id: opened.as_ref().ok().map(|(id, _)| *id),
+        created_at: now.wall,
+    };
+    let mut fx = Vec::new();
+    if tx.commit(state, vec![Change::Workspace(record)]).is_err() {
+        fx.push(warn(format!(
+            "the record of git job {} was not saved",
+            done.job
+        )));
+    }
+    match opened {
+        Ok((id, window)) => {
+            fx.extend(hold(state, tx, id, window, job.tell, job.focus, Some(said)));
+        }
+        Err(OpError(why)) => {
+            fx.extend(post_commit(state, tx));
+            let text = didnt_open(&said, &why);
+            fx.extend(told(state, Some(job.tell), Err(OpError(text))));
+        }
+    }
+    fx
+}
+
+/// A new project for the repository whose main checkout is `main`, named after its last
+/// folder, numbered when that name is taken; `None` when this brain may not have a project
+/// there now, or a project already has the folder.
+fn new_project(state: &mut State, tx: &mut Tx, now: &Now, main: &Path) -> Option<ProjectId> {
+    let f = projects::folder(state, main).ok()?;
+    let base = main.file_name()?.to_string_lossy().trim().to_string();
+    if base.is_empty() {
+        return None;
+    }
+    let mut name = base.clone();
+    let mut n = 1;
+    while project_named(state, &name).is_some() {
+        n += 1;
+        name = format!("{base} {n}");
+    }
+    projects::create(state, tx, now, &name, &f, None).ok()
+}
+
+/// What a worktree's caller hears when its session didn't open.
+fn didnt_open(said: &str, why: &str) -> String {
+    format!("{said} · but its session didn't open: {why}")
+}
+
+/// What the caller of session `id`'s launch in a new worktree hears of `result`: `said`,
+/// then the launch's answer. A script reads the worktree's folder, branch and start, and
+/// the session.
+pub(crate) fn told_after(
+    state: &State,
+    id: SessionId,
+    said: &str,
+    result: Result<Done, OpError>,
+) -> Result<Done, OpError> {
+    match result {
+        Ok(done) => {
+            let w = state.workspaces().find(|w| w.session_id == Some(id));
+            Ok(Done {
+                text: format!("{said} · {}", done.text),
+                data: json!({
+                    "path": w.map(|w| &w.path),
+                    "branch": w.map(|w| &w.branch),
+                    "base": w.map(|w| &w.base_ref),
+                    "session": id,
+                }),
+            })
+        }
+        Err(OpError(why)) => Err(OpError(didnt_open(said, &why))),
+    }
+}
+
+/// `conn` closed: its jobs go on, telling nobody.
+pub(crate) fn client_gone(state: &mut State, conn: ConnId) {
+    for job in state.worktree_jobs.values_mut() {
+        if matches!(job.tell, Tell::Reply(c, _) if c == conn) {
+            job.tell = Tell::Quiet;
+        }
+    }
+}

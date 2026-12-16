@@ -99,6 +99,15 @@ fn unknown_terminals_are_named_as_terminals() {
 }
 
 #[test]
+fn unknown_workspaces_are_named_as_worktrees() {
+    let s = state_with_unknown(vec![]);
+    assert_eq!(
+        unknown_message(&s, "workspaces", "#2"),
+        "worktree #2 has a value this build doesn't know; update moa"
+    );
+}
+
+#[test]
 fn ids_advance_within_one_transaction() {
     let s = state_with_unknown(vec![]);
     let mut tx = Tx::new(&now());

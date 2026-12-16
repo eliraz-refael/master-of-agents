@@ -656,6 +656,49 @@ expression: all
             ]
           },
           {
+            "description": "A new git worktree on a new branch `name`, and a fresh session in it. The repository\nis `project`'s folder, or `folder` (absolute): exactly one of the two. The reply comes\nonce tmux says which pane the session's tab has. The tab comes to the screen unless\n`bg`.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "worktree.new"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "project": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  },
+                  "folder": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "bg": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "description": "A plain shell in a new tab of moa's terminal, in folder `path` (absolute). The tab is\nnamed after `title`, else the folder.",
             "type": "object",
             "properties": {

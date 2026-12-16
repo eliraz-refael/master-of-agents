@@ -8,6 +8,7 @@ use serde_json::json;
 use super::projects::project_for;
 use super::sessions::{NotKilled, agent_left, kill_checked, running_pane, unread_log};
 use super::term::{Tell, told};
+use super::worktree;
 use crate::Now;
 use crate::change::Change;
 use crate::cockpit::build::tab_name;
@@ -19,7 +20,7 @@ use crate::effect::{Effect, LogLevel, TmuxToken};
 use crate::hooks::{asleep, lost_agent};
 use crate::model::{
     Activity, AgentKind, Conversation, ConversationReason, Group, Lifecycle, Location, PaneBinding,
-    Session, SessionId, TranscriptCheck, normalize_group_path, project_slot, safe_id,
+    ProjectId, Session, SessionId, TranscriptCheck, normalize_group_path, project_slot, safe_id,
 };
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::reconcile::{ServerRule, ThisServer};
@@ -187,18 +188,30 @@ pub(crate) struct OpenArgs<'a> {
     pub title: Option<&'a str>,
     pub group: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    /// The session's project; `None` is the one [`project_for`] finds for `path`.
+    pub project: Option<ProjectId>,
 }
 
-/// `open`: checks the request, commits the new session, and gives the tokened `new-window`
-/// that starts it in a tab of moa's terminal, sent once the session is saved. The caller
-/// holds the reply until tmux says how the tab turned out ([`opened`]), or a reload finds
-/// the session wasn't saved ([`lost_opens`]).
-pub(crate) fn open(
-    state: &mut State,
-    tx: &mut Tx,
-    now: &Now,
-    a: &OpenArgs,
-) -> Result<(SessionId, Effect), OpError> {
+/// What `open`'s checks found: the link's connection, the account and its launcher, and the
+/// group.
+struct Opening {
+    conn: u64,
+    name: String,
+    acct: AccountConfig,
+    launcher: PathBuf,
+    group: Option<String>,
+}
+
+/// Whether `open` would take `a`, by the checks it runs before it commits: moa's terminal is
+/// up, the path is full, the account (named, else the brain's `open_account`) is listed, is
+/// Claude's and has a launcher, the folder is this brain's and the account's, and a group
+/// has a name. Its refusals are `open`'s, in the same order.
+pub(crate) fn check_open(state: &State, a: &OpenArgs) -> Result<(), OpError> {
+    opening(state, a).map(|_| ())
+}
+
+/// [`check_open`]'s checks, and what they found.
+fn opening(state: &State, a: &OpenArgs) -> Result<Opening, OpError> {
     let Link::Up { conn, .. } = state.tmux().link else {
         return Err(OpError(NO_TERMINAL.into()));
     };
@@ -240,6 +253,32 @@ pub(crate) fn open(
         Some(g) if g.is_empty() => return Err(OpError("a group needs a name".into())),
         other => other,
     };
+    Ok(Opening {
+        conn,
+        name,
+        acct,
+        launcher,
+        group,
+    })
+}
+
+/// `open`: checks the request ([`check_open`]), commits the new session, and gives the
+/// tokened `new-window` that starts it in a tab of moa's terminal, sent once the session is
+/// saved. The caller holds the reply until tmux says how the tab turned out ([`opened`]), or
+/// a reload finds the session wasn't saved ([`lost_opens`]).
+pub(crate) fn open(
+    state: &mut State,
+    tx: &mut Tx,
+    now: &Now,
+    a: &OpenArgs,
+) -> Result<(SessionId, Effect), OpError> {
+    let Opening {
+        conn,
+        name,
+        acct,
+        launcher,
+        group,
+    } = opening(state, a)?;
     let given = a.title.filter(|t| !t.trim().is_empty());
     let title = given
         .map(str::to_string)
@@ -257,7 +296,7 @@ pub(crate) fn open(
         account: Some(name.clone()),
         cwd: Some(path.clone()),
         start_cwd: Some(path.clone()),
-        project_id: project_for(state, a.path),
+        project_id: a.project.or_else(|| project_for(state, a.path)),
         title: Some(title.clone()),
         title_locked: given.is_some(),
         group_path: group.clone(),
@@ -324,25 +363,38 @@ pub(crate) fn open_told(
 ) -> Vec<Effect> {
     let mut tx = Tx::new(now);
     match open(state, &mut tx, now, a) {
-        Ok((id, new_window)) => {
-            let launching = Launching {
-                reply: Some(tell),
-                kind: LaunchKind::Open,
-                focus,
-                waiters: Vec::new(),
-                launched_at: tx.wall,
-            };
-            state.tmux.wait_open(id, launching);
-            let mut fx = post_commit(state, tx);
-            fx.push(new_window);
-            fx
-        }
+        Ok((id, new_window)) => hold(state, tx, id, new_window, tell, focus, None),
         // Nothing queued is said: the refusal is all there is.
         Err(e) => match tell {
             Tell::Reply(conn, req) => finish_op(state, tx, conn, req, Err(e)),
             Tell::Notice(_) | Tell::Quiet => told(state, Some(tell), Err(e)).into_iter().collect(),
         },
     }
+}
+
+/// An [`open`] of session `id` committed in `tx`: `tell` waits for its tab, told `said`
+/// first when there is one ([`opened`]); then what `tx` owes the world, and its window.
+pub(crate) fn hold(
+    state: &mut State,
+    tx: Tx,
+    id: SessionId,
+    new_window: Effect,
+    tell: Tell,
+    focus: bool,
+    said: Option<String>,
+) -> Vec<Effect> {
+    let launching = Launching {
+        reply: Some(tell),
+        kind: LaunchKind::Open,
+        focus,
+        waiters: Vec::new(),
+        launched_at: tx.wall,
+        said,
+    };
+    state.tmux.wait_open(id, launching);
+    let mut fx = post_commit(state, tx);
+    fx.push(new_window);
+    fx
 }
 
 /// The launcher of a Claude account (rule 6), or why it has none.
@@ -1067,6 +1119,7 @@ pub(crate) fn resumed(
             focus,
             waiters,
             launched_at: tx.wall,
+            said: None,
         },
     );
     let spec = LaunchSpec {
@@ -1126,6 +1179,7 @@ pub(crate) fn released(state: &mut State, now: &Now) -> Vec<Effect> {
         fx.extend(post_commit(state, tx));
         fx.extend(all_told(
             state,
+            id,
             launching,
             Err(OpError(OLD_TAB_STAYED.into())),
         ));
@@ -1133,17 +1187,38 @@ pub(crate) fn released(state: &mut State, now: &Now) -> Vec<Effect> {
     fx
 }
 
-/// What tells a launch's caller and its focus waiters, who all hear `result`.
-fn all_told(state: &State, l: Launching, result: Result<Done, OpError>) -> Vec<Effect> {
+/// What tells session `id`'s launch's caller and its focus waiters, who all hear `result`;
+/// the caller after the launch's `said` ([`said_over`]).
+fn all_told(
+    state: &State,
+    id: SessionId,
+    l: Launching,
+    result: Result<Done, OpError>,
+) -> Vec<Effect> {
+    let reply = told(
+        state,
+        l.reply,
+        said_over(state, id, l.said.as_deref(), result.clone()),
+    );
     let waiters = l
         .waiters
         .into_iter()
-        .map(|(conn, req)| Tell::Reply(conn, req));
-    l.reply
-        .into_iter()
-        .chain(waiters)
-        .filter_map(|tell| told(state, Some(tell), result.clone()))
-        .collect()
+        .filter_map(|(conn, req)| told(state, Some(Tell::Reply(conn, req)), result.clone()));
+    reply.into_iter().chain(waiters).collect()
+}
+
+/// What a launch's caller hears of `result`: the launch's `said` first when it has one
+/// ([`worktree::told_after`]), else `result`.
+fn said_over(
+    state: &State,
+    id: SessionId,
+    said: Option<&str>,
+    result: Result<Done, OpError>,
+) -> Result<Done, OpError> {
+    match said {
+        Some(said) => worktree::told_after(state, id, said, result),
+        None => result,
+    }
 }
 
 pub(crate) fn warn(message: String) -> Effect {
@@ -1190,7 +1265,8 @@ pub(crate) fn opened(state: &mut State, now: &Now, settled: Vec<Settled>) -> Vec
         };
         // A caller that went has nobody to tell; its tab was still bound or ended above. A
         // key's client is told by notice.
-        after.extend(told(state, launching.reply, result.clone()));
+        let answer = said_over(state, id, launching.said.as_deref(), result.clone());
+        after.extend(told(state, launching.reply, answer));
         // A focus waiter hears where it went, or else what the launch heard.
         let went = went.map(Ok).unwrap_or(result);
         after.extend(
@@ -1232,7 +1308,7 @@ pub(crate) fn lost_opens(state: &mut State) -> Vec<Effect> {
         let Some(l) = state.tmux.forget_open(id) else {
             continue;
         };
-        fx.extend(all_told(state, l, Err(OpError(NOT_SAVED.into()))));
+        fx.extend(all_told(state, id, l, Err(OpError(NOT_SAVED.into()))));
     }
     fx
 }

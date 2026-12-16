@@ -139,6 +139,7 @@ pub const RESERVED_BRAIN_NAMES: &[&str] = &[
     "conversations",
     "send",
     "caffeinate",
+    "worktree",
     "setup",
     "import-herdr",
 ];
