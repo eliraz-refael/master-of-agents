@@ -1,0 +1,330 @@
+//! A worktree session's rules and words: how a typed name becomes a branch and a folder, the
+//! data a git job passes between the daemon and the core, and moa's exact answers. No IO: the
+//! caller supplies `is_dir` and `canonical`.
+
+use crate::ops::term::with_tilde;
+use crate::time::{self, UtcMs};
+use std::path::{Path, PathBuf};
+
+/// Where, under a repository's main checkout, moa puts its worktrees.
+pub const WORKTREES: &str = ".claude/worktrees";
+
+/// What a git job is asked to make: the job's id, the folder asked from, and the branch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GitAsk {
+    pub job: u64,
+    pub folder: PathBuf,
+    pub branch: String,
+}
+
+/// How the fetch before the new branch went.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Fetch {
+    Fresh,
+    /// The fetch failed; `last` is when `FETCH_HEAD` was last written, if ever.
+    Stale {
+        last: Option<UtcMs>,
+    },
+    NoRemote,
+}
+
+/// A worktree that exists, as git made it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Made {
+    pub main: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_ref: String,
+    pub base_commit: String,
+    pub fetch: Fetch,
+}
+
+/// Why no worktree was made.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    NotARepo(PathBuf),
+    Bare(PathBuf),
+    BranchTaken(String),
+    RemoteTaken(String),
+    FolderTaken(PathBuf),
+    NoMain,
+    NoGit,
+    /// Git's first line of stderr, for anything else.
+    Git(String),
+}
+
+/// A git job's answer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GitDone {
+    pub job: u64,
+    pub result: Result<Made, Refusal>,
+}
+
+/// The branch a typed name gives: trimmed, each space written `-`; or why it can't be one.
+pub fn branch_name(typed: &str) -> Result<String, String> {
+    let name = typed.trim().replace(' ', "-");
+    if name.is_empty() {
+        return Err("a worktree needs a name".into());
+    }
+    let bad = if name.chars().any(char::is_control) {
+        Some("^?")
+    } else {
+        ["~", "^", ":", "?", "*", "[", "\\", "..", "//", "@{"]
+            .into_iter()
+            .find(|b| name.contains(b))
+    };
+    if let Some(bad) = bad {
+        return Err(format!("a branch name can't have '{bad}' in it"));
+    }
+    let bad_part = |p: &str| p.starts_with('.') || p.ends_with(".lock");
+    if name.starts_with(['-', '/', '.'])
+        || name.ends_with(['/', '.'])
+        || name.split('/').any(bad_part)
+        || name == "@"
+        || name == "HEAD"
+    {
+        return Err(format!("'{name}' can't be a branch name"));
+    }
+    Ok(name)
+}
+
+/// The folder name for a branch: each `/` written `-`.
+pub fn dir_name(branch: &str) -> String {
+    branch.replace('/', "-")
+}
+
+/// Where a branch's worktree goes: always under the main checkout.
+pub fn worktree_dir(main: &Path, branch: &str) -> PathBuf {
+    main.join(WORKTREES).join(dir_name(branch))
+}
+
+/// The folder a session opens in: the project's own folder inside the new worktree when the
+/// project is inside the main checkout (and not in a worktree of moa's) and that folder exists
+/// there; else the worktree.
+pub fn session_dir(
+    main: &Path,
+    worktree: &Path,
+    project: &Path,
+    is_dir: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let Ok(rel) = project.strip_prefix(main) else {
+        return worktree.to_path_buf();
+    };
+    if rel.as_os_str().is_empty() || rel.starts_with(WORKTREES) {
+        return worktree.to_path_buf();
+    }
+    let same = worktree.join(rel);
+    if is_dir(&same) {
+        same
+    } else {
+        worktree.to_path_buf()
+    }
+}
+
+fn shown(path: &Path, home: &Path, canonical: fn(&Path) -> PathBuf) -> String {
+    with_tilde(&path.display().to_string(), home, canonical)
+}
+
+impl Refusal {
+    /// moa's answer for this refusal.
+    pub fn text(&self, home: &Path, canonical: fn(&Path) -> PathBuf) -> String {
+        match self {
+            Refusal::NotARepo(p) => format!("{} isn't a git repository", shown(p, home, canonical)),
+            Refusal::Bare(p) => format!(
+                "{} is a bare repository; moa needs a checkout",
+                shown(p, home, canonical)
+            ),
+            Refusal::BranchTaken(b) => format!("the branch {b} already exists"),
+            Refusal::RemoteTaken(b) => format!("origin already has a branch {b}"),
+            Refusal::FolderTaken(p) => format!("{} already exists", shown(p, home, canonical)),
+            Refusal::NoMain => {
+                "can't tell origin's main branch; run: git remote set-head origin --auto".into()
+            }
+            Refusal::NoGit => "can't find git".into(),
+            Refusal::Git(line) => format!("git said: {line}"),
+        }
+    }
+}
+
+/// moa's answer for a worktree that was made, before the launch's own text.
+pub fn said(made: &Made, now: UtcMs, home: &Path, canonical: fn(&Path) -> PathBuf) -> String {
+    let mut s = format!(
+        "worktree {} created from {} at {}",
+        made.branch,
+        made.base_ref,
+        shown(&made.path, home, canonical)
+    );
+    match &made.fetch {
+        Fetch::Fresh | Fetch::NoRemote => {}
+        Fetch::Stale { last: Some(at) } => {
+            s.push_str(&format!(
+                " as of {} ago: fetch failed",
+                time::age(Some(*at), now)
+            ));
+        }
+        Fetch::Stale { last: None } => s.push_str(", never fetched: fetch failed"),
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same(p: &Path) -> PathBuf {
+        p.to_path_buf()
+    }
+
+    fn made(fetch: Fetch) -> Made {
+        Made {
+            main: "/home/u/code/app".into(),
+            path: "/home/u/code/app/.claude/worktrees/x".into(),
+            branch: "x".into(),
+            base_ref: "origin/main".into(),
+            base_commit: "abc".into(),
+            fetch,
+        }
+    }
+
+    #[test]
+    fn names_that_work() {
+        let long = "a".repeat(200);
+        for (typed, want) in [
+            ("toast-width", "toast-width"),
+            (" toast width ", "toast-width"),
+            ("v1/toast width", "v1/toast-width"),
+            ("設計", "設計"),
+            (long.as_str(), long.as_str()),
+        ] {
+            assert_eq!(branch_name(typed), Ok(want.to_string()), "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_empty_name_is_refused() {
+        for typed in ["", "   "] {
+            assert_eq!(branch_name(typed), Err("a worktree needs a name".into()));
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_forbidden_thing_says_which() {
+        for (typed, bad) in [
+            ("a..b", ".."),
+            ("a~b", "~"),
+            ("a^b", "^"),
+            ("a:b", ":"),
+            ("a?b", "?"),
+            ("a*b", "*"),
+            ("a[b", "["),
+            ("a\\b", "\\"),
+            ("a//b", "//"),
+            ("a@{b", "@{"),
+            ("a\u{7}b", "^?"),
+        ] {
+            assert_eq!(
+                branch_name(typed),
+                Err(format!("a branch name can't have '{bad}' in it")),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_forbidden_thing_is_by_list_order() {
+        assert_eq!(
+            branch_name("a..b~c"),
+            Err("a branch name can't have '~' in it".into())
+        );
+    }
+
+    #[test]
+    fn names_that_cannot_be_branches() {
+        for typed in [
+            "-x", "/x", ".x", "x/", "x.", "x.lock", "a/.b", "a.lock/b", "@", "HEAD",
+        ] {
+            assert_eq!(
+                branch_name(typed),
+                Err(format!("'{typed}' can't be a branch name")),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_names() {
+        assert_eq!(dir_name("v1/a/b"), "v1-a-b");
+        assert_eq!(
+            worktree_dir(Path::new("/r"), "v1/x"),
+            PathBuf::from("/r/.claude/worktrees/v1-x")
+        );
+    }
+
+    #[test]
+    fn the_session_opens_in_the_same_subfolder_when_there_is_one() {
+        let main = Path::new("/r");
+        let wt = Path::new("/r/.claude/worktrees/x");
+        let there = |p: &Path| p == Path::new("/r/.claude/worktrees/x/packages/a");
+        let dir = |project: &str, is_dir: &dyn Fn(&Path) -> bool| {
+            session_dir(main, wt, Path::new(project), is_dir)
+        };
+        assert_eq!(dir("/r", &there), wt);
+        assert_eq!(dir("/r/packages/a", &there), wt.join("packages/a"));
+        assert_eq!(dir("/r/packages/a", &|_| false), wt);
+        assert_eq!(dir("/r/.claude/worktrees/old", &|_| true), wt);
+        assert_eq!(dir("/elsewhere", &|_| true), wt);
+    }
+
+    #[test]
+    fn refusals_in_words() {
+        let home = Path::new("/home/u");
+        let t = |r: Refusal| r.text(home, same);
+        assert_eq!(
+            t(Refusal::NotARepo("/home/u/code".into())),
+            "~/code isn't a git repository"
+        );
+        assert_eq!(
+            t(Refusal::Bare("/home/u/code".into())),
+            "~/code is a bare repository; moa needs a checkout"
+        );
+        assert_eq!(
+            t(Refusal::BranchTaken("x".into())),
+            "the branch x already exists"
+        );
+        assert_eq!(
+            t(Refusal::RemoteTaken("x".into())),
+            "origin already has a branch x"
+        );
+        assert_eq!(
+            t(Refusal::FolderTaken("/home/u/code/w".into())),
+            "~/code/w already exists"
+        );
+        assert_eq!(
+            t(Refusal::NoMain),
+            "can't tell origin's main branch; run: git remote set-head origin --auto"
+        );
+        assert_eq!(t(Refusal::NoGit), "can't find git");
+        assert_eq!(t(Refusal::Git("boom".into())), "git said: boom");
+    }
+
+    #[test]
+    fn the_success_sentence() {
+        let home = Path::new("/home/u");
+        let now = UtcMs(10 * 86_400_000);
+        let base = "worktree x created from origin/main at ~/code/app/.claude/worktrees/x";
+        let said = |f| said(&made(f), now, home, same);
+        assert_eq!(said(Fetch::Fresh), base);
+        assert_eq!(said(Fetch::NoRemote), base);
+        let three_days = UtcMs(now.0 - 3 * 86_400_000);
+        assert_eq!(
+            said(Fetch::Stale {
+                last: Some(three_days)
+            }),
+            format!("{base} as of 3d ago: fetch failed")
+        );
+        assert_eq!(
+            said(Fetch::Stale { last: None }),
+            format!("{base}, never fetched: fetch failed")
+        );
+    }
+}
