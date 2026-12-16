@@ -14,7 +14,7 @@ use super::projects::{self, project_for};
 use super::term::{Tell, told};
 use crate::Now;
 use crate::change::Change;
-use crate::core::{Tx, cant_save, post_commit};
+use crate::core::{Tx, cant_save, cant_save_now, post_commit};
 use crate::effect::Effect;
 use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
 use crate::op::{ConnId, OpError};
@@ -157,6 +157,15 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
         }
     };
     let said = said(&made, now.wall, &deps.home, deps.canonical);
+    // The worktree is there, but nothing about it can be saved: nothing is tried, and the
+    // answer says so.
+    if let Some(why) = cant_save_now(state, now.wall) {
+        let text =
+            format!("{said} · but {why}: the worktree isn't recorded and no session was opened");
+        let mut fx = vec![not_recorded(done.job)];
+        fx.extend(told(state, Some(job.tell), Err(OpError(text))));
+        return fx;
+    }
     let mut tx = Tx::new(now);
     // A project a reload dropped meanwhile is as if none had been asked.
     let project = job
@@ -192,10 +201,7 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
     };
     let mut fx = Vec::new();
     if tx.commit(state, vec![Change::Workspace(record)]).is_err() {
-        fx.push(warn(format!(
-            "the record of git job {} was not saved",
-            done.job
-        )));
+        fx.push(not_recorded(done.job));
     }
     // What a script reads: the worktree's folder, branch and start, its session, and what
     // the sentence adds after the folder.
@@ -227,6 +233,11 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
         }
     }
     fx
+}
+
+/// The log's line for a worktree whose record wasn't saved: its job's number only.
+fn not_recorded(job: u64) -> Effect {
+    warn(format!("the record of git job {job} was not saved"))
 }
 
 /// A new project for the repository whose main checkout is `main`, named after its last

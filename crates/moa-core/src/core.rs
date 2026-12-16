@@ -1268,11 +1268,14 @@ impl Tx {
 /// Why nothing can be saved at `at`, while the store's back-off after a failure lasts;
 /// `None` when writes go through.
 pub(crate) fn cant_save(state: &State, at: UtcMs) -> Option<OpError> {
+    cant_save_now(state, at).map(|why| OpError(format!("{why}; nothing was changed")))
+}
+
+/// `moa can't save right now ({reason})` while the store's back-off after a failure lasts at
+/// `at`; `None` when writes go through.
+pub(crate) fn cant_save_now(state: &State, at: UtcMs) -> Option<String> {
     let r = state.refuse_writes().filter(|_| state.writes_refused(at))?;
-    Some(OpError(format!(
-        "moa can't save right now ({}); nothing was changed",
-        r.reason
-    )))
+    Some(format!("moa can't save right now ({})", r.reason))
 }
 
 /// `<table word> <key> has a value this build doesn't know; update moa`.

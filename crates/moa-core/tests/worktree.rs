@@ -879,3 +879,60 @@ fn the_replys_note_is_what_the_fetch_left() {
         }
     }
 }
+
+/// moa can't save by the time git has made the worktree: the answer says it is there, and
+/// that it isn't recorded and no session opened. Nothing is tried, and nothing is deleted.
+#[test]
+fn moa_cant_save_when_git_answers_names_the_worktree() {
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 5, by_project("Lantern")));
+    let refuse = moa_core::effect::RefuseWrites {
+        until: moa_core::UtcMs(b.now().wall.0 + 60_000),
+        reason: "the disk is full".into(),
+    };
+    handle_checked(
+        &mut st,
+        Input::Reload {
+            snapshot: Box::new(b.snapshot()),
+            refuse_writes: Some(refuse),
+        },
+        b.now(),
+    );
+    let made = made(&lantern(&b), "toast-width");
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    assert!(workspaces(&fx).is_empty(), "{fx:?}");
+    assert!(new_sessions(&fx).is_empty(), "{fx:?}");
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(
+        !fx.iter().any(|e| matches!(
+            e,
+            Effect::Tmux {
+                token: Some(TmuxToken::Open(_)),
+                ..
+            }
+        )),
+        "{fx:?}"
+    );
+    let said = format!(
+        "worktree toast-width created from origin/main at {}",
+        shown(&b, &made.path)
+    );
+    assert_eq!(
+        replies(&fx),
+        [(
+            ReqId(5),
+            Err(OpError(format!(
+                "{said} · but moa can't save right now (the disk is full): the worktree isn't recorded and no session was opened"
+            )))
+        )]
+    );
+    // The log names the job only.
+    let logs: Vec<_> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Log(l) => Some(l.message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(logs, ["the record of git job 1 was not saved"]);
+}
