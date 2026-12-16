@@ -357,6 +357,7 @@ fn gits_answer_records_the_worktree_and_opens_its_session() {
                     "branch": "toast-width",
                     "base": "origin/main",
                     "session": id,
+                    "note": null,
                 })
             );
         }
@@ -760,5 +761,121 @@ fn bg_leaves_the_tab_in_the_background() {
             if bg { 0 } else { 2 },
             "bg {bg}: {fx:?}"
         );
+    }
+}
+
+/// Asked from a folder inside another worktree of the repository: the folder counts as the
+/// same one in the main checkout, so its project and subfolder are kept.
+#[test]
+fn asked_from_inside_a_worktree_the_project_and_subfolder_are_kept() {
+    let (b, mut st) = typical();
+    let mono = b.home.join("private/mono");
+    let pkg = add_project(&b, &mut st, "Pkg", &mono.join("packages/a"));
+    let projects = st.projects().count();
+    let inside = mono.join(".claude/worktrees/y/packages/a");
+    let ask = the_git(&send(&b, &mut st, 1, by_folder(inside.clone())));
+    assert_eq!(ask.folder, inside);
+    let made = made(&mono, "toast-width");
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    let id = the_open(&fx).0;
+    let s = st.session(id).unwrap();
+    let want = made.path.join("packages/a");
+    assert_eq!(s.cwd.as_deref(), Some(want.to_str().unwrap()));
+    assert_eq!(s.project_id, Some(pkg));
+    assert_eq!(the_workspace(&fx).project_id, Some(pkg));
+    assert_eq!(st.projects().count(), projects, "no project made");
+
+    // From another worktree's root, with a project for the repository: that project.
+    let (b, mut st) = typical();
+    let mono = b.home.join("private/mono");
+    let made = crate::made(&mono, "toast-width");
+    let root = add_project(&b, &mut st, "Mono", &mono);
+    let projects = st.projects().count();
+    let ask = the_git(&send(
+        &b,
+        &mut st,
+        1,
+        by_folder(mono.join(".claude/worktrees/y")),
+    ));
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    let id = the_open(&fx).0;
+    let s = st.session(id).unwrap();
+    assert_eq!(s.cwd.as_deref(), Some(made.path.to_str().unwrap()));
+    assert_eq!(s.project_id, Some(root));
+    assert_eq!(st.projects().count(), projects, "no project made");
+}
+
+/// While moa can't save, git isn't asked: nothing it made could be recorded.
+#[test]
+fn while_moa_cant_save_git_isnt_asked() {
+    let (b, mut st) = typical();
+    let refuse = moa_core::effect::RefuseWrites {
+        until: moa_core::UtcMs(b.now().wall.0 + 60_000),
+        reason: "the disk is full".into(),
+    };
+    handle_checked(
+        &mut st,
+        Input::Reload {
+            snapshot: Box::new(b.snapshot()),
+            refuse_writes: Some(refuse),
+        },
+        b.now(),
+    );
+    assert_eq!(
+        refused(&b, &mut st, by_project("Lantern")),
+        "moa can't save right now (the disk is full); nothing was changed"
+    );
+}
+
+/// A project the job waited with is gone by git's answer (a reload dropped it): it goes on
+/// as if none had been asked.
+#[test]
+fn a_project_gone_while_git_runs_isnt_used() {
+    let (b, mut st) = typical();
+    let mono = b.home.join("private/mono");
+    let pkg = add_project(&b, &mut st, "Pkg", &mono.join("packages/a"));
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Pkg")));
+    handle_checked(
+        &mut st,
+        Input::Reload {
+            snapshot: Box::new(b.snapshot()),
+            refuse_writes: None,
+        },
+        b.now(),
+    );
+    assert!(st.projects().all(|p| p.id != pkg));
+    let made = made(&mono, "toast-width");
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    let mono_id = st.projects().find(|p| p.name == "mono").map(|p| p.id);
+    assert!(mono_id.is_some(), "the repository became a project: {fx:?}");
+    let id = the_open(&fx).0;
+    let s = st.session(id).unwrap();
+    assert_eq!(s.project_id, mono_id);
+    assert_eq!(s.cwd.as_deref(), Some(made.path.to_str().unwrap()));
+    assert_eq!(the_workspace(&fx).project_id, mono_id);
+}
+
+/// The reply's data says what the worktree's sentence added after its folder, if anything.
+#[test]
+fn the_replys_note_is_what_the_fetch_left() {
+    for (fetch, note) in [
+        (Fetch::Fresh, json!(null)),
+        (
+            Fetch::Stale { last: None },
+            json!("never fetched: fetch failed"),
+        ),
+    ] {
+        let (b, mut st) = typical();
+        let ask = the_git(&send(&b, &mut st, 1, by_project("Lantern")));
+        let made = Made {
+            fetch,
+            ..made(&lantern(&b), "toast-width")
+        };
+        let id = the_open(&answer(&b, &mut st, ask.job, Ok(made))).0;
+        let fx = tab_bound(&b, &mut st, id, "%7");
+        match replies(&fx).as_slice() {
+            [(_, Ok(done))] => assert_eq!(done.data["note"], note, "{done:?}"),
+            other => panic!("one answer, got {other:?}"),
+        }
     }
 }

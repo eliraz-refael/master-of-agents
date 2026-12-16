@@ -664,7 +664,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                 name,
                 focus: !bg,
             };
-            ops::worktree::new(state, &caller, args, Tell::Reply(conn, req))
+            ops::worktree::new(state, now, &caller, args, Tell::Reply(conn, req))
         }
         // Answered now, or once the tab it waits for is bound.
         Input::Client {
@@ -1143,13 +1143,8 @@ impl Tx {
         state: &mut State,
         changes: Vec<Change>,
     ) -> Result<(), OpError> {
-        if let Some(r) = state.refuse_writes()
-            && self.wall < r.until
-        {
-            return Err(OpError(format!(
-                "moa can't save right now ({}); nothing was changed",
-                r.reason
-            )));
+        if let Some(refused) = cant_save(state, self.wall) {
+            return Err(refused);
         }
         // Most brains have no unknown rows; then no key needs building.
         let checked = if state.unknown().is_empty() {
@@ -1268,6 +1263,16 @@ impl Tx {
             .extend(texts.into_iter().map(|text| CoreEvent::Ui { text }));
         Ok(())
     }
+}
+
+/// Why nothing can be saved at `at`, while the store's back-off after a failure lasts;
+/// `None` when writes go through.
+pub(crate) fn cant_save(state: &State, at: UtcMs) -> Option<OpError> {
+    let r = state.refuse_writes().filter(|_| state.writes_refused(at))?;
+    Some(OpError(format!(
+        "moa can't save right now ({}); nothing was changed",
+        r.reason
+    )))
 }
 
 /// `<table word> <key> has a value this build doesn't know; update moa`.

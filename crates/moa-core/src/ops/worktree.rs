@@ -8,18 +8,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::launch::{OpenArgs, check_open, hold, open, warn};
+use super::launch::{OpenArgs, check_open, hold, open, said_over, warn};
 use super::project_named;
 use super::projects::{self, project_for};
 use super::term::{Tell, told};
 use crate::Now;
 use crate::change::Change;
-use crate::core::{Tx, post_commit};
+use crate::core::{Tx, cant_save, post_commit};
 use crate::effect::Effect;
-use crate::model::{CreatedBy, ProjectId, SessionId, Workspace, WorkspaceId};
-use crate::op::{ConnId, Done, OpError};
+use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
+use crate::op::{ConnId, OpError};
 use crate::state::{Caller, State, Table};
-use crate::worktree::{GitAsk, GitDone, branch_name, said, session_dir};
+use crate::tmux::link::Said;
+use crate::worktree::{GitAsk, GitDone, branch_name, in_main, note, said, session_dir};
 
 const NEEDS_ONE: &str = "worktree new needs a project or a folder";
 
@@ -49,8 +50,14 @@ pub(crate) struct WorktreeJob {
 
 /// `worktree.new`: checked, then one git job, whose answer [`made`] takes. A refusal is told
 /// at once, and nothing is made.
-pub(crate) fn new(state: &mut State, caller: &Caller, args: NewArgs, tell: Tell) -> Vec<Effect> {
-    let (project, folder, branch) = match checked(state, &args) {
+pub(crate) fn new(
+    state: &mut State,
+    now: &Now,
+    caller: &Caller,
+    args: NewArgs,
+    tell: Tell,
+) -> Vec<Effect> {
+    let (project, folder, branch) = match checked(state, now, &args) {
         Ok(found) => found,
         Err(e) => return told(state, Some(tell), Err(e)).into_iter().collect(),
     };
@@ -79,9 +86,13 @@ pub(crate) fn new(state: &mut State, caller: &Caller, args: NewArgs, tell: Tell)
 }
 
 /// What `new` checks before it asks git: the branch, the repository's project and folder,
-/// and that `open` would take the session there. The project, the folder (canonical) and
-/// the branch.
-fn checked(state: &State, args: &NewArgs) -> Result<(Option<ProjectId>, PathBuf, String), OpError> {
+/// that `open` would take the session there, and that moa can save what git makes. The
+/// project, the folder (canonical) and the branch.
+fn checked(
+    state: &State,
+    now: &Now,
+    args: &NewArgs,
+) -> Result<(Option<ProjectId>, PathBuf, String), OpError> {
     // git takes the branch as an argument: only a name `branch_name` accepted goes to it.
     let branch = branch_name(&args.name).map_err(OpError)?;
     let (project, folder) = match (&args.project, &args.folder) {
@@ -92,13 +103,16 @@ fn checked(state: &State, args: &NewArgs) -> Result<(Option<ProjectId>, PathBuf,
                 .ok_or_else(|| OpError(format!("no folder for {}", p.name)))?;
             (Some(p.id), dir.to_path_buf())
         }
+        // git is asked from the folder itself. A folder inside one of the repository's
+        // worktrees has the project of the same folder in the main checkout.
         (None, Some(folder)) => {
             let folder = (state.deps().canonical)(folder);
-            match project_for(state, &folder) {
+            let same = in_main(&folder);
+            match project_for(state, &same) {
                 Some(id) => (Some(id), folder),
                 // It will become a project: one this brain may make.
                 None => {
-                    projects::folder(state, &folder)?;
+                    projects::folder(state, &same)?;
                     (None, folder)
                 }
             }
@@ -114,6 +128,9 @@ fn checked(state: &State, args: &NewArgs) -> Result<(Option<ProjectId>, PathBuf,
         project,
     };
     check_open(state, &asked)?;
+    if let Some(refused) = cant_save(state, now.wall) {
+        return Err(refused);
+    }
     Ok((project, folder, branch))
 }
 
@@ -141,8 +158,10 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
     };
     let said = said(&made, now.wall, &deps.home, deps.canonical);
     let mut tx = Tx::new(now);
+    // A project a reload dropped meanwhile is as if none had been asked.
     let project = job
         .project
+        .filter(|id| state.projects().any(|p| p.id == *id))
         .or_else(|| new_project(state, &mut tx, now, &made.main))
         .or_else(|| project_for(state, &made.path));
     // The project's own folder inside the worktree, when it has one there.
@@ -178,14 +197,33 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
             done.job
         )));
     }
+    // What a script reads: the worktree's folder, branch and start, its session, and what
+    // the sentence adds after the folder.
+    let data = |session| {
+        json!({
+            "path": made.path.display().to_string(),
+            "branch": made.branch,
+            "base": made.base_ref,
+            "session": session,
+            "note": note(&made, now.wall, &deps.home, deps.canonical),
+        })
+    };
     match opened {
         Ok((id, window)) => {
+            let said = Said {
+                text: said,
+                data: data(Some(id)),
+            };
             fx.extend(hold(state, tx, id, window, job.tell, job.focus, Some(said)));
         }
-        Err(OpError(why)) => {
+        Err(e) => {
             fx.extend(post_commit(state, tx));
-            let text = didnt_open(&said, &why);
-            fx.extend(told(state, Some(job.tell), Err(OpError(text))));
+            let said = Said {
+                text: said,
+                data: data(None),
+            };
+            let answer = said_over(Some(&said), Err(e));
+            fx.extend(told(state, Some(job.tell), answer));
         }
     }
     fx
@@ -207,37 +245,6 @@ fn new_project(state: &mut State, tx: &mut Tx, now: &Now, main: &Path) -> Option
         name = format!("{base} {n}");
     }
     projects::create(state, tx, now, &name, &f, None).ok()
-}
-
-/// What a worktree's caller hears when its session didn't open.
-fn didnt_open(said: &str, why: &str) -> String {
-    format!("{said} · but its session didn't open: {why}")
-}
-
-/// What the caller of session `id`'s launch in a new worktree hears of `result`: `said`,
-/// then the launch's answer. A script reads the worktree's folder, branch and start, and
-/// the session.
-pub(crate) fn told_after(
-    state: &State,
-    id: SessionId,
-    said: &str,
-    result: Result<Done, OpError>,
-) -> Result<Done, OpError> {
-    match result {
-        Ok(done) => {
-            let w = state.workspaces().find(|w| w.session_id == Some(id));
-            Ok(Done {
-                text: format!("{said} · {}", done.text),
-                data: json!({
-                    "path": w.map(|w| &w.path),
-                    "branch": w.map(|w| &w.branch),
-                    "base": w.map(|w| &w.base_ref),
-                    "session": id,
-                }),
-            })
-        }
-        Err(OpError(why)) => Err(OpError(didnt_open(said, &why))),
-    }
 }
 
 /// `conn` closed: its jobs go on, telling nobody.

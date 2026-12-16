@@ -134,6 +134,23 @@ pub fn session_dir(
     }
 }
 
+/// The folder a path inside one of a repository's worktrees stands for in its main
+/// checkout: `<main>/.claude/worktrees/<dir>/<rest>` is `<main>/<rest>`, by whole components,
+/// at the first worktree folder from the root. Any other path is itself.
+pub fn in_main(path: &Path) -> PathBuf {
+    let parts: Vec<_> = path.components().collect();
+    let marker: Vec<_> = Path::new(WORKTREES).components().collect();
+    let at = (0..parts.len())
+        .find(|&i| parts.len() > i + marker.len() && parts[i..i + marker.len()] == marker[..]);
+    match at {
+        Some(i) => parts[..i]
+            .iter()
+            .chain(&parts[i + marker.len() + 1..])
+            .collect(),
+        None => path.to_path_buf(),
+    }
+}
+
 fn shown(path: &Path, home: &Path, canonical: fn(&Path) -> PathBuf) -> String {
     with_tilde(&path.display().to_string(), home, canonical)
 }
@@ -172,21 +189,51 @@ pub fn said(made: &Made, now: UtcMs, home: &Path, canonical: fn(&Path) -> PathBu
         made.base_ref,
         shown(&made.path, home, canonical)
     );
-    match &made.fetch {
-        Fetch::Fresh | Fetch::NoRemote => {}
-        Fetch::Stale { last: Some(at) } => {
-            s.push_str(&format!(
-                " as of {} ago: fetch failed",
-                time::age(Some(*at), now)
-            ));
-        }
-        Fetch::Stale { last: None } => s.push_str(", never fetched: fetch failed"),
-    }
-    if let Some(but) = &made.but {
-        s.push_str(" · but ");
-        s.push_str(&but.text(home, canonical));
+    for (join, words) in after_folder(made, now, home, canonical) {
+        s.push_str(join);
+        s.push_str(&words);
     }
     s
+}
+
+/// What [`said`] adds after the worktree's folder, as a sentence of its own; `None` when it
+/// adds nothing.
+pub fn note(
+    made: &Made,
+    now: UtcMs,
+    home: &Path,
+    canonical: fn(&Path) -> PathBuf,
+) -> Option<String> {
+    let mut parts = after_folder(made, now, home, canonical).into_iter();
+    let (_, first) = parts.next()?;
+    Some(parts.fold(first, |mut s, (join, words)| {
+        s.push_str(join);
+        s.push_str(&words);
+        s
+    }))
+}
+
+/// The words [`said`] adds after the folder, each with what joins it to what comes before:
+/// how the fetch went when it failed, then git's complaint.
+fn after_folder(
+    made: &Made,
+    now: UtcMs,
+    home: &Path,
+    canonical: fn(&Path) -> PathBuf,
+) -> Vec<(&'static str, String)> {
+    let mut parts = Vec::new();
+    match &made.fetch {
+        Fetch::Fresh | Fetch::NoRemote => {}
+        Fetch::Stale { last: Some(at) } => parts.push((
+            " ",
+            format!("as of {} ago: fetch failed", time::age(Some(*at), now)),
+        )),
+        Fetch::Stale { last: None } => parts.push((", ", "never fetched: fetch failed".into())),
+    }
+    if let Some(but) = &made.but {
+        parts.push((" · ", format!("but {}", but.text(home, canonical))));
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -316,6 +363,76 @@ mod tests {
         assert_eq!(dir("/r/packages/a", &|_| false), wt);
         assert_eq!(dir("/r/.claude/worktrees/old", &|_| true), wt);
         assert_eq!(dir("/elsewhere", &|_| true), wt);
+    }
+
+    #[test]
+    fn a_folder_in_a_worktree_is_the_same_folder_in_the_main_checkout() {
+        let m = Path::new("/r");
+        assert_eq!(in_main(&m.join(".claude/worktrees/y")), m);
+        assert_eq!(
+            in_main(&m.join(".claude/worktrees/y/packages/a")),
+            m.join("packages/a")
+        );
+        assert_eq!(in_main(&m.join("packages/a")), m.join("packages/a"));
+        assert_eq!(
+            in_main(&m.join(".claude/worktrees")),
+            m.join(".claude/worktrees")
+        );
+        assert_eq!(
+            in_main(&m.join(".claude/other/y")),
+            m.join(".claude/other/y")
+        );
+        // Whole components only, and the first worktree from the root.
+        assert_eq!(
+            in_main(Path::new("/r/x.claude/worktrees/y")),
+            Path::new("/r/x.claude/worktrees/y")
+        );
+        assert_eq!(
+            in_main(Path::new("/r/.claude/worktrees/y/.claude/worktrees/z/a")),
+            Path::new("/r/.claude/worktrees/z/a")
+        );
+    }
+
+    #[test]
+    fn the_note_is_what_said_adds_after_the_folder() {
+        let home = Path::new("/home/u");
+        let now = UtcMs(10 * 86_400_000);
+        let three_days = UtcMs(now.0 - 3 * 86_400_000);
+        let husky = Refusal::Git("husky - command not found".into());
+        let note = |fetch, but| {
+            let made = Made { but, ..made(fetch) };
+            note(&made, now, home, same)
+        };
+        assert_eq!(note(Fetch::Fresh, None), None);
+        assert_eq!(note(Fetch::NoRemote, None), None);
+        assert_eq!(
+            note(
+                Fetch::Stale {
+                    last: Some(three_days)
+                },
+                None
+            )
+            .as_deref(),
+            Some("as of 3d ago: fetch failed")
+        );
+        assert_eq!(
+            note(Fetch::Stale { last: None }, None).as_deref(),
+            Some("never fetched: fetch failed")
+        );
+        assert_eq!(
+            note(Fetch::Fresh, Some(husky.clone())).as_deref(),
+            Some("but git said: husky - command not found")
+        );
+        assert_eq!(
+            note(
+                Fetch::Stale {
+                    last: Some(three_days)
+                },
+                Some(husky)
+            )
+            .as_deref(),
+            Some("as of 3d ago: fetch failed · but git said: husky - command not found")
+        );
     }
 
     #[test]

@@ -8,7 +8,6 @@ use serde_json::json;
 use super::projects::project_for;
 use super::sessions::{NotKilled, agent_left, kill_checked, running_pane, unread_log};
 use super::term::{Tell, told};
-use super::worktree;
 use crate::Now;
 use crate::change::Change;
 use crate::cockpit::build::tab_name;
@@ -32,8 +31,8 @@ use crate::tmux::cmd::{Cmd, literal_format};
 use crate::tmux::focus::{bound_pane, bound_session};
 use crate::tmux::ids::PaneId;
 use crate::tmux::link::{
-    Asked, LaunchKind, Launching, Link, NO_TERMINAL, OPENED_FORMAT, OpenEnd, Settled, log, ready,
-    set_pane_option,
+    Asked, LaunchKind, Launching, Link, NO_TERMINAL, OPENED_FORMAT, OpenEnd, Said, Settled, log,
+    ready, set_pane_option,
 };
 use crate::tmux::panes::{PaneInfo, list_panes};
 
@@ -381,7 +380,7 @@ pub(crate) fn hold(
     new_window: Effect,
     tell: Tell,
     focus: bool,
-    said: Option<String>,
+    said: Option<Said>,
 ) -> Vec<Effect> {
     let launching = Launching {
         reply: Some(tell),
@@ -1179,7 +1178,6 @@ pub(crate) fn released(state: &mut State, now: &Now) -> Vec<Effect> {
         fx.extend(post_commit(state, tx));
         fx.extend(all_told(
             state,
-            id,
             launching,
             Err(OpError(OLD_TAB_STAYED.into())),
         ));
@@ -1187,19 +1185,10 @@ pub(crate) fn released(state: &mut State, now: &Now) -> Vec<Effect> {
     fx
 }
 
-/// What tells session `id`'s launch's caller and its focus waiters, who all hear `result`;
-/// the caller after the launch's `said` ([`said_over`]).
-fn all_told(
-    state: &State,
-    id: SessionId,
-    l: Launching,
-    result: Result<Done, OpError>,
-) -> Vec<Effect> {
-    let reply = told(
-        state,
-        l.reply,
-        said_over(state, id, l.said.as_deref(), result.clone()),
-    );
+/// What tells a launch's caller and its focus waiters, who all hear `result`; the caller
+/// after the launch's `said` ([`said_over`]).
+fn all_told(state: &State, l: Launching, result: Result<Done, OpError>) -> Vec<Effect> {
+    let reply = told(state, l.reply, said_over(l.said.as_ref(), result.clone()));
     let waiters = l
         .waiters
         .into_iter()
@@ -1207,17 +1196,25 @@ fn all_told(
     reply.into_iter().chain(waiters).collect()
 }
 
-/// What a launch's caller hears of `result`: the launch's `said` first when it has one
-/// ([`worktree::told_after`]), else `result`.
-fn said_over(
-    state: &State,
-    id: SessionId,
-    said: Option<&str>,
+/// What a launch's caller hears of `result`, when the launch has something to say first
+/// ([`Said`]): `{said} · {text}` with the said data, or `{said} · but its session didn't
+/// open: {why}`. Else `result`.
+pub(crate) fn said_over(
+    said: Option<&Said>,
     result: Result<Done, OpError>,
 ) -> Result<Done, OpError> {
-    match said {
-        Some(said) => worktree::told_after(state, id, said, result),
-        None => result,
+    let Some(said) = said else {
+        return result;
+    };
+    match result {
+        Ok(done) => Ok(Done {
+            text: format!("{} · {}", said.text, done.text),
+            data: said.data.clone(),
+        }),
+        Err(OpError(why)) => Err(OpError(format!(
+            "{} · but its session didn't open: {why}",
+            said.text
+        ))),
     }
 }
 
@@ -1265,7 +1262,7 @@ pub(crate) fn opened(state: &mut State, now: &Now, settled: Vec<Settled>) -> Vec
         };
         // A caller that went has nobody to tell; its tab was still bound or ended above. A
         // key's client is told by notice.
-        let answer = said_over(state, id, launching.said.as_deref(), result.clone());
+        let answer = said_over(launching.said.as_ref(), result.clone());
         after.extend(told(state, launching.reply, answer));
         // A focus waiter hears where it went, or else what the launch heard.
         let went = went.map(Ok).unwrap_or(result);
@@ -1308,7 +1305,7 @@ pub(crate) fn lost_opens(state: &mut State) -> Vec<Effect> {
         let Some(l) = state.tmux.forget_open(id) else {
             continue;
         };
-        fx.extend(all_told(state, id, l, Err(OpError(NOT_SAVED.into()))));
+        fx.extend(all_told(state, l, Err(OpError(NOT_SAVED.into()))));
     }
     fx
 }
