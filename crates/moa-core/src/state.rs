@@ -44,6 +44,7 @@ pub struct NextIds {
     pub activity: i64,
     pub feed: i64,
     pub terminal: i64,
+    pub workspace: i64,
     /// A restart reuses the ids of reports deleted since the highest one: harmless, since
     /// a report is only ever named while it waits.
     pub report: i64,
@@ -62,6 +63,7 @@ impl Default for NextIds {
             activity: 1,
             feed: 1,
             terminal: 1,
+            workspace: 1,
             report: 1,
             task_history: 1,
         }
@@ -80,6 +82,7 @@ pub enum Table {
     Activity,
     Feed,
     Terminal,
+    Workspace,
     Report,
     TaskHistory,
 }
@@ -115,6 +118,7 @@ pub struct Snapshot {
     pub task_blocks: Vec<TaskBlock>,
     /// The open terminals only: a closed one's row stays on disk, as history.
     pub terminals: Vec<Terminal>,
+    pub workspaces: Vec<Workspace>,
     pub activity_tail: Vec<ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows, oldest first.
     pub feed_tail: Vec<FeedEntry>,
@@ -388,6 +392,8 @@ pub struct State {
     reports: BTreeMap<i64, Report>,
     /// The open terminals: applying a closed one drops it, as a load leaves it out.
     pub(crate) terminals: BTreeMap<TermId, Terminal>,
+    /// The worktrees moa created.
+    pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub(crate) activity: BTreeMap<ActivityId, ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows by id.
     pub(crate) feed_tail: BTreeMap<i64, FeedEntry>,
@@ -518,6 +524,7 @@ impl State {
             nags: BTreeMap::new(),
             reports: BTreeMap::new(),
             terminals: BTreeMap::new(),
+            workspaces: BTreeMap::new(),
             activity: BTreeMap::new(),
             feed_tail: BTreeMap::new(),
             feed_keys: BTreeMap::new(),
@@ -720,6 +727,11 @@ impl State {
             .find(|r| r.session_id == id && r.kind == kind)
     }
 
+    /// The worktrees moa created, by id.
+    pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> {
+        self.workspaces.values()
+    }
+
     /// The asks between agents, by id.
     pub fn asks(&self) -> impl Iterator<Item = &Ask> {
         self.asks.values()
@@ -910,6 +922,7 @@ impl State {
             Table::Activity => n.activity,
             Table::Feed => n.feed,
             Table::Terminal => n.terminal,
+            Table::Workspace => n.workspace,
             Table::Report => n.report,
             Table::TaskHistory => n.task_history,
         }
@@ -1031,6 +1044,7 @@ impl State {
         self.nags = by(snap.nags, nag_key);
         self.reports = by(snap.reports, |r| r.id);
         self.terminals = by(snap.terminals, |r| r.id);
+        self.workspaces = by(snap.workspaces, |r| r.id);
         self.activity = by(snap.activity_tail, |r| r.id);
         self.trim_activity();
         self.feed_tail = by(snap.feed_tail, |r| r.id);
@@ -1166,6 +1180,10 @@ impl State {
                 } else {
                     self.terminals.insert(r.id, r.clone());
                 }
+            }
+            Change::Workspace(r) => {
+                Self::bump(&mut self.next_ids.workspace, r.id.0);
+                self.workspaces.insert(r.id, r.clone());
             }
             Change::Meta { key, value } => match value {
                 Some(v) => {

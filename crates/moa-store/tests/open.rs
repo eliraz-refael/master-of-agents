@@ -59,7 +59,8 @@ fn new_db_is_at_the_current_version_with_every_table() {
             "task_blocks",
             "task_history",
             "tasks",
-            "terminals"
+            "terminals",
+            "workspaces"
         ]
     );
 
@@ -292,7 +293,7 @@ fn a_v2_db(path: &Path) {
 }
 
 #[test]
-fn a_v2_database_opens_as_v3_with_plain_suggestions() {
+fn a_v2_database_opens_as_v4_with_plain_suggestions() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("moa.db");
     let backups = dir.path().join("backups");
@@ -308,8 +309,8 @@ fn a_v2_database_opens_as_v3_with_plain_suggestions() {
     }
 
     let store = Store::open(&db, &backups).unwrap();
-    assert_eq!(SCHEMA_VERSION, 3);
-    assert_eq!(user_version(&store), 3);
+    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(user_version(&store), 4);
     let snap = store.load_snapshot().unwrap();
     assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
     assert_eq!(snap.suggestions.len(), 2);
@@ -324,12 +325,68 @@ fn a_v2_database_opens_as_v3_with_plain_suggestions() {
         &snap.suggestions[0].actions[..]
     );
 
-    let backup = backups.join("pre-v3.db");
+    let backup = backups.join("pre-v4.db");
     let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 2);
+}
+
+/// A brain at version 3, as cards with choices left it.
+fn a_v3_db(path: &Path) {
+    a_v2_db(path);
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(include_str!("../src/sql/0003_choices.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 3).unwrap();
+}
+
+#[test]
+fn a_version_3_db_gains_workspaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("moa.db");
+    let backups = dir.path().join("backups");
+    a_v3_db(&db);
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES (1, 'Lantern', 5, 6);",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db, &backups).unwrap();
+    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(user_version(&store), 4);
+    let snap = store.load_snapshot().unwrap();
+    assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
+    assert_eq!(snap.projects.len(), 1);
+    assert!(snap.workspaces.is_empty());
+    assert_eq!(snap.next_ids.workspace, 1);
+
+    // A workspace outlives its project: the link clears, the row stays.
+    let count = |sql: &str| -> i64 { store.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO workspaces (id, path, repo, branch, base_ref, base_commit, created_by,
+               project_id, created_at)
+               VALUES (1, '/tmp/w', '/tmp/r', 'b', 'main', 'abc', 'you', 1, 7);
+             DELETE FROM projects WHERE id = 1;",
+        )
+        .unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM workspaces WHERE project_id IS NULL"),
+        1
+    );
+
+    let backup = backups.join("pre-v4.db");
+    let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
 }
 
 #[test]

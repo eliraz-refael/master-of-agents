@@ -142,6 +142,10 @@ impl Store {
             .iter()
             .map(|r| rows::terminal(r, n))
             .collect();
+        let workspaces = rows_of("workspaces", rows::WORKSPACES, "id")?
+            .iter()
+            .map(|r| rows::workspace(r, n))
+            .collect();
         let mut activity_tail: Vec<_> = rows_of(
             "activity",
             rows::ACTIVITY,
@@ -197,6 +201,7 @@ impl Store {
             task_history,
             task_blocks,
             terminals,
+            workspaces,
             activity_tail,
             feed_tail,
             feed_keys,
@@ -224,6 +229,7 @@ impl Store {
             activity: next("activity")?,
             feed: next("feed")?,
             terminal: next("terminals")?,
+            workspace: next("workspaces")?,
             report: next("reports")?,
             task_history: next("task_history")?,
         })

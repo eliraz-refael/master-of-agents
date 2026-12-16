@@ -11,7 +11,9 @@ use jiff::tz::TimeZone;
 use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::model::{HistoryKind, OpenedBy, TaskEvent, TermId, Terminal};
+use moa_core::model::{
+    CreatedBy, HistoryKind, OpenedBy, TaskEvent, TermId, Terminal, Workspace, WorkspaceId,
+};
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
 use moa_store::compare::{
@@ -292,6 +294,38 @@ fn terminals_are_not_exported() {
         .map(|n| (n.level, n.key.as_str(), n.reason))
         .collect();
     assert_eq!(notes, [(Level::Info, "all", "terminals are not exported")]);
+    // The rest of the brain still comes back whole.
+    let excluded =
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
+    assert_eq!(excluded, 0);
+}
+
+/// The spike has no worktree records: they stay behind, and the report says so once.
+#[test]
+fn workspaces_are_not_exported() {
+    let mut rig = typical();
+    rig.store
+        .apply(&[Change::Workspace(Workspace {
+            id: WorkspaceId(1),
+            path: "/tmp/lantern/.claude/worktrees/wick".into(),
+            repo: "/tmp/lantern".into(),
+            branch: "wick".into(),
+            base_ref: "main".into(),
+            base_commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            created_by: CreatedBy::You,
+            project_id: None,
+            session_id: None,
+            created_at: NOW,
+        })])
+        .unwrap();
+    let report = rig.export().unwrap();
+    let notes: Vec<_> = report
+        .notes
+        .iter()
+        .filter(|n| n.table == "workspaces")
+        .map(|n| (n.level, n.key.as_str(), n.reason))
+        .collect();
+    assert_eq!(notes, [(Level::Info, "all", "workspaces are not exported")]);
     // The rest of the brain still comes back whole.
     let excluded =
         common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);

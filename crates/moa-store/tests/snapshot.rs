@@ -214,6 +214,21 @@ fn terminal(id: i64) -> Terminal {
     }
 }
 
+fn workspace(id: i64) -> Workspace {
+    Workspace {
+        id: WorkspaceId(id),
+        path: format!("/tmp/lantern/.claude/worktrees/wick-{id}"),
+        repo: "/tmp/lantern".into(),
+        branch: format!("wick-{id}"),
+        base_ref: "main".into(),
+        base_commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        created_by: CreatedBy::Agent,
+        project_id: Some(ProjectId(1)),
+        session_id: Some(sid(1)),
+        created_at: UtcMs(76),
+    }
+}
+
 fn spike_pane() -> SpikePane {
     SpikePane {
         session_id: sid(1),
@@ -929,6 +944,56 @@ fn a_closed_terminal_is_not_loaded_but_its_id_is_not_reused() {
     assert_eq!(s.terminals, vec![terminal(1)]);
     assert_eq!(s.next_ids.terminal, 3);
     assert_eq!(count(&rig.store, "terminals"), 2);
+}
+
+/// A workspace comes back as written, linked or not, and the next id is past the highest.
+#[test]
+fn a_workspace_round_trips() {
+    let mut rig = empty();
+    let unlinked = Workspace {
+        created_by: CreatedBy::You,
+        project_id: None,
+        session_id: None,
+        ..workspace(5)
+    };
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Workspace(workspace(2)),
+            Change::Workspace(unlinked.clone()),
+        ])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.workspaces, vec![workspace(2), unlinked]);
+    assert_eq!(s.next_ids.workspace, 6);
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+}
+
+#[test]
+fn an_unknown_created_by_loads_as_you_with_a_note() {
+    let mut rig = empty();
+    rig.store
+        .apply(&[
+            Change::Project(project(1, "Lantern")),
+            Change::Session(session(1)),
+            Change::Workspace(workspace(3)),
+        ])
+        .unwrap();
+    rig.store
+        .conn()
+        .execute("UPDATE workspaces SET created_by = 'robot'", [])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.workspaces[0].created_by, CreatedBy::You);
+    assert_eq!(s.unknown.len(), 1, "{:?}", s.unknown);
+    let LoadNote { table, key, reason } = &s.unknown[0];
+    assert_eq!(
+        Some((*table, key.clone())),
+        Change::Workspace(s.workspaces[0].clone()).row()
+    );
+    assert_eq!((*table, key.as_str()), ("workspaces", "#3"));
+    assert!(reason.contains("created_by"), "{reason}");
 }
 
 #[test]
