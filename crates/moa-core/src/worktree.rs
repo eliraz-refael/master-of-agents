@@ -152,6 +152,17 @@ pub fn in_main(path: &Path) -> PathBuf {
     }
 }
 
+/// The main checkout of the repository `folder` is in, as far as the core can tell: the
+/// nearest folder at or above it that holds a `.git` folder. A main checkout's `.git` is a
+/// folder; a worktree's (or a submodule's) is a file, and is passed over: a folder in one of
+/// moa's worktrees is taken [`in_main`] first. `None` when there is no such folder.
+pub fn main_checkout(folder: &Path, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    folder
+        .ancestors()
+        .find(|d| is_dir(&d.join(".git")))
+        .map(Path::to_path_buf)
+}
+
 /// The project of a folder, among `projects` (each with a folder; the oldest first): the
 /// deepest one the folder itself is under, when that project's own folder is inside one of a
 /// repository's worktrees (a project registered at a worktree); otherwise the deepest one
@@ -406,6 +417,34 @@ mod tests {
         assert_eq!(
             in_main(Path::new("/r/.claude/worktrees/y/.claude/worktrees/z/a")),
             Path::new("/r/.claude/worktrees/z/a")
+        );
+    }
+
+    #[test]
+    fn the_main_checkout_is_the_nearest_folder_with_a_git_folder() {
+        let git_in = |dirs: &'static [&'static str]| {
+            move |p: &Path| dirs.iter().any(|d| p == Path::new(d).join(".git"))
+        };
+        let found = |folder: &str, dirs: &'static [&'static str]| {
+            main_checkout(Path::new(folder), git_in(dirs))
+        };
+        // At the folder itself, and above it.
+        assert_eq!(found("/r", &["/r"]), Some(PathBuf::from("/r")));
+        assert_eq!(found("/r/packages/a", &["/r"]), Some(PathBuf::from("/r")));
+        // The nearest one: a repository inside another.
+        assert_eq!(
+            found("/r/vendor/lib/src", &["/r", "/r/vendor/lib"]),
+            Some(PathBuf::from("/r/vendor/lib"))
+        );
+        // None at or above it.
+        assert_eq!(found("/r/packages/a", &["/r/packages/b"]), None);
+        assert_eq!(found("/r", &[]), None);
+        // A `.git` that isn't a folder (`/r/sub/.git`, a file: `is_dir` says no) is passed
+        // over.
+        let only_r = |p: &Path| p == Path::new("/r/.git");
+        assert_eq!(
+            main_checkout(Path::new("/r/sub/src"), only_r),
+            Some(PathBuf::from("/r"))
         );
     }
 

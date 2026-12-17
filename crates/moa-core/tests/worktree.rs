@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use moa_core::change::Change;
@@ -491,6 +492,146 @@ fn a_projects_subfolder_is_where_the_session_opens() {
     let w = the_workspace(&fx);
     assert_eq!(w.path, made.path.display().to_string());
     assert_eq!(w.project_id, Some(pkg));
+}
+
+/// [`typical`] under `toml`, whose folders are as they are on disk (`Path::is_dir`): a
+/// repository is a `.git` folder made under the brain's own temporary home ([`repo_at`]).
+fn on_disk(toml: &str) -> (TypicalBrain, State) {
+    let b = TypicalBrain::new();
+    let deps = Deps {
+        session_plugin: PathBuf::from(PLUGIN),
+        home: b.home.clone(),
+        is_dir: Path::is_dir,
+        ..Deps::default()
+    };
+    let snapshot = b.snapshot();
+    let mut st = loaded_with(&b, toml, deps, snapshot);
+    link_up(&b, &mut st);
+    (b, st)
+}
+
+/// Makes `main` a repository's main checkout (a `.git` folder in it), and the folders in
+/// `inside` under it.
+fn repo_at(main: &Path, inside: &[&str]) {
+    fs::create_dir_all(main.join(".git")).unwrap();
+    for f in inside {
+        fs::create_dir_all(main.join(f)).unwrap();
+    }
+}
+
+/// [`TOML`] with the brain's folders covering only a package of the `mono` repository.
+const ONLY_A_PACKAGE: &str = r#"
+[brains.default]
+folders = ["~/private/mono/packages/a"]
+open_account = "acct-a"
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+"#;
+
+/// [`TOML`] opening with `acct-d`, which may only work in a package of the `mono` repository.
+const ACCOUNT_IN_A_PACKAGE: &str = r#"
+[brains.default]
+folders = ["~/private"]
+open_account = "acct-d"
+
+[accounts.acct-d]
+kind = "claude"
+store = "~/.claude-d"
+launcher = "/opt/claude"
+only = ["~/private/mono/packages/a"]
+"#;
+
+/// The repository will become a project for its main checkout, which this brain's folders
+/// don't reach: refused before git, naming that folder, though the package asked from is in
+/// the brain.
+#[test]
+fn a_brain_that_covers_only_a_subfolder_refuses_before_git() {
+    let (b, mut st) = on_disk(ONLY_A_PACKAGE);
+    let mono = b.home.join("private/mono");
+    repo_at(&mono, &["packages/a"]);
+    assert_eq!(
+        refused(&b, &mut st, by_folder(mono.join("packages/a"))),
+        format!(
+            "{} isn't in this brain's folders; this brain doesn't track it",
+            mono.display()
+        )
+    );
+}
+
+/// The session opens in the new worktree, which an account limited to a package of the
+/// repository can't open in: refused before git, by project and by folder, with `open`'s
+/// own sentence.
+#[test]
+fn an_account_limited_to_a_subfolder_refuses_before_git() {
+    let (b, mut st) = on_disk(ACCOUNT_IN_A_PACKAGE);
+    let mono = b.home.join("private/mono");
+    repo_at(&mono, &["packages/a"]);
+    let refusal = "acct-d can't open sessions in that folder";
+    assert_eq!(
+        refused(&b, &mut st, by_folder(mono.join("packages/a"))),
+        refusal
+    );
+    add_project(&b, &mut st, "Pkg", &mono.join("packages/a"));
+    assert_eq!(refused(&b, &mut st, by_project("Pkg")), refusal);
+    assert_eq!(
+        refused(&b, &mut st, by_folder(mono.join("packages/a"))),
+        refusal
+    );
+}
+
+/// The brain covers the repository: the same git job as ever, asked from the folder itself.
+#[test]
+fn in_the_ordinary_layout_it_asks_git_as_before() {
+    let (b, mut st) = on_disk(TOML);
+    repo_at(&lantern(&b), &["src"]);
+    let kiln = b.home.join("private/kiln");
+    repo_at(&kiln, &[]);
+    for (n, (op, folder)) in [
+        (by_project("Lantern"), lantern(&b)),
+        (by_folder(lantern(&b).join("src")), lantern(&b).join("src")),
+        (by_folder(kiln.clone()), kiln),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let job = n as u64 + 1;
+        assert_eq!(
+            the_git(&send(&b, &mut st, job, op)),
+            GitAsk {
+                job,
+                folder,
+                branch: "toast-width".into(),
+            }
+        );
+    }
+}
+
+/// No `.git` folder at or above the folder asked from (not a repository, or one whose
+/// `.git` is elsewhere): the folder asked from is checked, as before, and git says the rest.
+#[test]
+fn without_a_git_folder_the_folder_asked_from_is_checked() {
+    let (b, mut st) = on_disk(ONLY_A_PACKAGE);
+    let pkg = b.home.join("private/mono/packages/a");
+    fs::create_dir_all(&pkg).unwrap();
+    let ask = the_git(&send(&b, &mut st, 1, by_folder(pkg.clone())));
+    assert_eq!(ask.folder, pkg);
+    let (b, mut st) = on_disk(ACCOUNT_IN_A_PACKAGE);
+    let pkg = b.home.join("private/mono/packages/a");
+    fs::create_dir_all(&pkg).unwrap();
+    let ask = the_git(&send(&b, &mut st, 1, by_folder(pkg.clone())));
+    assert_eq!(ask.folder, pkg);
+    // Outside the brain, refused as before.
+    let outside = b.home.join("elsewhere/repo");
+    assert_eq!(
+        refused(&b, &mut st, by_folder(outside.clone())),
+        format!(
+            "{} isn't in this brain's folders; this brain doesn't track it",
+            outside.display()
+        )
+    );
 }
 
 /// `..` resolved lexically: a stand-in for `Deps::canonical`.

@@ -20,7 +20,10 @@ use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
 use crate::op::{ConnId, OpError};
 use crate::state::{Caller, State, Table};
 use crate::tmux::link::Said;
-use crate::worktree::{GitAsk, GitDone, branch_name, in_main, note, project_of, said, session_dir};
+use crate::worktree::{
+    GitAsk, GitDone, branch_name, in_main, main_checkout, note, project_of, said, session_dir,
+    worktree_dir,
+};
 
 const NEEDS_ONE: &str = "worktree new needs a project or a folder";
 
@@ -86,8 +89,8 @@ pub(crate) fn new(
 }
 
 /// What `new` checks before it asks git: the branch, the repository's project and folder,
-/// that `open` would take the session there, and that moa can save what git makes. The
-/// project, the folder (canonical) and the branch.
+/// that `open` would take the session in the new worktree, and that moa can save what git
+/// makes. The project, the folder (canonical) and the branch.
 fn checked(
     state: &State,
     now: &Now,
@@ -108,19 +111,24 @@ fn checked(
         // project is registered at that worktree ([`project_of`]).
         (None, Some(folder)) => {
             let folder = (state.deps().canonical)(folder);
-            match project_of(&projects::project_folders(state), &folder) {
-                Some(id) => (Some(id), folder),
-                // It will become a project: one this brain may make.
-                None => {
-                    projects::folder(state, &in_main(&folder))?;
-                    (None, folder)
-                }
-            }
+            let project = project_of(&projects::project_folders(state), &folder);
+            (project, folder)
         }
         _ => return Err(OpError(NEEDS_ONE.into())),
     };
+    // git makes the worktree under the repository's main checkout, and the session opens in
+    // it: the checks are on the worktree's folder and that main checkout, found as far as the
+    // core can tell ([`main_checkout`]). Without one, they are on the folder asked from, and
+    // git says the rest.
+    let mapped = in_main(&folder);
+    let main = main_checkout(&mapped, state.deps().is_dir);
+    if project.is_none() {
+        // It will become a project, for its main checkout: one this brain may make.
+        projects::folder(state, main.as_deref().unwrap_or(&mapped))?;
+    }
+    let opens_in = main.map_or_else(|| folder.clone(), |m| worktree_dir(&m, &branch));
     let asked = OpenArgs {
-        path: &folder,
+        path: &opens_in,
         account: None,
         title: Some(&branch),
         group: None,
