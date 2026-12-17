@@ -1,36 +1,46 @@
-//! moa's inbox from a panel: the tree's moa row opens the console in a tmux popup over the
-//! tab you're on, as `Ctrl-a i` does. tmux is run on a thread of its own, never in the
-//! panel's loop, which hears how it went.
+//! Popups from a panel: the tree's moa row opens moa's inbox (the console) in a tmux popup
+//! over the tab you're on, as `Ctrl-a i` does, and the tree's and the projects view's `w`
+//! the new-worktree popup. tmux is run on a thread of its own, never in the panel's loop,
+//! which hears how it went.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 
 use moa_core::cockpit::panel_env_of;
-use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
+use moa_core::panel::{View, popup_title};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::literal_format;
 
-/// `display-popup`'s arguments for moa's inbox, the same popup as `Ctrl-a i`'s: `launch`'s
-/// program running `moa panel console --once` for `brain`, with the panels' environment
-/// (`panel_env_of`), at `home`. tmux expands `-d`, so the folder is kept literal; the
-/// program and its arguments go as separate arguments, which tmux neither expands nor hands
-/// a shell.
-pub fn args(brain: &str, launch: &PanelLaunch, home: &Path) -> Vec<String> {
+/// `display-popup`'s arguments for `view`'s popup, the same as its `Ctrl-a` key's: of `size`
+/// (its `-w` and `-h`) titled `title`, `launch`'s program running `moa panel <view> --once`
+/// for `brain`, then `more`, with the panels' environment (`panel_env_of`), at `home`. tmux
+/// expands `-d`, so the folder is kept literal; the program and its arguments go as
+/// separate arguments, which tmux neither expands nor hands a shell.
+pub fn args(
+    brain: &str,
+    launch: &PanelLaunch,
+    home: &Path,
+    view: View,
+    size: &str,
+    title: &str,
+    more: &[String],
+) -> Vec<String> {
     let mut words: Vec<String> = ["display-popup", "-EE"]
         .into_iter()
-        .chain(INBOX_SIZE.split_whitespace())
+        .chain(size.split_whitespace())
         .map(String::from)
         .collect();
     words.extend([
         "-d".to_string(),
         literal_format(&home.to_string_lossy()),
         "-T".to_string(),
-        popup_title(INBOX_TITLE),
+        popup_title(title),
     ]);
     words.extend(panel_env_of(brain, launch));
     words.push(launch.exe.to_string_lossy().into_owned());
-    words.extend(["panel", View::Console.word(), "--once", "--brain", brain].map(String::from));
+    words.extend(["panel", view.word(), "--once", "--brain", brain].map(String::from));
+    words.extend(more.iter().cloned());
     words
 }
 
@@ -62,21 +72,35 @@ pub fn open(args: Vec<String>, done: impl FnOnce(Result<(), String>) + Send + 's
 mod tests {
     use std::path::Path;
 
+    use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, WORKTREE_SIZE, WORKTREE_TITLE};
     use moa_core::state::PanelLaunch;
 
     use super::args;
 
-    /// The same popup as `Ctrl-a i`'s: 70% by 70%, at home (kept literal: tmux expands
-    /// `-d`), titled `moa`, with the panels' environment, running moa's own program as
-    /// separate arguments, which tmux neither expands nor hands a shell.
+    /// The same popup as `Ctrl-a i`'s, word for word as it was before the builder took a
+    /// view: 70% by 70%, at home (kept literal: tmux expands `-d`), titled `moa`, with the
+    /// panels' environment, running moa's own program as separate arguments, which tmux
+    /// neither expands nor hands a shell.
     #[test]
-    fn the_inbox_is_the_keys_popup() {
+    fn the_inbox_popups_arguments_are_what_they_were() {
         let launch = PanelLaunch {
             exe: "/opt/moa #1/bin/moa".into(),
             env: vec![("MOA_ROOT".into(), "/r".into())],
         };
+        let inbox = |brain: &str, launch: &PanelLaunch, home: &str| {
+            let home = Path::new(home);
+            args(
+                brain,
+                launch,
+                home,
+                View::Console,
+                INBOX_SIZE,
+                INBOX_TITLE,
+                &[],
+            )
+        };
         assert_eq!(
-            args("work", &launch, Path::new("/home/#me")),
+            inbox("work", &launch, "/home/#me"),
             [
                 "display-popup",
                 "-EE",
@@ -106,10 +130,57 @@ mod tests {
             exe: "/bin/moa".into(),
             env: Vec::new(),
         };
-        let words = args("default", &plain, Path::new("/h"));
+        let words = inbox("default", &plain, "/h");
         assert!(
             !words.iter().any(|w| w.starts_with("MOA_ROOT")),
             "{words:?}"
+        );
+    }
+
+    /// The new-worktree popup from a panel's `w`: its own size and title, `moa panel
+    /// worktree --once`, and the row's project after the brain, as `--project ID`.
+    #[test]
+    fn the_worktree_popups_arguments_carry_the_project() {
+        let launch = PanelLaunch {
+            exe: "/bin/moa".into(),
+            env: Vec::new(),
+        };
+        let more = ["--project".to_string(), "7".to_string()];
+        let home = Path::new("/h");
+        assert_eq!(
+            args(
+                "default",
+                &launch,
+                home,
+                View::Worktree,
+                WORKTREE_SIZE,
+                WORKTREE_TITLE,
+                &more
+            ),
+            [
+                "display-popup",
+                "-EE",
+                "-w",
+                "70%",
+                "-h",
+                "50%",
+                "-d",
+                "/h",
+                "-T",
+                "#[fg=#88c0d0 bold] ⑂ new worktree ",
+                "-e",
+                "MOA_BRAIN=default",
+                "-e",
+                "MOA_NO_AUTOSTART=1",
+                "/bin/moa",
+                "panel",
+                "worktree",
+                "--once",
+                "--brain",
+                "default",
+                "--project",
+                "7",
+            ]
         );
     }
 }

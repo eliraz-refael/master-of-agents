@@ -14,4 +14,4 @@ expression: debug_screen(&screen)
   [ok*]│  ├─ ✓ 設計レビュー                                               acct-   3h  ‹session›
   [dim]│  └─ ○ Closed thing 👨                                            acct-   9h  ‹session›
   [group*]├─ ▾ Harbor  2 · 2 live  ‹group›
-footer: [dim]⏎/click open · n new · + group · m move · r rename · D del group · a archive · x close
+footer: [dim]⏎/click open · n new · w worktree · + group · m move · r rename · D del group · a archive · x close

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use moa_core::cockpit::panel_env_of;
 use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
-use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, popup_title};
+use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, WORKTREE_SIZE, WORKTREE_TITLE, popup_title};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::{Cmd, MENU_TITLE_STYLE, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
@@ -60,10 +60,11 @@ struct Popups<'a> {
 }
 
 impl Popups<'_> {
-    /// `display-popup` running `moa panel <view> --once` (S8), at home and with the
-    /// panels' environment (`panel_env_of`). `-EE` closes it when moa ends well; one that
-    /// fails (a broken `moa.toml`, a brain that isn't there) stays open, so what it said is
-    /// seen, until a key closes it. The program and its arguments go as separate
+    /// `display-popup` running `moa panel <view> --once` (S8), at home (the new-worktree
+    /// popup in the pressed pane's folder) and with the panels' environment
+    /// (`panel_env_of`). `-EE` closes it when moa ends well; one that fails (a broken
+    /// `moa.toml`, a brain that isn't there) stays open, so what it said is seen, until a key
+    /// closes it. The program and its arguments go as separate
     /// arguments, which tmux neither expands nor hands a shell; it expands `-d`, so the
     /// folder is kept literal. `menu`: for a menu item, whose command tmux expands once
     /// before it runs, every `#` in the folder, the environment and the program doubled
@@ -73,11 +74,21 @@ impl Popups<'_> {
     /// terminal: tmux refuses a popup wider than the terminal, and `-w` takes no format, so
     /// a check picks between the two (S10).
     fn command(self, view: View, menu: bool) -> String {
-        let popup = |size: &str, title: &str| self.popup(view, size, title, menu);
+        let home = literal_format(&self.home.to_string_lossy());
+        let popup = |size: &str, title: &str| self.popup(view, size, title, &home, menu);
         let body = match view {
             View::Picker => popup("-w 80% -h 70%", "⌕ find a session"),
             View::Terms => popup("-w 80% -h 70%", "⌨ terminals"),
             View::Console => popup(INBOX_SIZE, INBOX_TITLE),
+            // In the pressed pane's folder, which tmux expands: the popup's project is that
+            // folder's.
+            View::Worktree => self.popup(
+                view,
+                WORKTREE_SIZE,
+                WORKTREE_TITLE,
+                "#{pane_current_path}",
+                menu,
+            ),
             View::Help => format!(
                 "if -F '#{{e|<:#{{client_width}},{HELP_WIDTH}}}' {{ {} }} {{ {} }}",
                 popup("-w 100% -h 90%", "keys and help"),
@@ -90,15 +101,16 @@ impl Popups<'_> {
         )
     }
 
-    /// One `display-popup` of `size` (its `-w` and `-h`) titled `title`, running `view`.
-    fn popup(self, view: View, size: &str, title: &str, menu: bool) -> String {
+    /// One `display-popup` of `size` (its `-w` and `-h`) titled `title`, running `view`, in
+    /// the folder the format `dir` names (a literal folder has its `#` doubled).
+    fn popup(self, view: View, size: &str, title: &str, dir: &str, menu: bool) -> String {
         let lit = |s: &str| match menu {
             true => literal_format(s),
             false => s.to_string(),
         };
         let mut words = vec![
             format!("display-popup -EE {size} -d"),
-            quote(&lit(&literal_format(&self.home.to_string_lossy()))),
+            quote(&lit(dir)),
             format!("-T \"{}\"", popup_title(title)),
         ];
         let program = self.launch.exe.to_string_lossy();

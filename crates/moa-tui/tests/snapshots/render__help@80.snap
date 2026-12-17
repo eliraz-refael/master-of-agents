@@ -11,10 +11,10 @@ expression: text
 │   /      find a session: type part of its name, Enter jumps                  │
 │   s      find a session in a full tab: type part of its name, Enter jumps    │
 │   n      start a new session                                                 │
+│   w      a new session in a new worktree of a project: pick the project, type│
+│          one name                                                            │
 │   $      a plain terminal in a new tab (for a dev server…), in the folder of │
 │          the agent or session you're on; `exit` closes it                    │
-│   T      every terminal: what's running, when you last touched it; close,    │
-│          name, note, timeout                                                 │
 │                                                                              │
 │ j/k scroll · q close                                                         │
 ╰──────────────────────────────────────────────────────────────────────────────╯

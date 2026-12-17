@@ -16,5 +16,5 @@ expression: screen_text(&buf)
 │ │  └─ ○ Closed thing 👨            9h│
 │ ├─ ▾ Harbor  2 · 2 live              │
 │                                      │
-│ ⏎/click open · n new · + group · m mo│
+│ ⏎/click open · n new · w worktree · +│
 ╰──────────────────────────────────────╯

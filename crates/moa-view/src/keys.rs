@@ -38,6 +38,9 @@ pub enum Action {
     Tab(u8),
     Quit,
     NewSession,
+    /// The tree's and the projects view's `w`: a new session in a new git worktree, in the
+    /// popup, for the selected row's project.
+    NewWorktree,
     ChooseAccount,
     NewGroup,
     Move,
@@ -93,12 +96,14 @@ fn picture(key: Key) -> &'static [Action] {
 }
 
 /// The keys on a view's rows: the tree's own (V7), the plan's groups and tasks, and elsewhere
-/// `a` and `x` on a session row, `n` and `N` on a row with a project (V21). The plan's `x`
-/// only drops; where suggestions are listed, `n` is No first. In the picture its own keys
-/// come first, so there the plan's arrows, `h` and `l` switch tabs.
+/// `a` and `x` on a session row, `n` and `N` on a row with a project (V21); `w` in the tree
+/// and the projects view. The plan's `x` only drops; where suggestions are listed, `n` is No
+/// first. In the picture its own keys come first, so there the plan's arrows, `h` and `l`
+/// switch tabs.
 fn rows(view: View, key: Key) -> &'static [Action] {
     match (view, key) {
         (View::Tree, Key::Char('n')) => &[Action::NewSession],
+        (View::Tree | View::Projects, Key::Char('w')) => &[Action::NewWorktree],
         (View::Tree, Key::Char('N')) => &[Action::ChooseAccount],
         (View::Tree, Key::Char('+')) => &[Action::NewGroup],
         (View::Tree, Key::Char('m')) => &[Action::Move],
@@ -154,7 +159,8 @@ pub fn actions(view: View, tab: Option<View>, key: Key) -> &'static [Action] {
 
 macro_rules! tree_hint {
     () => {
-        "⏎/click open · n new · + group · m move · r rename · D del group · a archive · x close"
+        "⏎/click open · n new · w worktree · + group · m move · r rename · D del group · a archive · \
+         x close"
     };
 }
 
@@ -168,7 +174,9 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
         View::Plan => "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new",
         View::Status => "⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find",
         View::Today => "j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new",
-        View::Projects => "⏎ expand · a archive · x close · n new session · N choose account",
+        View::Projects => {
+            "⏎ expand · a archive · x close · n new session · w worktree · N choose account"
+        }
         View::Activity => "j/k scroll",
         View::Picture => {
             "1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · y/n suggestion · q quit"

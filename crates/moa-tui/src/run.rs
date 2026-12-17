@@ -22,8 +22,9 @@ use futures_util::FutureExt;
 use jiff::tz::TimeZone;
 use moa_client::{Client, ClientOptions, Live, LiveMsg, own_exe};
 use moa_core::UtcMs;
+use moa_core::model::ProjectId;
 use moa_core::op::{Done, NoParams, Op};
-use moa_core::panel::View;
+use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, WORKTREE_SIZE, WORKTREE_TITLE};
 use moa_core::publish::{CoreEvent, Topic};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::ids::PaneId;
@@ -105,6 +106,8 @@ const PLACED_GAVE_UP: &str = "moa isn't running: run moa, then press any key";
 const ONCE_DOWN: &str = "moa isn't running: press any key to close";
 /// What the footer says when moa's inbox couldn't open, before why.
 const NO_INBOX: &str = "couldn't open moa's inbox";
+/// What the footer says when the new-worktree popup couldn't open, before why.
+const NO_WORKTREE: &str = "couldn't open the new-worktree popup";
 /// The footer for an op sent while the first connect is under way.
 const CONNECTING: &str = "not connected to moa yet; try again in a moment";
 
@@ -561,8 +564,8 @@ enum Wake {
     Signal(&'static str),
     /// A copy ended: how it went.
     Copied(Result<(), String>),
-    /// moa's inbox opened, or couldn't.
-    Opened(Result<(), String>),
+    /// A popup opened (moa's inbox, the new-worktree popup), or couldn't.
+    Opened(View, Result<(), String>),
     /// The new-worktree popup's walk ended: what it found.
     Walked(Repos),
     /// A popup's close waited [`CLOSE_WAIT`] for its replies: it closes anyway.
@@ -572,8 +575,16 @@ enum Wake {
 /// A program the panel ran off its loop ended, and how it went.
 enum Ran {
     Copied(Result<(), String>),
-    Opened(Result<(), String>),
+    Opened(View, Result<(), String>),
     Walked(Repos),
+}
+
+/// What the footer says when `view`'s popup couldn't open, before why.
+fn no_popup(view: View) -> &'static str {
+    match view {
+        View::Worktree => NO_WORKTREE,
+        _ => NO_INBOX,
+    }
 }
 
 /// What the connection has for the loop; never ready while it has nothing to say.
@@ -635,7 +646,7 @@ async fn next_wake(
         name = signals.recv() => Wake::Signal(name),
         Some(ran) = ran.recv() => match ran {
             Ran::Copied(copied) => Wake::Copied(copied),
-            Ran::Opened(opened) => Wake::Opened(opened),
+            Ran::Opened(view, opened) => Wake::Opened(view, opened),
             Ran::Walked(repos) => Wake::Walked(repos),
         },
     }
@@ -854,15 +865,26 @@ impl Loop {
         }
     }
 
-    /// Opens moa's inbox (the tree's moa row): tmux, on a thread of its own, runs this
-    /// program's `moa panel console --once` in a popup over the tab you're on, as `Ctrl-a i`
-    /// does. A sandboxed moa's popup is told its root, as the panels moa starts are.
-    fn open_inbox(&mut self) {
+    /// Opens `view` in a popup over the tab you're on, as its `Ctrl-a` key does: moa's inbox
+    /// (the tree's moa row), or the new-worktree popup for `project` (the tree's and the
+    /// projects view's `w`). tmux, on a thread of its own, runs this program's `moa panel
+    /// <view> --once`. A sandboxed moa's popup is told its root, as the panels moa starts are.
+    fn open_popup(&mut self, view: View, project: Option<ProjectId>) {
+        let (size, title, more) = match view {
+            View::Worktree => {
+                let more = project
+                    .map_or_else(Vec::new, |p| vec!["--project".to_string(), p.0.to_string()]);
+                (WORKTREE_SIZE, WORKTREE_TITLE, more)
+            }
+            // The console (moa's inbox): no panel asks for another view's popup.
+            _ => (INBOX_SIZE, INBOX_TITLE, Vec::new()),
+        };
         let exe = match own_exe() {
             Ok(exe) => exe,
             Err(e) => {
+                let no = no_popup(view);
                 self.panel
-                    .note(&format!("{NO_INBOX}: can't find this program: {e}"));
+                    .note(&format!("{no}: can't find this program: {e}"));
                 return;
             }
         };
@@ -872,10 +894,11 @@ impl Loop {
             false => Vec::new(),
         };
         let launch = PanelLaunch { exe, env };
-        let args = inbox::args(self.opts.client.brain.as_str(), &launch, &self.opts.home);
+        let brain = self.opts.client.brain.as_str();
+        let args = inbox::args(brain, &launch, &self.opts.home, view, size, title, &more);
         let ran = self.ran.clone();
         inbox::open(args, move |r| {
-            let _ = ran.send(Ran::Opened(r));
+            let _ = ran.send(Ran::Opened(view, r));
         });
     }
 
@@ -952,8 +975,9 @@ impl Loop {
                         let _ = ran.send(Ran::Copied(r));
                     });
                 }
-                // Off the loop too: tmux opens moa's inbox over the tab you're on.
-                Out::Inbox => self.open_inbox(),
+                // Off the loop too: tmux opens the popup over the tab you're on.
+                Out::Inbox => self.open_popup(View::Console, None),
+                Out::Popup { view, project } => self.open_popup(view, project),
             }
         }
         false
@@ -1012,9 +1036,9 @@ impl Loop {
                 self.log("stopped: closed before every reply came");
                 return Turn::Quit;
             }
-            Wake::Opened(Ok(())) => false,
-            Wake::Opened(Err(why)) => {
-                self.panel.note(&format!("{NO_INBOX}: {why}"));
+            Wake::Opened(_, Ok(())) => false,
+            Wake::Opened(view, Err(why)) => {
+                self.panel.note(&format!("{}: {why}", no_popup(view)));
                 true
             }
             Wake::Walked(found) => {
@@ -2351,11 +2375,30 @@ mod tests {
         let (data, ctx) = moa_view::fixture::lantern();
         let mut lp = looped(Some(View::Tree), false);
         lp.data = data;
-        assert!(matches!(lp.turn(Wake::Opened(Ok(()))), Turn::Go(false)));
-        let failed = Wake::Opened(Err("tmux: no server running".into()));
+        assert!(matches!(
+            lp.turn(Wake::Opened(View::Console, Ok(()))),
+            Turn::Go(false)
+        ));
+        let failed = Wake::Opened(View::Console, Err("tmux: no server running".into()));
         assert!(matches!(lp.turn(failed), Turn::Go(true)));
         let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
         assert_eq!(footer, "couldn't open moa's inbox: tmux: no server running");
+    }
+
+    /// The tree's `w` opens the new-worktree popup off the loop: one that failed to open says
+    /// so in the footer, naming that popup.
+    #[tokio::test]
+    async fn a_worktree_popup_that_failed_to_open_says_why_in_the_footer() {
+        let (data, ctx) = moa_view::fixture::lantern();
+        let mut lp = looped(Some(View::Tree), false);
+        lp.data = data;
+        let failed = Wake::Opened(View::Worktree, Err("tmux: no server".into()));
+        assert!(matches!(lp.turn(failed), Turn::Go(true)));
+        let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
+        assert_eq!(
+            footer,
+            "couldn't open the new-worktree popup: tmux: no server"
+        );
     }
 
     /// moa's inbox (a console popup) on the fixture, as `popup` makes the picker's.

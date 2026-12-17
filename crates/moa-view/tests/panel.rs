@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
+use moa_core::model::ProjectId;
 use moa_core::op::{Done, Op};
 use moa_core::panel::View;
 use moa_core::publish::{PanelRow, Topic};
@@ -255,6 +256,54 @@ fn an_empty_account_answer_cancels() {
     out.extend(t.answer(""));
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(t.footer(), "cancelled");
+}
+
+// ---------- w: a new worktree session ----------
+
+/// The new-worktree popup, asked for `project`.
+fn worktree_popup(project: Option<u8>) -> Vec<Out> {
+    vec![Out::Popup {
+        view: View::Worktree,
+        project: project.map(|id| ProjectId(i64::from(id))),
+    }]
+}
+
+/// `w` on a session's row asks for the popup for the session's project: in the tree, and in
+/// the projects view on a session under its project. Nothing is asked in the footer.
+#[test]
+fn w_on_a_session_row_asks_for_its_projects_popup() {
+    let mut t = T::on(on(FIX_LOGIN));
+    assert_eq!(t.char('w'), worktree_popup(Some(1)));
+    let hint = t.hint();
+    assert_eq!(t.footer(), hint);
+
+    let (data, ctx) = lantern();
+    let mut panel = Panel::new(View::Projects);
+    panel.screen(&data, &ctx, SIZE);
+    assert!(panel.select(&Item::Project(ProjectId(1))));
+    assert!(panel.key(Key::Enter, &data, &ctx, SIZE).is_empty());
+    // Expanded, the project lists its sessions once drawn again.
+    panel.screen(&data, &ctx, SIZE);
+    assert!(panel.select(&on(FIX_LOGIN)));
+    assert_eq!(
+        panel.key(Key::Char('w'), &data, &ctx, SIZE),
+        worktree_popup(Some(1))
+    );
+}
+
+/// `w` on any other row asks for the popup with no project, as does `w` on a session with
+/// none: a group, moa's row, a session outside every project.
+#[test]
+fn w_elsewhere_asks_with_no_project() {
+    for item in [
+        group("Private/Lantern"),
+        group("Loose"),
+        Item::Moa,
+        on(OLD_SPIKE),
+    ] {
+        let mut t = T::on(item.clone());
+        assert_eq!(t.char('w'), worktree_popup(None), "{item:?}");
+    }
 }
 
 // ---------- the other tree keys ----------

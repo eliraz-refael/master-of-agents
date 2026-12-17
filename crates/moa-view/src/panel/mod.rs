@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{Project, ProjectStatus, SessionId, TaskStatus};
+use moa_core::model::{Project, ProjectId, ProjectStatus, SessionId, TaskStatus};
 use moa_core::op::{Answer, Done, Op, TaskSet};
 use moa_core::panel::View;
 
@@ -48,6 +48,12 @@ pub enum Out {
     /// Open moa's inbox: the console in a tmux popup over the tab you're on (the tree's moa
     /// row, as `Ctrl-a i`).
     Inbox,
+    /// Open `view` in a tmux popup over the tab you're on, for `project` when there is one
+    /// (the tree's and the projects view's `w`: the new-worktree popup).
+    Popup {
+        view: View,
+        project: Option<ProjectId>,
+    },
 }
 
 /// A mouse event, in screen cells. A drag is a move with the left button held; a release,
@@ -1185,6 +1191,18 @@ impl Panel {
                 let project = self.selected_project(data)?;
                 let choose = action == Action::ChooseAccount;
                 return Some(self.open_in_project(project, choose, data, ctx));
+            }
+            // The popup for the row's project: a project's own, a session's; else none.
+            Action::NewWorktree => {
+                let project = match &selected {
+                    Some(Item::Project(id)) => Some(*id),
+                    Some(Item::Session(_)) => session.and_then(|r| r.session.project_id),
+                    _ => None,
+                };
+                return Some(vec![Out::Popup {
+                    view: View::Worktree,
+                    project,
+                }]);
             }
             Action::NewGroup | Action::Move | Action::Rename | Action::DeleteGroup => {
                 return self.tree_key(action, data, ctx);

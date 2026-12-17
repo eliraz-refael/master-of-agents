@@ -141,6 +141,20 @@ fn n_is_no_on_a_suggestion_and_new_elsewhere() {
     );
 }
 
+/// `w` asks for a new worktree session in the tree and the projects view, and in the
+/// picture's tabs of those two; nowhere else.
+#[test]
+fn w_is_a_new_worktree_in_the_tree_and_projects() {
+    let w = Key::Char('w');
+    for (view, tab) in every_view() {
+        let want: &[Action] = match tab.unwrap_or(view) {
+            View::Tree | View::Projects => &[Action::NewWorktree],
+            _ => &[],
+        };
+        assert_eq!(actions(view, tab, w), want, "{view} (tab {tab:?})");
+    }
+}
+
 #[test]
 fn x_in_the_plan_only_drops() {
     let x = Key::Char('x');
@@ -194,8 +208,8 @@ fn the_picture_rows_follow_its_tab() {
 
 #[test]
 fn hints_are_the_spikes() {
-    let tree =
-        "⏎/click open · n new · + group · m move · r rename · D del group · a archive · x close";
+    let tree = "⏎/click open · n new · w worktree · + group · m move · r rename · D del group · \
+                a archive · x close";
     assert_eq!(hint(View::Tree, false), tree);
     assert_eq!(
         hint(View::Tree, true),
@@ -216,7 +230,7 @@ fn hints_are_the_spikes() {
     );
     assert_eq!(
         hint(View::Projects, false),
-        "⏎ expand · a archive · x close · n new session · N choose account"
+        "⏎ expand · a archive · x close · n new session · w worktree · N choose account"
     );
     assert_eq!(hint(View::Activity, true), "j/k scroll");
     assert_eq!(

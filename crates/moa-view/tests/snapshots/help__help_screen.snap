@@ -10,8 +10,8 @@ expression: "debug_screen(&panel.screen(&data, &ctx, SIZE))"
   [head]  /      [text]find a session: type part of its name, Enter jumps
   [head]  s      [text]find a session in a full tab: type part of its name, Enter jumps
   [head]  n      [text]start a new session
+  [head]  w      [text]a new session in a new worktree of a project: pick the project, type
+  [text]         [text]one name
   [head]  $      [text]a plain terminal in a new tab (for a dev server…), in the folder of
   [text]         [text]the agent or session you're on; `exit` closes it
-  [head]  T      [text]every terminal: what's running, when you last touched it; close,
-  [text]         [text]name, note, timeout
 footer: [dim]j/k scroll · q close

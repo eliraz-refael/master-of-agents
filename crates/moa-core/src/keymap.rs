@@ -130,6 +130,12 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
             find,
             find_other,
             moa(KeyAction::New, "start a new session"),
+            plain(
+                "w",
+                "New worktree session…",
+                "a new session in a new worktree of a project: pick the project, type one name",
+                Does::Popup(View::Worktree),
+            ),
             moa(
                 KeyAction::Terminal,
                 "a plain terminal in a new tab (for a dev server…), in the folder of the \
@@ -384,6 +390,19 @@ mod tests {
             let first = &ctrl_a(form)[0];
             let at = |key: &str| first.iter().position(|b| b.key == key);
             assert_eq!(at("i"), at("T").map(|t| t + 1), "{form:?}");
+        }
+    }
+
+    /// `w` opens the new-worktree popup, in either form, right after `n`.
+    #[test]
+    fn the_worktree_key_follows_n() {
+        for form in FORMS {
+            let b = binding(form, "w");
+            assert_eq!(b.does, Does::Popup(View::Worktree), "{form:?}");
+            assert_eq!(b.label, "New worktree session…");
+            let first = &ctrl_a(form)[0];
+            let at = |key: &str| first.iter().position(|b| b.key == key);
+            assert_eq!(at("w"), at("n").map(|n| n + 1), "{form:?}");
         }
     }
 
