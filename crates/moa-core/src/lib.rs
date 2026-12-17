@@ -40,6 +40,7 @@ pub mod time;
 pub mod tmux;
 pub mod upgrade;
 mod wake;
+pub mod worktree;
 
 pub use crate::core::handle;
 pub use effect::{Effect, Input};

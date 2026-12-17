@@ -22,8 +22,9 @@ use futures_util::FutureExt;
 use jiff::tz::TimeZone;
 use moa_client::{Client, ClientOptions, Live, LiveMsg, own_exe};
 use moa_core::UtcMs;
+use moa_core::model::ProjectId;
 use moa_core::op::{Done, NoParams, Op};
-use moa_core::panel::View;
+use moa_core::panel::{Popup, View, popup_of};
 use moa_core::publish::{CoreEvent, Topic};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::ids::PaneId;
@@ -35,12 +36,16 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::{Mouse, Out, Panel, Screen};
 use moa_view::text;
+/// Where a panel was started, which the new-worktree popup starts from.
+pub use moa_view::views::worktree::Start;
+use moa_view::views::worktree::{Repos, folder_of};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep, interval_at, sleep, sleep_until};
 
 use crate::draw::draw;
+use crate::repos::{self, Scan};
 use crate::theme::{self, Theme};
 use crate::{clipboard, inbox};
 
@@ -75,6 +80,8 @@ pub struct PanelOptions {
     pub once: bool,
     /// How this panel was started to follow moa's build, if it was ([`Followed::from_env`]).
     pub followed: Option<Followed>,
+    /// Where it was started: the new-worktree popup's project line starts from it.
+    pub start: Start,
 }
 
 /// Taking the terminal: the alternate screen, the cursor hidden, every mouse event (motion
@@ -97,8 +104,6 @@ const GAVE_UP: &str = "moa isn't running: press any key to try again";
 const PLACED_GAVE_UP: &str = "moa isn't running: run moa, then press any key";
 /// A popup found moa down: it tries no more, and any key closes it.
 const ONCE_DOWN: &str = "moa isn't running: press any key to close";
-/// What the footer says when moa's inbox couldn't open, before why.
-const NO_INBOX: &str = "couldn't open moa's inbox";
 /// The footer for an op sent while the first connect is under way.
 const CONNECTING: &str = "not connected to moa yet; try again in a moment";
 
@@ -182,6 +187,7 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
         ],
         (true, View::Terms) => &[Topic::Terms, Topic::Brain],
         (true, View::Help) => &[Topic::Brain, Topic::Layouts],
+        (true, View::Worktree) => &[Topic::Projects, Topic::Brain],
         // moa's inbox: the console's own, its strip's sessions and keep-awake question
         // (`status`) among them.
         (true, View::Console) => &[
@@ -194,6 +200,49 @@ pub fn topics(view: View, once: bool) -> &'static [Topic] {
             Topic::Status,
         ],
         _ => TOPICS,
+    }
+}
+
+/// When the new-worktree popup walks for repositories: once, as soon as the brain and the
+/// projects have both arrived. No other view walks.
+#[derive(Clone, Debug, Default)]
+pub struct Walk {
+    arrived: BTreeSet<Topic>,
+    asked: bool,
+}
+
+impl Walk {
+    /// `topics` arrived (a snapshot's or a patch's) into `data`, for a panel showing `view`:
+    /// what to walk the first time the brain and the projects are both in; `None` before,
+    /// and ever after.
+    pub fn arrived(
+        &mut self,
+        view: View,
+        topics: impl IntoIterator<Item = Topic>,
+        data: &Data,
+    ) -> Option<Scan> {
+        if view != View::Worktree || self.asked {
+            return None;
+        }
+        self.arrived.extend(topics);
+        if !(self.arrived.contains(&Topic::Brain) && self.arrived.contains(&Topic::Projects)) {
+            return None;
+        }
+        self.asked = true;
+        let roots = data
+            .brain
+            .iter()
+            .flat_map(|b| &b.folders)
+            .map(PathBuf::from)
+            .collect();
+        // Keyed as the form looks them up.
+        let folders = data
+            .projects
+            .values()
+            .filter_map(folder_of)
+            .map(Path::to_path_buf)
+            .collect();
+        Some(Scan { roots, folders })
     }
 }
 
@@ -511,8 +560,10 @@ enum Wake {
     Signal(&'static str),
     /// A copy ended: how it went.
     Copied(Result<(), String>),
-    /// moa's inbox opened, or couldn't.
-    Opened(Result<(), String>),
+    /// A popup opened (moa's inbox, the new-worktree popup), or couldn't.
+    Opened(View, Result<(), String>),
+    /// The new-worktree popup's walk ended: what it found.
+    Walked(Repos),
     /// A popup's close waited [`CLOSE_WAIT`] for its replies: it closes anyway.
     CloseDue,
 }
@@ -520,7 +571,19 @@ enum Wake {
 /// A program the panel ran off its loop ended, and how it went.
 enum Ran {
     Copied(Result<(), String>),
-    Opened(Result<(), String>),
+    Opened(View, Result<(), String>),
+    Walked(Repos),
+}
+
+/// The popup a panel opens for `view`: only moa's inbox and the new-worktree popup are ever
+/// asked for.
+fn popup(view: View) -> Popup {
+    popup_of(view).unwrap_or_else(|| unreachable!("a panel opens no popup for the {view} view"))
+}
+
+/// What the footer says when `view`'s popup couldn't open, before why.
+fn no_popup(view: View) -> String {
+    format!("couldn't open {}", popup(view).what)
 }
 
 /// What the connection has for the loop; never ready while it has nothing to say.
@@ -582,7 +645,8 @@ async fn next_wake(
         name = signals.recv() => Wake::Signal(name),
         Some(ran) = ran.recv() => match ran {
             Ran::Copied(copied) => Wake::Copied(copied),
-            Ran::Opened(opened) => Wake::Opened(opened),
+            Ran::Opened(view, opened) => Wake::Opened(view, opened),
+            Ran::Walked(repos) => Wake::Walked(repos),
         },
     }
 }
@@ -645,10 +709,12 @@ struct Loop {
     /// Starts a program in the panel's place ([`follow::start_in_place`]); returns only why
     /// it couldn't.
     exec: fn(&Path, &Followed) -> io::Error,
-    /// Where a program run on its own thread (a copy, moa's inbox) says how it went; the
-    /// loop wakes for it.
+    /// Where a program run on its own thread (a copy, moa's inbox, the new-worktree popup's
+    /// walk) says how it went; the loop wakes for it.
     ran: UnboundedSender<Ran>,
     runs: UnboundedReceiver<Ran>,
+    /// When the new-worktree popup walks for repositories.
+    walk: Walk,
 }
 
 impl Drop for Loop {
@@ -691,12 +757,14 @@ impl Loop {
             exec: follow::start_in_place,
             ran,
             runs,
+            walk: Walk::default(),
         };
         // moa tags a panel it places as it starts it (L7), so a placed panel is moa's
         // before its row says so; a panel started by hand isn't, and a popup never is,
         // whatever `MOA_NO_AUTOSTART` says: it has no pane for moa to manage (S8).
         lp.panel.set_managed(lp.placed() && !lp.opts.once);
         lp.panel.set_popup(lp.opts.once);
+        lp.panel.set_start(lp.opts.start.clone());
         lp
     }
 
@@ -796,15 +864,22 @@ impl Loop {
         }
     }
 
-    /// Opens moa's inbox (the tree's moa row): tmux, on a thread of its own, runs this
-    /// program's `moa panel console --once` in a popup over the tab you're on, as `Ctrl-a i`
-    /// does. A sandboxed moa's popup is told its root, as the panels moa starts are.
-    fn open_inbox(&mut self) {
+    /// Opens `view` in a popup over the tab you're on, as its `Ctrl-a` key does: moa's inbox
+    /// (the tree's moa row), or the new-worktree popup for `project` (the tree's and the
+    /// projects view's `w`). tmux, on a thread of its own, runs this program's `moa panel
+    /// <view> --once`. A sandboxed moa's popup is told its root, as the panels moa starts are.
+    fn open_popup(&mut self, view: View, project: Option<ProjectId>) {
+        let Popup { size, title, .. } = popup(view);
+        let more = match (view, project) {
+            (View::Worktree, Some(p)) => vec!["--project".to_string(), p.0.to_string()],
+            _ => Vec::new(),
+        };
         let exe = match own_exe() {
             Ok(exe) => exe,
             Err(e) => {
+                let no = no_popup(view);
                 self.panel
-                    .note(&format!("{NO_INBOX}: can't find this program: {e}"));
+                    .note(&format!("{no}: can't find this program: {e}"));
                 return;
             }
         };
@@ -814,10 +889,23 @@ impl Loop {
             false => Vec::new(),
         };
         let launch = PanelLaunch { exe, env };
-        let args = inbox::args(self.opts.client.brain.as_str(), &launch, &self.opts.home);
+        let brain = self.opts.client.brain.as_str();
+        let args = inbox::args(brain, &launch, &self.opts.home, view, &size, title, &more);
         let ran = self.ran.clone();
         inbox::open(args, move |r| {
-            let _ = ran.send(Ran::Opened(r));
+            let _ = ran.send(Ran::Opened(view, r));
+        });
+    }
+
+    /// `topics` arrived: the new-worktree popup's walk starts, on a thread of its own, once
+    /// the brain and the projects are both in ([`Walk`]).
+    fn arrived(&mut self, topics: impl IntoIterator<Item = Topic>) {
+        let Some(scan) = self.walk.arrived(self.panel.view(), topics, &self.data) else {
+            return;
+        };
+        let ran = self.ran.clone();
+        repos::walk_off(scan, move |found| {
+            let _ = ran.send(Ran::Walked(found));
         });
     }
 
@@ -882,8 +970,9 @@ impl Loop {
                         let _ = ran.send(Ran::Copied(r));
                     });
                 }
-                // Off the loop too: tmux opens moa's inbox over the tab you're on.
-                Out::Inbox => self.open_inbox(),
+                // Off the loop too: tmux opens the popup over the tab you're on.
+                Out::Inbox => self.open_popup(View::Console, None),
+                Out::Popup { view, project } => self.open_popup(view, project),
             }
         }
         false
@@ -942,9 +1031,13 @@ impl Loop {
                 self.log("stopped: closed before every reply came");
                 return Turn::Quit;
             }
-            Wake::Opened(Ok(())) => false,
-            Wake::Opened(Err(why)) => {
-                self.panel.note(&format!("{NO_INBOX}: {why}"));
+            Wake::Opened(_, Ok(())) => false,
+            Wake::Opened(view, Err(why)) => {
+                self.panel.note(&format!("{}: {why}", no_popup(view)));
+                true
+            }
+            Wake::Walked(found) => {
+                self.panel.set_repos(found);
                 true
             }
         };
@@ -1036,6 +1129,12 @@ impl Loop {
     fn take(&mut self, msg: LiveMsg) -> bool {
         match msg {
             LiveMsg::Patch(patch) => {
+                let topics: Vec<Topic> = patch
+                    .delete
+                    .keys()
+                    .chain(patch.upsert.keys())
+                    .copied()
+                    .collect();
                 for (topic, keys) in patch.delete {
                     self.data.delete(topic, &keys);
                 }
@@ -1043,12 +1142,15 @@ impl Loop {
                     self.data.upsert(topic, rows);
                 }
                 self.follow_row();
+                self.arrived(topics);
             }
             LiveMsg::Snapshot(snapshot) => {
+                let topics: Vec<Topic> = snapshot.topics.keys().copied().collect();
                 for (topic, rows) in snapshot.topics {
                     self.data.replace(topic, rows);
                 }
                 self.follow_row();
+                self.arrived(topics);
             }
             LiveMsg::Event(CoreEvent::Error { message }) => self.panel.error(&message, now()),
             // Every panel hears it: it shows a while, dim, and goes (its deadline wakes us).
@@ -1128,9 +1230,11 @@ impl Loop {
         match result {
             Ok(linked) => {
                 self.data = Data::default();
+                let topics: Vec<Topic> = linked.snapshot.topics.keys().copied().collect();
                 for (topic, rows) in linked.snapshot.topics {
                     self.data.replace(topic, rows);
                 }
+                self.arrived(topics);
                 if let Some(view) = linked.view {
                     self.panel.set_view(view);
                 }
@@ -1538,7 +1642,7 @@ mod tests {
 
     use super::{
         Failed, Fault, Followed, Link, Logbook, Loop, MISMATCH, ONCE_DOWN, ONCE_MISMATCH,
-        PanelOptions, TRYING, Turn, Wake, now,
+        PanelOptions, Start, TRYING, Turn, Wake, now,
     };
     use crate::theme::{ColorMode, Theme};
 
@@ -1567,6 +1671,7 @@ mod tests {
             log: None,
             once: false,
             followed: None,
+            start: Start::default(),
         };
         let theme = Theme {
             mode: ColorMode::True,
@@ -2265,11 +2370,30 @@ mod tests {
         let (data, ctx) = moa_view::fixture::lantern();
         let mut lp = looped(Some(View::Tree), false);
         lp.data = data;
-        assert!(matches!(lp.turn(Wake::Opened(Ok(()))), Turn::Go(false)));
-        let failed = Wake::Opened(Err("tmux: no server running".into()));
+        assert!(matches!(
+            lp.turn(Wake::Opened(View::Console, Ok(()))),
+            Turn::Go(false)
+        ));
+        let failed = Wake::Opened(View::Console, Err("tmux: no server running".into()));
         assert!(matches!(lp.turn(failed), Turn::Go(true)));
         let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
         assert_eq!(footer, "couldn't open moa's inbox: tmux: no server running");
+    }
+
+    /// The tree's `w` opens the new-worktree popup off the loop: one that failed to open says
+    /// so in the footer, naming that popup.
+    #[tokio::test]
+    async fn a_worktree_popup_that_failed_to_open_says_why_in_the_footer() {
+        let (data, ctx) = moa_view::fixture::lantern();
+        let mut lp = looped(Some(View::Tree), false);
+        lp.data = data;
+        let failed = Wake::Opened(View::Worktree, Err("tmux: no server".into()));
+        assert!(matches!(lp.turn(failed), Turn::Go(true)));
+        let footer = lp.panel.screen(&lp.data, &ctx, SIZE).footer.text;
+        assert_eq!(
+            footer,
+            "couldn't open the new-worktree popup: tmux: no server"
+        );
     }
 
     /// moa's inbox (a console popup) on the fixture, as `popup` makes the picker's.
@@ -2634,5 +2758,98 @@ mod tests {
         assert!(mismatched, "it was never another build");
         assert!(linked.is_ok(), "never linked: {:?}", lp.link_line());
         assert_eq!(lp.link_line(), None);
+    }
+
+    /// The new-worktree popup's loop walks for repositories once the brain and the projects
+    /// are in, from a snapshot or from patches, on a thread whose answer reaches the panel.
+    #[tokio::test]
+    async fn the_worktree_popup_walks_from_a_snapshot_or_patches_and_hears_the_answer() {
+        use moa_core::publish::Topic;
+        use moa_proto::{Patch, SnapshotMsg};
+        use serde_json::json;
+
+        let dir = tempfile::Builder::new()
+            .prefix("moa-walk")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("alpha/.git")).unwrap();
+        std::fs::create_dir_all(root.join("beta/.git")).unwrap();
+        let brain = json!({
+            "key": "brain",
+            "name": "default",
+            "folders": [root.display().to_string()],
+            "accounts": [],
+            "open_account": null,
+            "folded": [],
+        });
+        let project = json!({
+            "key": "1", "id": 1, "name": "Alpha", "path": root.join("alpha").display().to_string(),
+            "status": "active", "summary": null, "last_activity_on": null, "created_at": 0,
+            "updated_at": 0, "look_at": null, "hint": null,
+        });
+        let heard = async |lp: &mut Loop| {
+            let ran = tokio::time::timeout(std::time::Duration::from_secs(10), lp.runs.recv());
+            match ran.await {
+                Ok(Some(super::Ran::Walked(repos))) => repos,
+                Ok(_) => panic!("not a walk's answer"),
+                Err(_) => panic!("the walk never answered"),
+            }
+        };
+
+        // From a snapshot: one walk, whose answer the panel takes.
+        let mut lp = looped(Some(View::Worktree), false);
+        lp.take(LiveMsg::Snapshot(SnapshotMsg {
+            rev: 1,
+            topics: [
+                (Topic::Projects, vec![project.clone()]),
+                (Topic::Brain, vec![brain.clone()]),
+            ]
+            .into_iter()
+            .collect(),
+        }));
+        let repos = heard(&mut lp).await;
+        assert_eq!(repos.found, [root.join("alpha"), root.join("beta")]);
+        // The search (open: the popup started in no project) lists the project only, until
+        // the answer reaches the panel; then the repository no project has too.
+        let ctx = lp.ctx();
+        let rows = |lp: &mut Loop| -> String {
+            let screen = lp.panel.screen(&lp.data, &ctx, SIZE);
+            screen.body.iter().map(|(l, _)| l.text()).collect()
+        };
+        assert!(!rows(&mut lp).contains("beta"));
+        assert!(matches!(lp.turn(Wake::Walked(repos)), Turn::Go(true)));
+        let listed = rows(&mut lp);
+        assert!(
+            listed.contains("Alpha") && listed.contains("beta"),
+            "{listed}"
+        );
+        // Never again.
+        lp.take(LiveMsg::Snapshot(SnapshotMsg {
+            rev: 2,
+            topics: [(Topic::Brain, vec![brain.clone()])].into_iter().collect(),
+        }));
+        assert!(lp.runs.try_recv().is_err());
+
+        // From patches: the projects, then the brain.
+        let mut lp = looped(Some(View::Worktree), false);
+        let patch = |topic: Topic, row: &serde_json::Value| {
+            LiveMsg::Patch(Patch {
+                rev: 1,
+                upsert: [(topic, vec![row.clone()])].into_iter().collect(),
+                delete: Default::default(),
+            })
+        };
+        lp.take(patch(Topic::Projects, &project));
+        assert!(lp.runs.try_recv().is_err(), "the brain isn't in yet");
+        lp.take(patch(Topic::Brain, &brain));
+        let found = heard(&mut lp).await.found;
+        assert_eq!(found, [root.join("alpha"), root.join("beta")]);
+
+        // Another view never walks.
+        let mut lp = looped(Some(View::Picker), false);
+        lp.take(patch(Topic::Projects, &project));
+        lp.take(patch(Topic::Brain, &brain));
+        assert!(lp.runs.try_recv().is_err());
     }
 }

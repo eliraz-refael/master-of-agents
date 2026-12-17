@@ -14,7 +14,7 @@ use crate::live::spike_state;
 use crate::model::{Project, ProjectId, ProjectStatus, Session, SessionId};
 use crate::names::{label, newest_first};
 use crate::op::{Done, OpError};
-use crate::route::{is_under, is_under_any};
+use crate::route::{deepest_under, is_under, is_under_any};
 use crate::state::{State, Table};
 use crate::text::cut;
 use crate::time::age;
@@ -48,26 +48,33 @@ fn find<'a>(state: &'a State, name: &str) -> Option<&'a Project> {
 /// ([`State::project_dir`], made so at start), since projects from the spike were never
 /// canonicalised.
 pub(crate) fn project_for(state: &State, path: &Path) -> Option<ProjectId> {
+    // The longest folder; two projects for one folder go to the older one.
+    deepest_under(project_folders(state), path)
+}
+
+/// Each project's folders, as stored and canonical ([`State::project_dir`]), the oldest
+/// project first: what [`project_for`] and [`crate::worktree::project_of`] choose among.
+pub(crate) fn project_folders(state: &State) -> Vec<(ProjectId, &Path)> {
     state
         .projects()
-        .filter_map(|p| {
+        .flat_map(|p| {
             p.path
                 .as_deref()
                 .map(Path::new)
                 .into_iter()
                 .chain(state.project_dir(p.id))
-                .filter(|f| is_under(path, f))
-                .map(|f| f.components().count())
-                .max()
-                .map(|depth| (depth, p.id))
+                .map(move |f| (p.id, f))
         })
-        // The longest folder; two projects for one folder go to the older one.
-        .max_by_key(|(depth, id)| (*depth, std::cmp::Reverse(*id)))
-        .map(|(_, id)| id)
+        .collect()
+}
+
+/// The project `name` finds as [`find`] does, or why none.
+pub(crate) fn matching<'a>(state: &'a State, name: &str) -> Result<&'a Project, OpError> {
+    find(state, name).ok_or_else(|| OpError(format!("no project matches '{name}'")))
 }
 
 pub(crate) fn show(state: &State, now: &Now, name: &str) -> Result<Done, OpError> {
-    let p = find(state, name).ok_or_else(|| OpError(format!("no project matches '{name}'")))?;
+    let p = matching(state, name)?;
     let mut lines = vec![
         format!(
             "{} [{}] {}  last activity {}",
@@ -129,7 +136,7 @@ pub(crate) fn show(state: &State, now: &Now, name: &str) -> Result<Done, OpError
 
 /// A folder for a project, in one spelling: `/a/b/` and `/a/./b` are `/a/b`, then the
 /// canonical form, the same step a path in a suggestion's action goes through.
-struct Folder {
+pub(crate) struct Folder {
     /// As typed, with its spelling tidied.
     typed: PathBuf,
     canon: PathBuf,
@@ -139,7 +146,7 @@ struct Folder {
 
 /// `path` as a folder this brain may give a project: inside its folders, and not one a more
 /// specific brain owns.
-fn folder(state: &State, path: &Path) -> Result<Folder, OpError> {
+pub(crate) fn folder(state: &State, path: &Path) -> Result<Folder, OpError> {
     let folders = state
         .config()
         .brain(state.brain())
@@ -252,10 +259,40 @@ pub(crate) fn add(
         return Err(OpError("a project needs a name".into()));
     }
     let f = folder(state, path)?;
+    // A suggestion's actions share one `tx`: what `create` linked is in what it committed.
+    let before = tx.changes.len();
+    let id = create(state, tx, now, name, &f, summary)?;
+    let project = state.projects.get(&id).cloned();
+    let linked: Vec<SessionId> = tx.changes[before..]
+        .iter()
+        .filter_map(|c| match c {
+            Change::Session(s) => Some(s.id),
+            _ => None,
+        })
+        .collect();
+    let tail = linked_tail(linked.len());
+    let shown = &f.shown;
+    Ok(Done {
+        text: format!("project {name} added for {shown}{tail}"),
+        data: json!({ "project": project, "linked": linked }),
+    })
+}
+
+/// A new project `name` (trimmed, not empty) for folder `f` (checked by [`folder`]),
+/// committed in `tx` with its activity row, and the sessions with no project already
+/// working there linked to it; or why not: a project already has the name or the folder.
+pub(crate) fn create(
+    state: &mut State,
+    tx: &mut Tx,
+    now: &Now,
+    name: &str,
+    f: &Folder,
+    summary: Option<&str>,
+) -> Result<ProjectId, OpError> {
     let shown = &f.shown;
     // The store keeps names unique ignoring case; refuse here so memory never gets ahead of
     // the disk.
-    if project_named(state, name).is_some() || folder_taken(state, &f, None) {
+    if project_named(state, name).is_some() || folder_taken(state, f, None) {
         return Err(OpError(format!(
             "there's already a project named '{name}' or for {shown}"
         )));
@@ -274,7 +311,7 @@ pub(crate) fn add(
         hint: None,
     };
     let mut changes = vec![
-        Change::Project(project.clone()),
+        Change::Project(project),
         brain_row(
             state,
             tx,
@@ -282,13 +319,9 @@ pub(crate) fn add(
             activity::new_project(name, ProjectStatus::Active.as_str()),
         ),
     ];
-    let linked = link_sessions(state, tx, now, id, name, &f, &mut changes);
+    link_sessions(state, tx, now, id, name, f, &mut changes);
     tx.ui(state, changes, format!("new project {name} ({shown})"))?;
-    let tail = linked_tail(linked.len());
-    Ok(Done {
-        text: format!("project {name} added for {shown}{tail}"),
-        data: json!({ "project": project, "linked": linked }),
-    })
+    Ok(id)
 }
 
 /// The statuses `project set` takes; `idea` is only ever where a project starts.

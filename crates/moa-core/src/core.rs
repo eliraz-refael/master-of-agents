@@ -510,9 +510,9 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         ) => Vec::new(),
         // The shared folder is fed to the switch at the end of `handle`.
         Input::Caffeinate(_) => Vec::new(),
-        // Its waiters are dropped; a launch it asked for goes on, as does moa's turn, and a
-        // terminal's tab still gets its tags (R26). A panel on it goes, and `panels` says so;
-        // a popup's going may nudge tmux to reap it.
+        // Its waiters are dropped; a launch it asked for goes on, as do a worktree's git job
+        // and moa's turn, and a terminal's tab still gets its tags (R26). A panel on it goes,
+        // and `panels` says so; a popup's going may nudge tmux to reap it.
         Input::ClientGone(conn) => {
             // A panel moa placed keeps its connection for life: once it goes, its program
             // has ended, and a listing shows whether its pane is dead (L12).
@@ -524,6 +524,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             state.term_ls.retain(|(c, _)| *c != conn);
             central::client_gone(state, conn);
             asks::client_gone(state, conn);
+            ops::worktree::client_gone(state, conn);
             cockpit::run::client_gone(state, conn);
             let mut fx = panel::gone(state, conn);
             if ended {
@@ -638,8 +639,32 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                 title: title.as_deref(),
                 group: group.as_deref(),
                 prompt: prompt.as_deref(),
+                project: None,
             };
             ops::launch::open_told(state, now, &asked, Tell::Reply(conn, req), !bg)
+        }
+        // Answered at once when refused; otherwise once git has made the worktree and tmux
+        // says how its session's tab turned out ([`ops::worktree::made`]).
+        Input::Client {
+            conn,
+            req,
+            caller,
+            op:
+                Op::WorktreeNew {
+                    project,
+                    folder,
+                    name,
+                    bg,
+                },
+        } => {
+            let caller = state.caller(&caller);
+            let args = ops::worktree::NewArgs {
+                project,
+                folder,
+                name,
+                focus: !bg,
+            };
+            ops::worktree::new(state, now, &caller, args, Tell::Reply(conn, req))
         }
         // Answered now, or once the tab it waits for is bound.
         Input::Client {
@@ -801,6 +826,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         Input::LayoutsChanged => config_reload::layouts(state),
         Input::InstructionsChanged => config_reload::instructions(state, now),
         Input::Conversations(found) => conversations::found(state, found),
+        Input::Git(done) => ops::worktree::made(state, now, done),
         // Answered once the ask ends or its wait runs out (A4), or at once when refused.
         Input::Client {
             conn,
@@ -1117,13 +1143,8 @@ impl Tx {
         state: &mut State,
         changes: Vec<Change>,
     ) -> Result<(), OpError> {
-        if let Some(r) = state.refuse_writes()
-            && self.wall < r.until
-        {
-            return Err(OpError(format!(
-                "moa can't save right now ({}); nothing was changed",
-                r.reason
-            )));
+        if let Some(refused) = cant_save(state, self.wall) {
+            return Err(refused);
         }
         // Most brains have no unknown rows; then no key needs building.
         let checked = if state.unknown().is_empty() {
@@ -1244,6 +1265,19 @@ impl Tx {
     }
 }
 
+/// Why nothing can be saved at `at`, while the store's back-off after a failure lasts;
+/// `None` when writes go through.
+pub(crate) fn cant_save(state: &State, at: UtcMs) -> Option<OpError> {
+    cant_save_now(state, at).map(|why| OpError(format!("{why}; nothing was changed")))
+}
+
+/// `moa can't save right now ({reason})` while the store's back-off after a failure lasts at
+/// `at`; `None` when writes go through.
+pub(crate) fn cant_save_now(state: &State, at: UtcMs) -> Option<String> {
+    let r = state.refuse_writes().filter(|_| state.writes_refused(at))?;
+    Some(format!("moa can't save right now ({})", r.reason))
+}
+
 /// `<table word> <key> has a value this build doesn't know; update moa`.
 pub(crate) fn unknown_message(state: &State, table: &str, key: &str) -> String {
     let word = match table {
@@ -1259,6 +1293,7 @@ pub(crate) fn unknown_message(state: &State, table: &str, key: &str) -> String {
         "nags" => "nag",
         "reports" => "session report",
         "terminals" => "terminal",
+        "workspaces" => "worktree",
         "pane_bindings" | "spike_panes" => "pane",
         other => other,
     };

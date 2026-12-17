@@ -107,6 +107,20 @@ pub enum Op {
     /// in a new tab moa tracks.
     #[serde(rename = "session.restart")]
     SessionRestart { q: String },
+    /// A new git worktree on a new branch `name`, and a fresh session in it. The repository
+    /// is `project`'s folder, or `folder` (absolute): exactly one of the two. The reply comes
+    /// once tmux says which pane the session's tab has. The tab comes to the screen unless
+    /// `bg`.
+    #[serde(rename = "worktree.new")]
+    WorktreeNew {
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        folder: Option<PathBuf>,
+        name: String,
+        #[serde(default)]
+        bg: bool,
+    },
     /// A plain shell in a new tab of moa's terminal, in folder `path` (absolute). The tab is
     /// named after `title`, else the folder.
     #[serde(rename = "term.open")]
@@ -610,6 +624,7 @@ impl Op {
         "session.sleep",
         "session.adopt",
         "session.restart",
+        "worktree.new",
         "term.open",
         "term.show",
         "term.ls",
@@ -679,6 +694,7 @@ impl Op {
             | Op::SessionSleep { .. }
             | Op::SessionAdopt { .. }
             | Op::SessionRestart { .. }
+            | Op::WorktreeNew { .. }
             | Op::TermName { .. }
             | Op::TermNote { .. }
             | Op::TermClose { .. }
@@ -759,6 +775,7 @@ impl Op {
             Op::SessionSleep { .. } => "session.sleep",
             Op::SessionAdopt { .. } => "session.adopt",
             Op::SessionRestart { .. } => "session.restart",
+            Op::WorktreeNew { .. } => "worktree.new",
             Op::TermOpen { .. } => "term.open",
             Op::TermShow { .. } => "term.show",
             Op::TermLs(_) => "term.ls",

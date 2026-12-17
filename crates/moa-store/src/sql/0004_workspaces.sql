@@ -1,0 +1,4 @@
+CREATE TABLE workspaces (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, repo TEXT NOT NULL,
+  branch TEXT NOT NULL, base_ref TEXT NOT NULL, base_commit TEXT NOT NULL, created_by TEXT NOT NULL,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL, created_at INTEGER NOT NULL) STRICT;

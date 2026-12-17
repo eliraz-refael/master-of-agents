@@ -2,7 +2,7 @@
 //! opened one (Enter, kept in [`ViewUi::expanded`]) lists its summary, its open tasks and its
 //! last six sessions under it.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BTreeMap;
 
 use moa_core::UtcMs;
@@ -28,15 +28,8 @@ const INDENT: &str = "    ";
 pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     let width = usize::from(width);
     let midnight = start_of_next_day(ctx.today, &ctx.tz);
-    // Ideas last, then the most recently active (none last), then by name.
     let mut projects: Vec<&Project> = data.projects.values().collect();
-    projects.sort_by(|a, b| {
-        let key = |p: &Project| (p.status == ProjectStatus::Idea, Reverse(p.last_activity_on));
-        key(a)
-            .cmp(&key(b))
-            .then_with(|| a.name.cmp(&b.name))
-            .then(a.id.cmp(&b.id))
-    });
+    projects.sort_by(|a, b| by_activity(a, b));
 
     // Each project's live sessions and open tasks, counted in one pass over each.
     let mut counts: BTreeMap<ProjectId, (usize, usize)> = BTreeMap::new();
@@ -61,6 +54,15 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
         }
     }
     lines
+}
+
+/// The projects' order: ideas last, then the most recently active (none last), then by name.
+pub(crate) fn by_activity(a: &Project, b: &Project) -> Ordering {
+    let key = |p: &Project| (p.status == ProjectStatus::Idea, Reverse(p.last_activity_on));
+    key(a)
+        .cmp(&key(b))
+        .then_with(|| a.name.cmp(&b.name))
+        .then(a.id.cmp(&b.id))
 }
 
 /// `▸/▾ <name>  <status> <idle>d  <n> live · <n> tasks` (the spike's): the idle days only

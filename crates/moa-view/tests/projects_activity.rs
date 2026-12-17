@@ -452,6 +452,45 @@ fn enter_expands_a_project_and_N_asks_which_account() {
     assert_eq!(t.footer(), "close Fix login? y/N");
 }
 
+/// `w` on a project's row asks for the new-worktree popup for that project; nothing is asked
+/// in the footer. One without a folder (Beacon, an idea) is asked for too: the popup then
+/// starts as if none were named.
+#[test]
+fn w_on_a_project_row_asks_for_its_popup() {
+    for id in [1, 4] {
+        let mut t = T::on(View::Projects, Item::Project(ProjectId(id)));
+        assert_eq!(
+            t.char('w'),
+            [Out::Popup {
+                view: View::Worktree,
+                project: Some(ProjectId(id)),
+            }]
+        );
+        assert_eq!(
+            t.footer(),
+            moa_view::keys::hint(View::Projects, false),
+            "{id}"
+        );
+    }
+}
+
+/// `w` on a task's row asks for the popup for the task's project, as `n` there opens in it.
+#[test]
+fn w_on_a_task_row_asks_for_its_projects_popup() {
+    let mut t = T::on(View::Projects, Item::Project(ProjectId(1)));
+    assert!(t.key(Key::Enter).is_empty());
+    // Expanded, the project lists its tasks once drawn again.
+    t.texts();
+    assert!(t.panel.select(&Item::Task(TaskId(3))));
+    assert_eq!(
+        t.char('w'),
+        [Out::Popup {
+            view: View::Worktree,
+            project: Some(ProjectId(1)),
+        }]
+    );
+}
+
 #[test]
 fn no_folder_for_a_project_without_a_path() {
     let beacon = Item::Project(ProjectId(4));

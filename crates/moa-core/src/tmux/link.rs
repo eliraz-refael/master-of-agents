@@ -312,6 +312,18 @@ pub(crate) struct Launching {
     pub waiters: Vec<(ConnId, ReqId)>,
     /// When the launch was committed: the binding's `bound_at`.
     pub launched_at: UtcMs,
+    /// What the caller hears before the launch's own answer, and the data it gets in place
+    /// of the launch's ([`crate::ops::launch::said_over`]): a worktree's; `None` for any other
+    /// launch.
+    pub said: Option<Said>,
+}
+
+/// What a launch's caller hears first ([`Launching::said`]): a sentence that goes before
+/// the launch's own answer, and the data its answer carries.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Said {
+    pub text: String,
+    pub data: serde_json::Value,
 }
 
 /// A launch that has its answer.

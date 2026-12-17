@@ -5,6 +5,7 @@ use crate::layout::CURRENT_KEY;
 use crate::model::{
     ActivityRow, Ask, Conversation, Event, FeedEntry, Group, MoaThread, Nag, Note, PaneBinding,
     Project, Report, Session, SessionId, SpikePane, Suggestion, Task, TaskEvent, TaskId, Terminal,
+    Workspace,
 };
 use crate::publish::{BAR_KEY_PREFIX, MOA_KEY_PREFIX, Topic};
 
@@ -27,6 +28,7 @@ pub enum Change {
     Nag(Nag),
     Report(Report),
     Terminal(Terminal),
+    Workspace(Workspace),
     /// A `task_history` row: append-only, like events.
     TaskEvent(TaskEvent),
     /// Replaces the whole set of tasks `task_id` blocks; an empty list clears it.
@@ -82,13 +84,15 @@ impl Change {
             Change::Thread(_) | Change::Feed(_) => &[Topic::Feed],
             // The `state` row counts the reports waiting.
             Change::Report(_) | Change::DeleteReport(_) => &[Topic::Feed],
-            // No view shows a task's coaching history or what it blocks.
+            // No view shows a task's coaching history, what it blocks, or the worktrees moa
+            // created.
             Change::Event(_)
             | Change::Note(_)
             | Change::SpikePane(_)
             | Change::Nag(_)
             | Change::TaskEvent(_)
             | Change::Blocks { .. }
+            | Change::Workspace(_)
             | Change::DeleteSpikePane(_) => &[],
             // The views read two meta values: the current layout, and the folds.
             Change::Meta { key, .. } if key == CURRENT_KEY => &[Topic::Layouts],
@@ -130,6 +134,7 @@ impl Change {
             Change::Nag(r) => ("nags", nag_key(r.task_id, r.due, r.day)),
             Change::Report(r) => ("reports", format!("#{}", r.id)),
             Change::Terminal(r) => ("terminals", format!("#{}", r.id)),
+            Change::Workspace(r) => ("workspaces", format!("#{}", r.id)),
             Change::TaskEvent(r) => ("task_history", format!("#{}", r.id)),
             Change::Blocks { task_id, .. } => ("task_blocks", format!("#{task_id}")),
             Change::Meta { .. } => return None,

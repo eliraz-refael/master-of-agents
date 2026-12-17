@@ -115,9 +115,9 @@
           # The Linux sandbox has no time zone database and no /etc/localtime, which every
           # real system has; jiff reads TZDIR and TZ. --no-fail-fast reports every failure of
           # a run, not just the first. The spike's forwarder tests run its scripts, which need
-          # jq, sqlite3 and python3.
+          # jq, sqlite3 and python3. The worktree tests run git.
           nextest = b.craneLib.cargoNextest (b.withArtifacts // {
-            nativeBuildInputs = [ b.pkgs.tmux b.pkgs.jq b.pkgs.sqlite b.pkgs.python3 ];
+            nativeBuildInputs = [ b.pkgs.tmux b.pkgs.git b.pkgs.jq b.pkgs.sqlite b.pkgs.python3 ];
             TZDIR = "${b.pkgs.tzdata}/share/zoneinfo";
             TZ = "UTC";
             # `moa/test-pause`: the offline tools' test pause, which a debug build has anyway
@@ -133,6 +133,8 @@
           default = b.craneLib.devShell {
             packages = [
               b.pkgs.tmux
+              # the worktree tests
+              b.pkgs.git
               # the spike's scripts, run by the forwarder tests
               b.pkgs.jq
               b.pkgs.sqlite

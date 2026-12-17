@@ -16,8 +16,8 @@ use moa_core::publish::{PanelRow, Topic};
 use moa_core::tmux::ids::PaneId;
 use moa_platform::TmuxSocket;
 use moa_tui::run::{
-    DownKey, INIT, RESTORE, claim_pane, cursor, down_key, down_line, first_ops, key_of, log_line,
-    mouse_of, once_ops, reconnect_delays, reconnect_ops, topics,
+    DownKey, INIT, RESTORE, Walk, claim_pane, cursor, down_key, down_line, first_ops, key_of,
+    log_line, mouse_of, once_ops, reconnect_delays, reconnect_ops, topics,
 };
 use moa_view::data::{Data, TOPICS};
 use moa_view::fixture::lantern;
@@ -467,4 +467,58 @@ fn a_popup_registers_as_one_and_reads_its_views_topics() {
     assert_eq!(topics(View::Help, true), [Topic::Brain, Topic::Layouts]);
     assert_eq!(topics(View::Picker, false), TOPICS);
     assert_eq!(topics(View::Tree, false), TOPICS);
+}
+
+/// The new-worktree popup reads only the projects and the brain, and walks for repositories
+/// once, as soon as both have come; no other view walks. The walk, in folders under /tmp,
+/// finds the repositories under the brain's folders and each project folder's repository.
+#[test]
+fn the_worktree_popup_reads_projects_and_the_brain_and_walks_once() {
+    assert_eq!(
+        topics(View::Worktree, true),
+        [Topic::Projects, Topic::Brain]
+    );
+    assert_eq!(topics(View::Worktree, false), TOPICS);
+    let (data, _) = lantern();
+    let mut walk = Walk::default();
+    let picker = topics(View::Picker, true).iter().copied();
+    assert_eq!(walk.arrived(View::Picker, picker, &data), None);
+    let mut walk = Walk::default();
+    assert_eq!(walk.arrived(View::Worktree, [Topic::Projects], &data), None);
+    let scan = walk
+        .arrived(View::Worktree, [Topic::Brain], &data)
+        .expect("the brain and the projects are in");
+    assert_eq!(scan.roots, [PathBuf::from("/h/private")]);
+    // Every project with a folder; Beacon has none.
+    assert_eq!(
+        scan.folders,
+        ["/h/private/lantern", "/h/private/kite", "/h/private/harbor"].map(PathBuf::from)
+    );
+    let again = [Topic::Projects, Topic::Brain];
+    assert_eq!(walk.arrived(View::Worktree, again, &data), None, "once");
+
+    // The scan itself.
+    let dir = temp();
+    let root = dir.path().join("code");
+    std::fs::create_dir_all(root.join("app/.git")).unwrap();
+    std::fs::create_dir_all(root.join("app/packages/a")).unwrap();
+    std::fs::create_dir_all(root.join("plain")).unwrap();
+    let scan = moa_tui::repos::Scan {
+        roots: vec![root.clone()],
+        folders: vec![root.join("app/packages/a"), root.join("plain")],
+    };
+    let repos = scan.run();
+    let canon = |p: PathBuf| std::fs::canonicalize(p).unwrap();
+    assert_eq!(repos.found, [canon(root.join("app"))]);
+    assert_eq!(
+        repos.roots.get(&root.join("app/packages/a")),
+        Some(&Some(canon(root.join("app"))))
+    );
+    assert_eq!(repos.roots.get(&root.join("plain")), Some(&None));
+    // Each project folder's canonical form, by the folder as given (`/tmp` is a link on
+    // macOS).
+    assert_eq!(
+        repos.canonical.get(&root.join("plain")),
+        Some(&canon(root.join("plain")))
+    );
 }

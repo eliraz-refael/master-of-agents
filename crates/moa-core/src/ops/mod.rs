@@ -13,6 +13,7 @@ pub mod sessions;
 pub mod suggestions;
 pub mod tasks;
 pub mod term;
+pub mod worktree;
 
 use crate::Now;
 use crate::core::Tx;
@@ -125,6 +126,7 @@ pub(crate) fn run(
         | Op::SessionResume { .. }
         | Op::SessionAdopt { .. }
         | Op::SessionRestart { .. }
+        | Op::WorktreeNew { .. }
         | Op::TermOpen { .. }
         | Op::TermShow { .. }
         | Op::TermLs(_)

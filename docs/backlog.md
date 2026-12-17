@@ -95,6 +95,12 @@ moa should tell you.
 
   Each row is marked active, idle or abandoned.
 
+**Built on 2026-12-17:** a new session in a new worktree from one key (`Ctrl-a w`), with the
+project chosen and never typed. Design, with an "As built" section:
+`docs/superpowers/specs/2026-12-16-moa-worktree-sessions-design.md`. It records every worktree
+moa creates (the `workspaces` table), which is what the list above reads. The manager (the
+list, sizes, clean-up) is the design after it.
+
 ### Idea only: search inside conversations
 
 This is not asked for. Searching by name is enough for now. If it's ever wanted, moa wouldn't

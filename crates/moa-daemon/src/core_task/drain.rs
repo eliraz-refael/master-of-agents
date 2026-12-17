@@ -65,6 +65,8 @@ pub(super) struct Core {
     pub(super) spool: Option<PathBuf>,
     /// The conversation scans, run off this task one at a time.
     pub(super) scans: super::scan::Scans,
+    /// The git jobs, run off this task one at a time, in order.
+    pub(super) gits: super::git::Gits,
     /// The keep-awake switch's folder and process; `None` only in tests that opt out.
     pub(super) caffeinate: Option<super::caffeinate::Caff>,
     pub(super) panic_next: Arc<AtomicU32>,
@@ -282,6 +284,11 @@ impl Core {
                     Stepped::Done
                 }
                 Item::Crash => panic!("a test crashed the core task"),
+                #[cfg(test)]
+                Item::OnCore(f) => {
+                    f(self);
+                    Stepped::Done
+                }
                 Item::Stop(reply) => {
                     held.push(Held::Stop(reply));
                     Stepped::Done
@@ -462,7 +469,8 @@ impl Core {
                 | Effect::TmuxConf
                 | Effect::ScanConversations { .. }
                 | Effect::CaffeinateFile { .. }
-                | Effect::KeepAwake(_) => {}
+                | Effect::KeepAwake(_)
+                | Effect::Git(_) => {}
             }
         }
         Stepped::Done
@@ -504,12 +512,14 @@ impl Core {
             Effect::TmuxConf => self.tmux_conf(),
             // What the scan found comes back through the inbox, as an input of its own.
             Effect::ScanConversations { stores } => {
-                let inbox = self.inbox.clone();
-                self.scans.ask(stores, move |found| {
-                    if let Some(inbox) = inbox.upgrade() {
-                        let _ = inbox.send(Item::Input(Input::Conversations(found)));
-                    }
-                });
+                let later = self.later();
+                self.scans
+                    .ask(stores, move |found| later(Input::Conversations(found)));
+            }
+            // So does the git job's answer.
+            Effect::Git(ask) => {
+                let later = self.later();
+                self.gits.ask(ask, move |done| later(Input::Git(done)));
             }
             Effect::CaffeinateFile { file, present } => {
                 if let Some(caffeinate) = &self.caffeinate {
@@ -561,6 +571,16 @@ impl Core {
                 self.stats.tmux_sources.fetch_add(1, Ordering::SeqCst);
             }
             Err(_) => tracing::debug!("the terminal link has ended: moa's tmux config waits"),
+        }
+    }
+
+    /// Hands an input to the core's inbox, from off its task, while the core is there.
+    fn later(&self) -> impl Fn(Input) + Send + 'static {
+        let inbox = self.inbox.clone();
+        move |input| {
+            if let Some(inbox) = inbox.upgrade() {
+                let _ = inbox.send(Item::Input(input));
+            }
         }
     }
 
@@ -783,5 +803,6 @@ fn kind(input: &Input) -> &'static str {
         Input::InstructionsChanged => "InstructionsChanged",
         Input::Conversations(_) => "Conversations",
         Input::Caffeinate(_) => "Caffeinate",
+        Input::Git(_) => "Git",
     }
 }

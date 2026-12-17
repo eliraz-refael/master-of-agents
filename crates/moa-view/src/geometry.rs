@@ -44,8 +44,8 @@ pub struct Geometry {
     pub framed: bool,
     /// The picture's tab row.
     pub tabs: Option<Rect>,
-    /// The picker's head, fixed above its list: the query line and a rule. The console's:
-    /// its head line (B9).
+    /// The picker's head, fixed above its list: the query line and a rule. The new-worktree
+    /// form's: its project line, its name line and a rule. The console's: its head line (B9).
     pub head: Option<Rect>,
     /// The list.
     pub body: Rect,
@@ -73,15 +73,17 @@ pub const STRIP: u16 = 7;
 /// footer on the last line; a screen too short for the strip leaves it out. Anything else
 /// without a frame is laid out like the empty slot: the spike's margins, the body at x 2,
 /// y 1, and the footer on the last line. The picker's head takes the first [`HEAD`] lines of
-/// its body, framed or not. The console's body is, from the top: its head line, the feed, its
-/// input line and its bar, a line each but the feed (an open palette takes rows above the
-/// input line, from the feed); a body too short for all of them keeps
-/// the input first, then the head line, then the bar. Parts too small to have cells are empty.
+/// its body, framed or not, and the new-worktree form's the first [`FORM`]. The console's
+/// body is, from the top: its head line, the feed, its input line and its bar, a line each
+/// but the feed (an open palette takes rows above the input line, from the feed); a body too
+/// short for all of them keeps the input first, then the head line, then the bar. Parts too
+/// small to have cells are empty.
 pub fn geometry(view: View, framed: bool, size: Size) -> Geometry {
     let mut g = layout(view, framed, size);
     let b = g.body;
-    if view == View::Picker {
-        let head = b.h.min(HEAD);
+    if matches!(view, View::Picker | View::Worktree) {
+        let rows = if view == View::Picker { HEAD } else { FORM };
+        let head = b.h.min(rows);
         g.head = Some(Rect::new(b.x, b.y, b.w, head));
         g.body = Rect::new(b.x, b.y + head, b.w, b.h - head);
     }
@@ -153,6 +155,9 @@ impl Geometry {
 
 /// The picker's head: its query line and the rule under it.
 pub const HEAD: u16 = 2;
+
+/// The new-worktree form's head: its project line, its name line and the rule under them.
+pub const FORM: u16 = 3;
 
 /// Every part but the picker's head.
 fn layout(view: View, framed: bool, size: Size) -> Geometry {

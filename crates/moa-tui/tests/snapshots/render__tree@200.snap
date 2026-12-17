@@ -16,5 +16,5 @@ expression: screen_text(&buf)
 │ │  └─ ○ Closed thing 👨                                                                                                                                             acct- ~/private                9h│
 │ ├─ ▾ Harbor  2 · 2 live                                                                                                                                                                              │
 │                                                                                                                                                                                                      │
-│ ⏎/click open · n new · + group · m move · r rename · D del group · a archive · x close                                                                                                               │
+│ ⏎/click open · n new · w worktree · + group · m move · r rename · D del group · a archive · x close                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

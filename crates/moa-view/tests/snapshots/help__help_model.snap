@@ -10,6 +10,8 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  /      [text]find a session: type part of its name, Enter jumps
 [head]  s      [text]find a session in a full tab: type part of its name, Enter jumps
 [head]  n      [text]start a new session
+[head]  w      [text]a new session in a new worktree of a project: pick the project, type
+[text]         [text]one name
 [head]  $      [text]a plain terminal in a new tab (for a dev server…), in the folder of the
 [text]         [text]agent or session you're on; `exit` closes it
 [head]  T      [text]every terminal: what's running, when you last touched it; close, name,
@@ -57,13 +59,14 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head*]Each panel's own keys
 [head]  find a session: [text]type part of a name · ↵ jump · ↑↓ move · esc close
 [head]  ⌨ terminals: [text]↵ jump · x close · r name · n note · t timeout · esc close
-[head]  ▤ sessions: [text]⏎/click open · n new · + group · m move · r rename · D del group ·
-[text]              [text]a archive · x close
+[head]  ▤ sessions: [text]⏎/click open · n new · w worktree · + group · m move · r rename ·
+[text]              [text]D del group · a archive · x close
 [head]  ◷ big picture: [text]⏎/click open · ←→ fold · s shelve · d done · x drop · a archive
 [text]                 [text]· n/N new
 [head]  ◉ status: [text]⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find
 [head]  ☀ today: [text]j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new
-[head]  ▦ projects: [text]⏎ expand · a archive · x close · n new session · N choose account
+[head]  ▦ projects: [text]⏎ expand · a archive · x close · n new session · w worktree · N
+[text]              [text]choose account
 [head]  ≡ activity: [text]j/k scroll
 [head]  ◫ picture: [text]1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · y/n
 [text]             [text]suggestion · q quit

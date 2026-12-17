@@ -6,9 +6,10 @@ use std::path::Path;
 use clap::Args;
 use jiff::tz::TimeZone;
 use moa_client::{OnMismatch, own_exe};
+use moa_core::model::ProjectId;
 use moa_core::panel::View;
 use moa_platform::current_uid;
-use moa_tui::run::{Followed, PanelOptions, claim_pane, run};
+use moa_tui::run::{Followed, PanelOptions, Start, claim_pane, run};
 
 use crate::ctl::{Here, pick_brain, runtime};
 
@@ -25,10 +26,13 @@ pub struct PanelArgs {
     /// Which brain; the default is the one this folder belongs to.
     #[arg(long)]
     brain: Option<String>,
-    /// Draw in a popup and end when it closes: the picker, help, terminals or the console
-    /// (moa's inbox), as Ctrl-a's popups do.
+    /// Draw in a popup and end when it closes: the picker, help, terminals, the new-worktree
+    /// form or the console (moa's inbox), as Ctrl-a's popups do.
     #[arg(long)]
     once: bool,
+    /// The new-worktree form's project, by its id; without one, the project of this folder.
+    #[arg(long)]
+    project: Option<i64>,
 }
 
 #[derive(Args)]
@@ -38,9 +42,10 @@ pub struct PickArgs {
     brain: Option<String>,
 }
 
-/// What `--once` says to a view other than the picker, help, terminals and the console.
-const ONCE_VIEWS: &str =
-    "moa panel: --once works only for the picker, help, terminals and the console (moa's inbox)";
+/// What `--once` says to a view other than the picker, help, terminals, the new-worktree form
+/// and the console.
+const ONCE_VIEWS: &str = "moa panel: --once works only for the picker, help, terminals, the \
+                          new-worktree form and the console (moa's inbox)";
 
 fn parse_view(word: &str) -> Result<View, String> {
     word.parse()
@@ -106,6 +111,10 @@ pub fn panel(args: &PanelArgs) -> Result<(), String> {
         once: args.once,
         // Started in another panel's place to follow moa's build (§6.15).
         followed: Followed::from_env(),
+        start: Start {
+            folder: Some(here.folder()),
+            project: args.project.map(ProjectId),
+        },
     };
     let runtime = runtime()?;
     let ended = runtime.block_on(run(opts));
@@ -134,6 +143,7 @@ pub fn pick(args: &PickArgs) -> Result<(), String> {
         view: Some(View::Picker.word().to_string()),
         brain: args.brain.clone(),
         once: true,
+        project: None,
     })
 }
 
@@ -145,14 +155,14 @@ mod tests {
 
     use super::{once_view, placed_by_moa};
 
-    /// `--once` takes the picker, help, terminals and the console (moa's inbox), and no
-    /// other view; refusing one says so.
+    /// `--once` takes the picker, help, terminals, the new-worktree form and the console
+    /// (moa's inbox), and no other view; refusing one says so.
     #[test]
-    fn once_accepts_terms_and_the_console() {
+    fn once_accepts_terms_the_worktree_form_and_the_console() {
         for view in View::ALL {
             let popup = matches!(
                 view,
-                View::Picker | View::Help | View::Terms | View::Console
+                View::Picker | View::Help | View::Terms | View::Worktree | View::Console
             );
             assert_eq!(once_view(Some(*view)), popup, "{view}");
         }

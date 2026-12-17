@@ -41,6 +41,8 @@ pub enum View {
     EmptySlot,
     Help,
     Setup,
+    // A new session in a new git worktree: the project and one name (a popup).
+    Worktree,
 }
 
 impl View {
@@ -58,6 +60,7 @@ impl View {
         View::EmptySlot,
         View::Help,
         View::Setup,
+        View::Worktree,
     ];
 
     /// The view's name, as the wire and `moa panel` spell it.
@@ -76,11 +79,12 @@ impl View {
             View::EmptySlot => "empty-slot",
             View::Help => "help",
             View::Setup => "setup",
+            View::Worktree => "worktree",
         }
     }
 
-    /// The title on the panel's frame: the spike's `LABELS`, the picker's and help's (S10),
-    /// else the word.
+    /// The title on the panel's frame: the spike's `LABELS`, the picker's, help's (S10) and
+    /// the new-worktree popup's, else the word.
     pub fn label(self) -> &'static str {
         match self {
             View::Console => "◆ moa",
@@ -95,6 +99,7 @@ impl View {
             View::Picker => "find a session",
             View::Terms => "⌨ terminals",
             View::Help => "keys and help",
+            View::Worktree => "new worktree",
             View::Setup => self.word(),
         }
     }
@@ -105,13 +110,17 @@ impl View {
         matches!(self, View::Picker | View::Help)
     }
 
-    /// Whether the view opens in a tmux popup (S8): the picker, help and the terminals view.
+    /// Whether the view opens in a tmux popup (S8): the picker, help, the terminals view and
+    /// the new-worktree form.
     pub fn is_popup(self) -> bool {
-        matches!(self, View::Picker | View::Help | View::Terms)
+        matches!(
+            self,
+            View::Picker | View::Help | View::Terms | View::Worktree
+        )
     }
 
-    /// Whether the panel draws its own frame: the spike's `FRAMED`, plus the picker, help and
-    /// setup (S11).
+    /// Whether the panel draws its own frame: the spike's `FRAMED`, plus the picker, help,
+    /// setup (S11) and the new-worktree form.
     pub fn framed(self) -> bool {
         matches!(
             self,
@@ -126,6 +135,7 @@ impl View {
                 | View::Terms
                 | View::Help
                 | View::Setup
+                | View::Worktree
         )
     }
 }
@@ -153,6 +163,53 @@ pub const INBOX_SIZE: &str = "-w 70% -h 70%";
 
 /// moa's inbox's popup title.
 pub const INBOX_TITLE: &str = "moa";
+
+/// The new-worktree popup's size, as `display-popup` takes it.
+pub const WORKTREE_SIZE: &str = "-w 70% -h 50%";
+
+/// The new-worktree popup's title.
+pub const WORKTREE_TITLE: &str = "⑂ new worktree";
+
+/// Help's popup width, in columns: the spike's help, whose widest line it fits (S10).
+pub const HELP_WIDTH: u16 = 84;
+
+/// How moa opens a view's popup.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Popup {
+    /// Its size, as `display-popup` takes it (`-w` and `-h`). Help's is its widest: a
+    /// terminal narrower than [`HELP_WIDTH`] gets the whole width.
+    pub size: String,
+    /// Its title, before [`popup_title`] dresses it.
+    pub title: &'static str,
+    /// What `couldn't open …` calls it.
+    pub what: &'static str,
+}
+
+/// The popup moa opens for `view` (a `Ctrl-a` key, a menu item, a panel's key); `None` for a
+/// view moa never opens in a popup.
+pub fn popup_of(view: View) -> Option<Popup> {
+    let (size, title, what) = match view {
+        View::Picker => ("-w 80% -h 70%".into(), "⌕ find a session", "the picker"),
+        View::Terms => ("-w 80% -h 70%".into(), "⌨ terminals", "the terminals view"),
+        View::Console => (INBOX_SIZE.into(), INBOX_TITLE, "moa's inbox"),
+        View::Worktree => (
+            WORKTREE_SIZE.into(),
+            WORKTREE_TITLE,
+            "the new-worktree popup",
+        ),
+        View::Help => (format!("-w {HELP_WIDTH} -h 90%"), "keys and help", "help"),
+        View::Tree
+        | View::Plan
+        | View::Status
+        | View::Today
+        | View::Activity
+        | View::Projects
+        | View::Picture
+        | View::EmptySlot
+        | View::Setup => return None,
+    };
+    Some(Popup { size, title, what })
+}
 
 /// A popup's title as `display-popup -T` takes it: `title` in moa's cyan, bold, a space
 /// each side. It holds nothing an expansion changes, whichever way it is passed.
@@ -380,11 +437,15 @@ fn reply(conn: ConnId, req: ReqId, result: Result<Done, OpError>) -> Effect {
 mod popup_tests {
     use super::View;
 
-    /// The views that open in a popup: exactly the picker, help and terminals.
+    /// The views that open in a popup: exactly the picker, help, terminals and the
+    /// new-worktree form.
     #[test]
-    fn popups_are_the_picker_help_and_terminals() {
+    fn popups_are_the_picker_help_terminals_and_the_worktree_form() {
         for view in View::ALL {
-            let popup = matches!(view, View::Picker | View::Help | View::Terms);
+            let popup = matches!(
+                view,
+                View::Picker | View::Help | View::Terms | View::Worktree
+            );
             assert_eq!(view.is_popup(), popup, "{view}");
         }
     }

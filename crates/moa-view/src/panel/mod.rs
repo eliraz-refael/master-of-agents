@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{Project, ProjectStatus, SessionId, TaskStatus};
+use moa_core::model::{Project, ProjectId, ProjectStatus, SessionId, TaskStatus};
 use moa_core::op::{Answer, Done, Op, TaskSet};
 use moa_core::panel::View;
 
@@ -19,13 +19,14 @@ use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
 use crate::views::console::{Asked, ConsoleUi, ConsoleView, Palette, Window};
 use crate::views::plan::{self, Group};
-use crate::views::{self, ViewUi, picker, picture, tree};
+use crate::views::{self, ViewUi, picker, picture, tree, worktree};
 
 mod ask;
 mod console_keys;
 mod pick_keys;
 mod term_keys;
 mod tree_keys;
+mod worktree_keys;
 
 use ask::Ask;
 pub use console_keys::{CONSOLE_MANAGED, ERROR_AGAIN_MS, PAGE, STILL_WAITING};
@@ -39,13 +40,20 @@ pub enum Out {
     Send(Op),
     Quit,
     /// The picker is done: it picked, or Esc, Ctrl-c or Ctrl-g closed it (S7). Help is done:
-    /// `q`, Esc or Ctrl-c closed it (S10).
+    /// `q`, Esc or Ctrl-c closed it (S10). The new-worktree popup is done: moa made the
+    /// worktree, or it was closed.
     Close,
     /// Put this text where the user pastes from: tmux's buffer and the clipboard.
     Copy(String),
     /// Open moa's inbox: the console in a tmux popup over the tab you're on (the tree's moa
     /// row, as `Ctrl-a i`).
     Inbox,
+    /// Open `view` in a tmux popup over the tab you're on, for `project` when there is one
+    /// (the tree's and the projects view's `w`: the new-worktree popup).
+    Popup {
+        view: View,
+        project: Option<ProjectId>,
+    },
 }
 
 /// A mouse event, in screen cells. A drag is a move with the left button held; a release,
@@ -225,8 +233,9 @@ pub struct Panel {
     /// The title of the pick the picker sent and waits on: its `Ok` closes the picker.
     /// Another Enter waits for it.
     picking: Option<String>,
-    /// The tag of that pick's send: only its reply closes the view. Other ops the view sends
-    /// (the terminals view's name, note, timeout and close) have replies of their own.
+    /// The tag of that pick's send, or of the new-worktree popup's request: only its reply
+    /// closes the view. Other ops the view sends (the terminals view's name, note, timeout and
+    /// close) have replies of their own.
     pick_tag: Option<u64>,
     /// The picker's matches, kept while the data's revision and the query stay.
     picks: Option<Picks>,
@@ -430,10 +439,16 @@ impl Panel {
         self.forget_pick();
     }
 
-    /// The pick's reply is in, or won't come: another Enter may pick.
+    /// The pick's reply is in, or won't come: another Enter may pick, or ask for a worktree.
     fn forget_pick(&mut self) {
         self.picking = None;
         self.pick_tag = None;
+        self.ui.worktree.busy = false;
+    }
+
+    /// A pick, or the new-worktree popup's request, waits for its reply.
+    fn waiting(&self) -> bool {
+        self.picking.is_some() || self.ui.worktree.busy
     }
 
     /// The connection ended, or an op couldn't be sent: no reply the panel waits on will
@@ -445,11 +460,11 @@ impl Panel {
         self.console.waits.clear();
     }
 
-    /// An op the panel asked to send went out under `tag`. The first one after a pick is the
-    /// pick's: its reply is the one that closes the view. One the console asked for is
-    /// waited on by its tag.
+    /// An op the panel asked to send went out under `tag`. The first one after a pick (or
+    /// the new-worktree popup's request) is the pick's: its reply is the one that closes the
+    /// view. One the console asked for is waited on by its tag.
     pub fn sent(&mut self, tag: u64) {
-        if self.picking.is_some() && self.pick_tag.is_none() {
+        if self.waiting() && self.pick_tag.is_none() {
             self.pick_tag = Some(tag);
         }
         if let Some(asked) = self.console.asked.take() {
@@ -510,6 +525,9 @@ impl Panel {
     /// Rebuilds the lines from `data`, keeps the selection on its item (V8) and the view on
     /// the selection, and drops a hover whose item left the list.
     fn refresh(&mut self, data: &Data, ctx: &Ctx, size: Size) -> Geometry {
+        if self.view == View::Worktree {
+            self.start_form(data);
+        }
         let mut g = geometry(self.view, self.view.framed() && !self.popup, size);
         let was = self.selected().cloned();
         let width = build_width(&g);
@@ -567,6 +585,9 @@ impl Panel {
         let body = usize::from(g.body.h);
         if self.view == View::Picker {
             return self.pick_key(k, data, body);
+        }
+        if self.view == View::Worktree {
+            return self.form_key(k, data, ctx, body);
         }
         if self.view == View::Console {
             return self.console_key(k, data, ctx, body);
@@ -710,25 +731,27 @@ impl Panel {
     }
 
     /// Whether `k` quits this panel when nothing is being typed: Ctrl-c, `q` in the picture,
-    /// and the picker's closing keys ([`pick_keys::closes`]), in a panel moa doesn't manage
-    /// (L14).
+    /// and the picker's and the new-worktree popup's closing keys ([`pick_keys::closes`]), in
+    /// a panel moa doesn't manage (L14).
     pub fn quits(&self, k: Key) -> bool {
         if self.managed {
             false
-        } else if self.view == View::Picker {
+        } else if matches!(self.view, View::Picker | View::Worktree) {
             pick_keys::closes(k)
         } else {
             keys::actions(self.view, self.tab(), k).contains(&Action::Quit)
         }
     }
 
-    /// Pasted text goes to the prompt being answered, else into the picker's query or the
-    /// console's input.
+    /// Pasted text goes to the prompt being answered, else into the picker's query, the
+    /// new-worktree popup's line being edited or the console's input.
     pub fn paste(&mut self, text: &str) {
         if let Some(prompt) = &mut self.prompt {
             prompt.editor.paste(text);
         } else if self.view == View::Picker {
             self.edit_query(|e| e.paste(text));
+        } else if self.view == View::Worktree {
+            self.form_paste(text);
         } else if self.view == View::Console {
             self.console.draft.paste(text);
             self.reopen_if_edited();
@@ -740,7 +763,8 @@ impl Panel {
     /// footer, the view still open (S7). Only the reply to the pick's own send (`tag`, see
     /// [`Panel::sent`]) counts: another op's reply neither closes nor frees the pick. In
     /// moa's inbox, a `/focus` that went (a strip's, a feed's or one typed) closes it; one
-    /// refused stays in its footer.
+    /// refused stays in its footer. The new-worktree popup's request is answered in its form
+    /// ([`Panel::form_replied`]).
     pub fn replied(&mut self, tag: u64, result: Result<Done, String>) -> Option<Out> {
         if let Some(asked) = self.console.waits.remove(&tag) {
             let jumped = self.popup
@@ -748,6 +772,10 @@ impl Panel {
                 && matches!(&asked, Asked::Command { line, .. } if console_keys::focuses(line));
             self.console_replied(asked, result);
             return jumped.then_some(Out::Close);
+        }
+        if self.ui.worktree.busy && self.pick_tag == Some(tag) {
+            self.forget_pick();
+            return self.form_replied(result);
         }
         let ok = self.show(result);
         if self.picking.is_some() && self.pick_tag == Some(tag) {
@@ -856,11 +884,18 @@ impl Panel {
                 parts.bar,
             );
         } else if let Some(r) = g.head.filter(|r| r.h > 0 && r.w > 0) {
-            let m = picks(&mut self.picks, data, &self.ui.query);
-            let built = picker::head(m, &self.ui.query, build_width(&g));
+            let (built, row) = if self.view == View::Worktree {
+                let built = worktree::head(data, ctx, &self.ui, build_width(&g));
+                (built, worktree::cursor_row(&self.ui.worktree))
+            } else {
+                let m = picks(&mut self.picks, data, &self.ui.query);
+                (picker::head(m, &self.ui.query, build_width(&g)), Some(0))
+            };
             head = built.lines.into_iter().take(usize::from(r.h)).collect();
-            let x = u16::try_from(built.cursor).unwrap_or(u16::MAX).min(r.w - 1);
-            cursor = Some((r.x + x, r.y));
+            if let Some(row) = row.filter(|row| *row < r.h) {
+                let x = u16::try_from(built.cursor).unwrap_or(u16::MAX).min(r.w - 1);
+                cursor = Some((r.x + x, r.y + row));
+            }
         }
         let mut rule = None;
         let mut strip = Vec::new();
@@ -972,6 +1007,12 @@ impl Panel {
                 Tone::Warn,
             );
         }
+        if self.view == View::Worktree {
+            return Span::new(
+                worktree::hint(&self.ui.worktree, usize::from(width)),
+                Tone::Dim,
+            );
+        }
         let adopted = self.selected_session(data).is_some_and(|row| row.adopted);
         // The picture's hints are its shown tab's (V21).
         let hint = match self.tab() {
@@ -995,6 +1036,7 @@ impl Panel {
                 Some(data.terms.get(pane)?.folder.clone()).filter(|f| !f.is_empty())
             }
             Item::Conversation(id) => Some(data.conversations.get(id)?.folder.clone()),
+            Item::Repo(folder) => Some(folder.clone()),
             Item::Group(_) | Item::NoProject | Item::Suggestion(_) | Item::Moa => None,
         }
     }
@@ -1006,8 +1048,8 @@ impl Panel {
         }
     }
 
-    /// The project of the selected row, for `n` and `N` (V21): `None` when the row can't have
-    /// one (a group, a suggestion), `Some(None)` when it has none.
+    /// The project of the selected row, for `n` and `N` (V21) and `w`: `None` when the row
+    /// can't have one (a group, a suggestion), `Some(None)` when it has none.
     fn selected_project<'d>(&self, data: &'d Data) -> Option<Option<&'d Project>> {
         let id = match self.selected()? {
             Item::Session(id) => data.sessions.get(id)?.session.project_id,
@@ -1018,7 +1060,8 @@ impl Panel {
             | Item::Suggestion(_)
             | Item::Term { .. }
             | Item::Moa
-            | Item::Conversation(_) => return None,
+            | Item::Conversation(_)
+            | Item::Repo(_) => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
     }
@@ -1082,6 +1125,13 @@ impl Panel {
                 return Some(vec![Out::Close]);
             }
             Action::Quit => return Some(self.quit().into_iter().collect()),
+            // A click on a row of the new-worktree popup's search picks it.
+            Action::Activate if self.view == View::Worktree => {
+                return Some(match self.ui.worktree.searching {
+                    true => self.form_pick(data, ctx),
+                    false => Vec::new(),
+                });
+            }
             Action::Activate if self.view.is_popup() && self.view != View::Help => {
                 return Some(self.pick(data));
             }
@@ -1124,7 +1174,9 @@ impl Panel {
                     Item::Moa => Some(vec![Out::Inbox]),
                     // Brought back by its id, as the picker's pick does.
                     Item::Conversation(id) => Some(vec![Out::Send(Op::SessionFocus { q: id })]),
-                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } => None,
+                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } | Item::Repo(_) => {
+                        None
+                    }
                 };
             }
             Action::Close | Action::Rename | Action::Note | Action::Timeout
@@ -1139,6 +1191,15 @@ impl Panel {
                 let project = self.selected_project(data)?;
                 let choose = action == Action::ChooseAccount;
                 return Some(self.open_in_project(project, choose, data, ctx));
+            }
+            // The popup for the row's project, as `n` finds it: a project's own, a session's or a
+            // task's; else none.
+            Action::NewWorktree => {
+                let project = self.selected_project(data).flatten().map(|p| p.id);
+                return Some(vec![Out::Popup {
+                    view: View::Worktree,
+                    project,
+                }]);
             }
             Action::NewGroup | Action::Move | Action::Rename | Action::DeleteGroup => {
                 return self.tree_key(action, data, ctx);

@@ -79,7 +79,8 @@ pub fn group_of(item: &Item, data: &Data) -> Option<Group> {
         | Item::Suggestion(_)
         | Item::Term { .. }
         | Item::Moa
-        | Item::Conversation(_) => None,
+        | Item::Conversation(_)
+        | Item::Repo(_) => None,
     }
 }
 

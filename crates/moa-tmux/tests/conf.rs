@@ -439,6 +439,57 @@ fn the_inbox_key_is_a_console_popup() {
     }
 }
 
+/// The worktree key's command, as a key runs it: the new-worktree popup, 70% by 50%, that
+/// tmux runs itself in the folder of the pane the key was pressed in (`#{pane_current_path}`,
+/// which tmux expands), guarded as the picker's is.
+const WORKTREE_KEY: &str = "if -F '#{@moa_ctl}' { display-popup -EE -w 70% -h 50% \
+                            -d '#{pane_current_path}' -T \"#[fg=#88c0d0 bold] ⑂ new worktree \" \
+                            -e MOA_BRAIN=default -e MOA_NO_AUTOSTART=1 -e MOA_ROOT=/r \
+                            /opt/moa/bin/moa panel worktree --once --brain default } \
+                            { display-message -d 4000 \"moa isn't running: run moa\" }";
+
+/// `w` opens the new-worktree popup where you are: started in the pressed pane's folder, so
+/// the popup's project is that folder's. In either form.
+#[test]
+fn ctrl_a_w_opens_the_worktree_popup_where_you_are() {
+    for form in [Form::Popup, Form::Tab] {
+        let text = conf_with("default", &ui(form));
+        let line = bind_line(&text, "w");
+        assert!(line.contains("-d '#{pane_current_path}'"), "{line}");
+        assert!(line.contains("display-popup -EE -w 70% -h 50%"), "{line}");
+        assert!(line.contains("⑂ new worktree"), "{line}");
+        assert!(line.contains("panel worktree --once"), "{line}");
+        assert_eq!(line, WORKTREE_KEY, "{form:?}");
+    }
+}
+
+/// The menu has `New worktree session…` on `w`, right after `New session…`, in the short
+/// menu and the tall one of each of the three bindings; its folder's `#{…}` doubled once
+/// more, as a menu's command is expanded once before it runs.
+#[test]
+fn the_menu_has_the_worktree_entry() {
+    let menu = WORKTREE_KEY.replace("-d '#{pane_current_path}'", "-d '##{pane_current_path}'");
+    for form in [Form::Popup, Form::Tab] {
+        let text = conf_with("default", &ui(form));
+        assert_eq!(
+            menu_item(&text, "New worktree session…"),
+            format!("w {}", quote(&menu)),
+            "{form:?}"
+        );
+        let labels: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once('"'))
+            .map(|(label, _)| label)
+            .collect();
+        let after: Vec<&str> = labels
+            .windows(2)
+            .filter(|w| w[0] == "New session…")
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(after, ["New worktree session…"; 6], "{form:?}");
+    }
+}
+
 /// S10 on this tmux: help's popup opens from the key and from the menu on a terminal
 /// narrower than 84 columns, exactly 84, and wider; a popup wider than the terminal would
 /// be refused, and never run moa. It is the terminal's width under 84 columns and 84
@@ -965,7 +1016,7 @@ fn open_menu(term: &Terminal, open: &[u8]) {
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (26
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (27
 /// rows) and the status line's (2) the short one opens, without the separators, the note on
 /// moving between splits, `Terminals…`, moa's inbox and the picker's other form (`s`). At each height
 /// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
@@ -975,7 +1026,7 @@ fn the_menu_fits_a_small_terminal() {
         (24, false),
         (26, false),
         (27, false),
-        (28, true),
+        (28, false),
         (29, true),
         (30, true),
         (31, true),

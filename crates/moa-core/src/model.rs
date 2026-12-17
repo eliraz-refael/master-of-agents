@@ -64,7 +64,8 @@ int_ids!(
     AskId,
     EventId,
     ActivityId,
-    TermId
+    TermId,
+    WorkspaceId
 );
 
 // ---------- closed enums ----------
@@ -167,6 +168,11 @@ str_enum!(
     /// first saw it already open).
     OpenedBy, opened_by_round_trips, "opened by",
     { You => "you", Moa => "moa", Found => "found" });
+str_enum!(
+    /// Who asked for a worktree moa created: you (from a key or a view), moa, or an agent
+    /// (through `moactl`).
+    CreatedBy, created_by_round_trips, "created by",
+    { You => "you", Moa => "moa", Agent => "agent" });
 str_enum!(
     /// What happened to a task's coaching, one `task_history` row each: moa was shown it, made a
     /// card for it, or the user answered (not now, ignored, chose a choice, skipped); it was
@@ -556,6 +562,25 @@ pub struct Terminal {
     pub command: String,
     pub command_since: UtcMs,
     pub closed_at: Option<UtcMs>,
+}
+
+/// A git worktree moa created, one row each: its folder, its repository's main checkout, its
+/// branch, what it started from, who asked, and the project and session it went to.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub path: String,
+    /// The repository's main checkout.
+    pub repo: String,
+    pub branch: String,
+    /// What it started from: the branch name, and the commit it named then.
+    pub base_ref: String,
+    pub base_commit: String,
+    pub created_by: CreatedBy,
+    pub project_id: Option<ProjectId>,
+    /// The session opened in it.
+    pub session_id: Option<SessionId>,
+    pub created_at: UtcMs,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

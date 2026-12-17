@@ -35,7 +35,7 @@ pub struct StatusArgs {
 /// Where this command was typed, as the environment and the folder say.
 pub(crate) struct Here {
     pub(crate) paths: Paths,
-    /// The folder, in its canonical form.
+    /// The folder, as the system says it ([`Here::folder`] is its canonical form).
     cwd: PathBuf,
 }
 
@@ -46,12 +46,17 @@ impl Here {
         Ok(Here { paths, cwd })
     }
 
+    /// The folder this command was typed in, canonical.
+    pub(crate) fn folder(&self) -> PathBuf {
+        canonical(&self.cwd)
+    }
+
     fn caller(&self) -> CallerInfo {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         CallerInfo {
             moa_session: var("MOA_SESSION"),
             claude_session: var("CLAUDE_CODE_SESSION_ID"),
-            cwd: Some(canonical(&self.cwd)),
+            cwd: Some(self.folder()),
         }
     }
 
@@ -175,13 +180,21 @@ fn verb(m: &Moactl) -> Result<(), String> {
         *path = canonical(path);
     }
     let config = here.config()?;
-    // `open` goes where the folder it opens belongs, unless MOA_BRAIN says otherwise.
+    // `open`, and a worktree of a folder, go where the folder belongs, unless MOA_BRAIN says
+    // otherwise.
     let brain = match &mut op {
         Op::SessionOpen { path, .. } => {
             // Routed before the folder is made: a refused `open` leaves nothing behind.
             let brain = pick_brain_for(&here, &config, None, true, &canonical(path))?;
             *path = open_folder(path, m.json)?;
             brain
+        }
+        Op::WorktreeNew {
+            folder: Some(folder),
+            ..
+        } => {
+            *folder = canonical(folder);
+            pick_brain_for(&here, &config, None, true, folder)?
         }
         op => pick_brain(&here, &config, None, op.writes())?,
     };

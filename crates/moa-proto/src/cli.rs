@@ -121,6 +121,11 @@ pub enum LayoutOp {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum WorktreeOp {
+    New,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum SetupOp {
     List,
     Install,
@@ -353,6 +358,16 @@ pub enum Verb {
     },
     /// Keep the machine awake while agents work: on, off, or no (not now); none flips it.
     Caffeinate { to: Option<String> },
+    /// A new git worktree on a new branch, and a session in it: `new PROJECT NAME`, where a
+    /// PROJECT starting with `/`, `~` or `.` is a folder.
+    #[command(override_usage = WORKTREE_USAGE)]
+    Worktree {
+        op: WorktreeOp,
+        args: Vec<String>,
+        /// Leave the new tab in the background.
+        #[arg(long)]
+        bg: bool,
+    },
     /// Install moa's tracking hook in your accounts.
     Setup {
         op: Option<SetupOp>,
@@ -399,6 +414,7 @@ pub const VERB_NAMES: &[&str] = &[
     "conversations",
     "send",
     "caffeinate",
+    "worktree",
     "setup",
     "import-herdr",
 ];
@@ -451,6 +467,8 @@ const SUGGESTION_ANSWER_USAGE: &str = "moactl suggestion answer ID CHOICE";
 const DO_BEFORE_CHOICE: &str = "a --do before the first --choice belongs to no choice";
 
 const SEND_USAGE: &str = "moactl send SESSION TEXT [--task ID]";
+
+const WORKTREE_USAGE: &str = "moactl worktree new PROJECT|FOLDER NAME [--bg]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
 
@@ -550,6 +568,7 @@ impl Verb {
             Verb::Conversations { .. } => "conversations",
             Verb::Send { .. } => "send",
             Verb::Caffeinate { .. } => "caffeinate",
+            Verb::Worktree { .. } => "worktree",
             Verb::Setup { .. } => "setup",
             Verb::ImportHerdr => "import-herdr",
         }
@@ -938,6 +957,27 @@ impl Verb {
             Verb::Caffeinate { to } => match Hand::from_word(to.as_deref()) {
                 Ok(_) => Op::Caffeinate { to: to.clone() },
                 Err(why) => return usage(why),
+            },
+            // A first word that starts like a path is a folder; any other, a project's name.
+            Verb::Worktree {
+                op: WorktreeOp::New,
+                args,
+                bg,
+            } => match args.as_slice() {
+                [target, name] => {
+                    let (project, folder) = if target.starts_with(['/', '~', '.']) {
+                        (None, Some(resolve_path(target, ctx)?))
+                    } else {
+                        (Some(target.clone()), None)
+                    };
+                    Op::WorktreeNew {
+                        project,
+                        folder,
+                        name: name.clone(),
+                        bg: *bg,
+                    }
+                }
+                _ => return usage(WORKTREE_USAGE),
             },
             // Listed one by one, so a new verb can't become "not yet" by default.
             Verb::Setup { .. } | Verb::ImportHerdr => return Err(VerbError::NotYet(self.name())),

@@ -1162,3 +1162,124 @@ fn the_peers_note_doesnt_wait_for_the_tabs_binding() {
         .data["context"];
     assert_eq!(context, &json!(moa_core::peers::PEERS_NOTE));
 }
+
+/// `worktree.new` runs `open`'s checks before it asks git (`check_open`, no account named):
+/// under each configuration `open` refuses, both refuse alike, and the worktree asks no git.
+/// A relative folder and an empty group are `open`'s own arguments: `worktree.new` always
+/// gives a full path and no group.
+#[test]
+fn check_open_and_open_refuse_alike() {
+    let with = |account: &str| TOML.replace("open_account = \"acct-a\"", account);
+    let cases = [
+        (
+            TOML.to_string(),
+            false,
+            "moa isn't open in a terminal yet; run moa first",
+        ),
+        (
+            with(""),
+            true,
+            "no account to open with: set open_account in moa.toml",
+        ),
+        (
+            with("open_account = \"acct-x\""),
+            true,
+            "only Claude accounts can open sessions for now",
+        ),
+        (
+            with("open_account = \"acct-c\""),
+            true,
+            "can't find claude for acct-c: set its launcher in moa.toml",
+        ),
+        (
+            with("open_account = \"acct-b\""),
+            true,
+            "that folder belongs to the work brain; open it there",
+        ),
+        (
+            with("open_account = \"acct-d\""),
+            true,
+            "acct-d can't open sessions in that folder",
+        ),
+    ];
+    for (toml, linked, want) in cases {
+        let (b, mut st) = loaded(&toml);
+        if linked {
+            link_up(&b, &mut st);
+        }
+        assert_eq!(refused(&b, &mut st, open_op(&lantern(&b))), want);
+        let worktree = Op::WorktreeNew {
+            project: Some("Lantern".into()),
+            folder: None,
+            name: "x".into(),
+            bg: false,
+        };
+        let fx = send(&b, &mut st, 2, worktree);
+        assert!(changes(&fx).is_empty(), "{fx:?}");
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Git(_))),
+            "{want}: {fx:?}"
+        );
+        assert_eq!(
+            replies(&fx),
+            [(ReqId(2), Err(OpError(want.into())))],
+            "{want}"
+        );
+    }
+}
+
+/// A launch given its project keeps it, even where `project_for` would find another: a
+/// worktree session in a subfolder project's folder stays that project's, though the
+/// repository's own project holds the folder too.
+#[test]
+fn an_open_with_a_project_keeps_it() {
+    let (b, mut st) = typical();
+    let mono = b.home.join("work/mono");
+    let mut ids = Vec::new();
+    for (name, path) in [("Mono", mono.clone()), ("Pkg", mono.join("packages/a"))] {
+        let add = Op::ProjectAdd {
+            name: name.into(),
+            path,
+            summary: None,
+        };
+        assert!(matches!(
+            replies(&send(&b, &mut st, 1, add)).as_slice(),
+            [(_, Ok(_))]
+        ));
+        ids.push(st.projects().find(|p| p.name == name).unwrap().id);
+    }
+    let worktree = Op::WorktreeNew {
+        project: Some("Pkg".into()),
+        folder: None,
+        name: "x".into(),
+        bg: false,
+    };
+    let fx = send(&b, &mut st, 2, worktree);
+    let job = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::Git(ask) => Some(ask.job),
+            _ => None,
+        })
+        .expect("a git job");
+    let path = mono.join(".claude/worktrees/x");
+    let made = moa_core::worktree::Made {
+        main: mono.clone(),
+        path: path.clone(),
+        branch: "x".into(),
+        base_ref: "main".into(),
+        base_commit: "abc".into(),
+        fetch: moa_core::worktree::Fetch::NoRemote,
+        but: None,
+    };
+    let done = moa_core::worktree::GitDone {
+        job,
+        result: Ok(made),
+    };
+    let fx = handle_checked(&mut st, Input::Git(done), b.now());
+    let (id, _) = the_open(&fx);
+    let s = st.session(id).unwrap();
+    let cwd = path.join("packages/a");
+    assert_eq!(s.cwd.as_deref(), Some(cwd.to_str().unwrap()));
+    assert_eq!(s.project_id, Some(ids[1]));
+}

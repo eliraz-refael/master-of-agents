@@ -521,3 +521,75 @@ async fn the_daemon_scans_the_claude_stores_at_start_and_every_30s() {
         .await
         .expect("the core stops");
 }
+
+/// The daemon runs the core's git jobs off its task: the drain hands an `Effect::Git` to the
+/// jobs, and the job's answer comes back as one `Input::Git`, with the job's number, which the
+/// core steps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_runs_a_git_job_and_hands_back_its_answer() {
+    use moa_core::effect::Effect;
+    use moa_core::worktree::{GitAsk, GitDone, Refusal};
+
+    let brain = TypicalBrain::new();
+    let time = FakeTime::new(brain.now().wall);
+    let (link, _commands) = mpsc::unbounded_channel();
+    let core = timeout(
+        PATIENCE,
+        CoreHandle::start_inner(
+            options(&brain, &time, None),
+            brain.store(),
+            vec![],
+            Some(link),
+            None,
+            0,
+        ),
+    )
+    .await
+    .expect("the core starts in time")
+    .expect("the core starts");
+
+    let effect = Effect::Git(GitAsk {
+        job: 7,
+        folder: PathBuf::from("/w"),
+        branch: "x".into(),
+    });
+    assert!(effect.runs_at_once());
+    // The answer goes to this inbox instead of the core's, to be read here.
+    let (answers, mut heard) = mpsc::unbounded_channel();
+    let to = answers.downgrade();
+    let sent = core.inbox.send(Item::OnCore(Box::new(move |core| {
+        core.gits = git::Gits::with(|ask| Err(Refusal::BranchTaken(ask.branch.clone())));
+        core.inbox = to;
+        core.run_now(effect);
+    })));
+    assert!(sent.is_ok());
+    let answer = timeout(PATIENCE, heard.recv())
+        .await
+        .expect("an answer in time")
+        .expect("the channel stays");
+    let Item::Input(Input::Git(done)) = answer else {
+        panic!("the answer is an Input::Git");
+    };
+    let want = GitDone {
+        job: 7,
+        result: Err(Refusal::BranchTaken("x".into())),
+    };
+    assert_eq!(done, want);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(heard.try_recv().is_err(), "one answer");
+
+    // The core steps it.
+    assert!(core.inbox.send(Item::Input(Input::Git(done))).is_ok());
+    timeout(PATIENCE, core.barrier())
+        .await
+        .expect("the barrier answers");
+    let gits = lock(&core.stats.stepped)
+        .iter()
+        .filter(|k| **k == "Git")
+        .count();
+    assert_eq!(gits, 1);
+    drop(answers);
+    timeout(PATIENCE, core.stop())
+        .await
+        .expect("the core stops");
+}

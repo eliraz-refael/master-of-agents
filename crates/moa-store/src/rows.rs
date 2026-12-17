@@ -38,6 +38,7 @@ const R_ASK_TARGET: &str = "a session isn't moa or a session id; loaded as none"
 const R_ASK_STATUS: &str = "status isn't a known one; loaded as failed";
 const R_THREAD_KIND: &str = "kind isn't a known one; loaded as manual";
 const R_OPENED_BY: &str = "opened_by isn't a known one; loaded as found";
+const R_CREATED_BY: &str = "created_by isn't a known one; loaded as you";
 const R_BAD_KEY: &str = "key isn't usable; row not loaded";
 const R_HISTORY_KIND: &str = "kind isn't a known one; row not loaded";
 
@@ -569,6 +570,41 @@ pub(crate) fn terminal(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Terminal {
     t
 }
 
+pub(crate) const WORKSPACES: &[&str] = &[
+    "id",
+    "path",
+    "repo",
+    "branch",
+    "base_ref",
+    "base_commit",
+    "created_by",
+    "project_id",
+    "session_id",
+    "created_at",
+];
+
+pub(crate) fn workspace(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Workspace {
+    let mut f = Flags::new(r);
+    let w = Workspace {
+        id: WorkspaceId(r.int("id").unwrap_or(0)),
+        path: txt_or_empty(r, "path"),
+        repo: txt_or_empty(r, "repo"),
+        branch: txt_or_empty(r, "branch"),
+        base_ref: txt_or_empty(r, "base_ref"),
+        base_commit: txt_or_empty(r, "base_commit"),
+        created_by: f.closed(
+            r.text_cow("created_by").as_deref(),
+            CreatedBy::You,
+            R_CREATED_BY,
+        ),
+        project_id: project_ref(r, "project_id"),
+        session_id: f.session(r.text_cow("session_id").as_deref()),
+        created_at: ms(r, "created_at"),
+    };
+    f.finish(notes, || Change::Workspace(w.clone()));
+    w
+}
+
 pub(crate) const SPIKE_PANES: &[&str] = &["session_id", "pane_id", "tmux", "imported_at"];
 
 pub(crate) fn spike_pane(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Option<SpikePane> {
@@ -1083,6 +1119,21 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     t.command,
                     t.command_since.0,
                     ms_n(t.closed_at)
+                ])?;
+        }
+        Change::Workspace(w) => {
+            tx.prepare_cached(&upsert("workspaces", WORKSPACES, &["id"]))?
+                .execute(params![
+                    w.id.0,
+                    w.path,
+                    w.repo,
+                    w.branch,
+                    w.base_ref,
+                    w.base_commit,
+                    w.created_by.as_str(),
+                    w.project_id.map(|p| p.0),
+                    w.session_id.map(|s| s.to_string()),
+                    w.created_at.0
                 ])?;
         }
         Change::TaskEvent(e) => {

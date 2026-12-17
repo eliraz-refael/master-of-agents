@@ -16,16 +16,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use moa_core::upgrade::Why;
-use moa_platform::child::Reaper;
-use moa_platform::{Spawner, build_id_of, exe_chain, kill_term};
-use tokio::io::AsyncReadExt as _;
-use tokio::process::ChildStdout;
+use moa_platform::child::run_within;
+use moa_platform::{Spawner, build_id_of, exe_chain};
 
 use crate::core_task::CoreHandle;
 use crate::settled::Settled;
 
 /// The most of the new program's answer that is read.
-const PROBE_MAX: u64 = 256;
+const PROBE_MAX: usize = 256;
 
 /// How long a new program has to say its build: `first`, and, when it said nothing in that
 /// time, `again`, asked once more at once (a first launch can be slow: a large program, a
@@ -147,28 +145,7 @@ async fn probe(exe: &Path, want: &str, limit: Duration) -> Said {
 /// What `exe build-id` printed; `None` when it took longer than `limit` (it is stopped).
 async fn said(exe: &Path, limit: Duration) -> io::Result<Option<String>> {
     let mut cmd = Command::new(exe);
-    cmd.arg("build-id")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = Spawner.spawn(&mut cmd)?;
-    let stdout = child.stdout.take();
-    let reaper = Reaper::watch(child, || {});
-    let Some(stdout) = stdout else {
-        return Ok(None);
-    };
-    let mut stdout = ChildStdout::from_std(stdout)?.take(PROBE_MAX);
-    let answer = async {
-        let mut out = String::new();
-        let read = stdout.read_to_string(&mut out).await;
-        reaper.exited().await;
-        read.map(|_| out)
-    };
-    match tokio::time::timeout(limit, answer).await {
-        Ok(out) => out.map(Some),
-        Err(_) => {
-            reaper.kill_unless_exited(kill_term);
-            Ok(None)
-        }
-    }
+    cmd.arg("build-id").stdin(Stdio::null());
+    let ran = run_within(&Spawner, &mut cmd, limit, PROBE_MAX).await?;
+    Ok(ran.map(|ran| String::from_utf8_lossy(&ran.stdout).into_owned()))
 }

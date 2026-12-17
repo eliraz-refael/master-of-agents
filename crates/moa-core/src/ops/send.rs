@@ -213,6 +213,7 @@ fn send_new(
         title: None,
         group: None,
         prompt: Some(sent.text),
+        project: None,
     };
     let (id, window) = launch::open(state, tx, now, &args)?;
     state.tmux.wait_open(
@@ -223,6 +224,7 @@ fn send_new(
             focus: false,
             waiters: Vec::new(),
             launched_at: tx.wall,
+            said: None,
         },
     );
     tx.after(window);

@@ -470,6 +470,12 @@ fn op_methods_match_the_variants() {
             id: Some("c".into()),
         },
         Op::SessionRestart { q: "q".into() },
+        Op::WorktreeNew {
+            project: None,
+            folder: Some("/x".into()),
+            name: "n".into(),
+            bg: true,
+        },
         Op::TermOpen {
             path: "/x".into(),
             title: Some("t".into()),
@@ -627,6 +633,7 @@ const WRITES: &[&str] = &[
     "session.sleep",
     "session.adopt",
     "session.restart",
+    "worktree.new",
     "term.name",
     "term.note",
     "term.close",
