@@ -1046,3 +1046,43 @@ fn moa_cant_save_when_git_answers_names_the_worktree() {
         .collect();
     assert_eq!(logs, ["the record of git job 1 was not saved"]);
 }
+
+/// A worktree made where moa made one before (removed since): the store keeps one row a
+/// folder, so the new record takes the old one's id and replaces it.
+#[test]
+fn a_folder_used_again_replaces_its_record() {
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 3, by_project("Lantern")));
+    let first = made(&lantern(&b), "toast-width");
+    let before = the_workspace(&answer(&b, &mut st, ask.job, Ok(first.clone())));
+
+    let ask = the_git(&send(&b, &mut st, 4, by_project("Lantern")));
+    let again = Made {
+        base_commit: "4567cdef".into(),
+        ..first
+    };
+    let fx = answer(&b, &mut st, ask.job, Ok(again));
+    let (id, _) = the_open(&fx);
+    let after = the_workspace(&fx);
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.path, before.path);
+    assert_eq!(after.base_commit, "4567cdef");
+    assert_eq!(after.session_id, Some(id));
+    assert_eq!(st.workspaces().count(), 1);
+}
+
+/// An upgrade wanted while git runs waits for git's answer: the next image would never hear
+/// it, and the worktree would be left unrecorded, with no session.
+#[test]
+fn an_upgrade_waits_for_the_git_job() {
+    let execs = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::Exec)).count();
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 3, by_project("Lantern")));
+    let wanted = Input::Upgrade(moa_core::upgrade::Why::Rebuilt);
+    let fx = handle_checked(&mut st, wanted, b.now());
+    assert_eq!(execs(&fx), 0, "{fx:?}");
+
+    let fx = answer(&b, &mut st, ask.job, Err(Refusal::NoGit));
+    assert_eq!(replies(&fx).len(), 1, "{fx:?}");
+    assert_eq!(execs(&fx), 1, "{fx:?}");
+}

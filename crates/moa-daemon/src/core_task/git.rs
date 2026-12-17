@@ -278,8 +278,9 @@ async fn after_a_failed_add(
     }
 }
 
-/// Origin's main branch: what `origin/HEAD` names, else `origin/main` or `origin/master`,
-/// whichever there is.
+/// Origin's main branch: what `origin/HEAD` names, when that branch is there (after origin
+/// renames its main branch, `origin/HEAD` goes on naming the old one, which a prune removes);
+/// else `origin/main` or `origin/master`, whichever there is.
 async fn origins_main(git: &Git, exe: &Path, main: &Path) -> Result<String, Refusal> {
     let head = [
         "symbolic-ref",
@@ -290,7 +291,11 @@ async fn origins_main(git: &Git, exe: &Path, main: &Path) -> Result<String, Refu
     if let Said::Yes(start) = git.ask(exe, main, &head).await?
         && !start.is_empty()
     {
-        return Ok(start);
+        let commit = format!("{start}^{{commit}}");
+        let there = ["rev-parse", "--verify", "--quiet", &commit];
+        if git.ask(exe, main, &there).await?.yes() {
+            return Ok(start);
+        }
     }
     for name in ["main", "master"] {
         if git
@@ -623,6 +628,25 @@ mod tests {
         // That failed fetch emptied FETCH_HEAD: it no longer says when git last fetched.
         assert_eq!(fs::metadata(&fetch_head).unwrap().len(), 0);
         assert_eq!(made_fetch(&main, "d").await, Fetch::Stale { last: None });
+    }
+
+    /// Origin renamed its main branch and the old one was pruned: `origin/HEAD` still names
+    /// it. The worktree starts from the `origin/main` that is there.
+    #[tokio::test]
+    async fn an_origin_head_naming_a_branch_that_is_gone_is_passed_over() {
+        let root = root();
+        let (_, main) = cloned(root.path());
+        git(
+            &main,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        let made = made(&main, "x").await;
+        assert_eq!(made.base_ref, "origin/main");
+        assert_eq!(made.base_commit, commit_of(&main, "origin/main"));
     }
 
     async fn made_fetch(main: &Path, branch: &str) -> Fetch {

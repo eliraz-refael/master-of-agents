@@ -276,6 +276,12 @@ pub(crate) fn run(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     if state.central.busy() || state.central.restarting.is_some() {
         return;
     }
+    // A git job's answer comes to this image only: the next would never record the worktree
+    // it made, nor open its session. Each job ends within its limits, and its answer is an
+    // input, so the exec goes out at that input's end.
+    if !state.worktree_jobs.is_empty() {
+        return;
+    }
     state.upgrade = Some(Want { sent: true, ..want });
     fold_in(fx, asks::answer_all_waiting(state));
     let waited = (now.wall.0 - want.since.0).max(0) / 1_000;

@@ -187,9 +187,16 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
         project,
     };
     let opened = open(state, &mut tx, now, &asked);
+    // The store keeps one row a folder. A folder moa made a worktree in before (removed since,
+    // or git would have refused it) keeps its row's id, and the new worktree replaces it.
+    let path = made.path.display().to_string();
+    let id = match state.workspaces().find(|w| w.path == path) {
+        Some(before) => before.id,
+        None => WorkspaceId(tx.next_id(state, Table::Workspace)),
+    };
     let record = Workspace {
-        id: WorkspaceId(tx.next_id(state, Table::Workspace)),
-        path: made.path.display().to_string(),
+        id,
+        path,
         repo: made.main.display().to_string(),
         branch: made.branch.clone(),
         base_ref: made.base_ref.clone(),
@@ -202,8 +209,9 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
     let mut fx = Vec::new();
     // The session (and a new project) went into `tx` first; the record, which names the
     // session, follows it into the same `Tx`, and the store saves them together. Its commit
-    // can't fail alone: its id is fresh, so it is never an unknown row, and a write refusal at
-    // this moment was looked for above and would already have refused the session's commit.
+    // fails alone only for a row it replaces that this build can't read (an unknown row): a
+    // fresh id is never one, and a write refusal at this moment was looked for above and would
+    // already have refused the session's commit.
     if tx.commit(state, vec![Change::Workspace(record)]).is_err() {
         fx.push(not_recorded(done.job));
     }
