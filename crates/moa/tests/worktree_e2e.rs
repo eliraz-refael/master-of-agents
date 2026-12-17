@@ -9,7 +9,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use moa_testkit::{FakeStep, git, git_repo, wait_for, write_script};
+use moa_testkit::{FakeStep, fake_claude, git, git_repo, wait_for, write_script};
 use serde_json::Value;
 
 use common::screen::Screen;
@@ -20,6 +20,12 @@ const TITLE: &str = "⑂ new worktree";
 
 /// What the popup draws on its name line's hint while it can be typed in.
 const READY: &str = "↵ create · tab project · esc cancel";
+
+/// The name line's hint while the popup has accounts to step through.
+const READY_ACCOUNTS: &str = "↵ create · tab project · ⇧tab account · esc cancel";
+
+/// What the terminal sends for Shift-Tab.
+const SHIFT_TAB: &[u8] = b"\x1b[Z";
 
 /// `<root>/work/<name>`: a repository on `main` whose one commit holds fake-claude's script
 /// (its start hook, then it hangs), so a session in any worktree of it starts and stays, as
@@ -486,4 +492,36 @@ fn ctrl_a_w_from_a_session_in_a_worktree_stays_in_the_project() {
         "made inside the first"
     );
     before.unchanged("the first worktree changed");
+}
+
+/// With two accounts that can open sessions there, the popup shows the account moa would
+/// pick, Shift-Tab steps to the other, and the worktree's session opens under the one shown.
+#[test]
+fn shift_tab_chooses_the_account_the_session_opens_under() {
+    let more = format!(
+        "\n[accounts.acct-b]\nkind = \"claude\"\nstore = \"~/.claude-b\"\nlauncher = \"{}\"\n",
+        fake_claude().display()
+    );
+    let r = rig_with(TERM_SIZE, &more);
+    std::fs::create_dir_all(r.tb.root().join(".claude-b")).unwrap();
+    let main = lantern(&r);
+    // Lantern's first session is under acct-a, the brain's account: the rule's pick.
+    let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
+    to_tab(&r, &first.id);
+
+    popup_opens(
+        &r,
+        || r.key("w"),
+        &["project › lantern", "account › acct-a", READY_ACCOUNTS],
+    );
+    r.term.press(SHIFT_TAB);
+    popup_says(&r, &["account › acct-b"]);
+    name_typed(&r, "other account", "other-account");
+    r.term.press(ENTER);
+    popup_goes(&r);
+
+    let (id, cwd) = session_titled(&r, "other-account");
+    is_worktree_on(&main, &cwd, "other-account");
+    assert_eq!(ls_row(&r.tb, &id).unwrap()["account"], "acct-b");
+    assert_eq!(ls_row(&r.tb, &first.id).unwrap()["account"], "acct-a");
 }

@@ -60,6 +60,7 @@ fn by_project(name: &str) -> Op {
         folder: None,
         name: "toast-width".into(),
         bg: false,
+        account: None,
     }
 }
 
@@ -69,6 +70,7 @@ fn by_folder(folder: PathBuf) -> Op {
         folder: Some(folder),
         name: "toast-width".into(),
         bg: false,
+        account: None,
     }
 }
 
@@ -199,6 +201,7 @@ fn a_bad_name_an_unknown_project_and_a_folder_outside_the_brain_are_refused_at_o
         folder: None,
         name: name.into(),
         bg: false,
+        account: None,
     };
     assert_eq!(refused(&b, &mut st, named("  ")), "a worktree needs a name");
     assert_eq!(
@@ -231,6 +234,7 @@ fn a_bad_name_an_unknown_project_and_a_folder_outside_the_brain_are_refused_at_o
         folder: None,
         name: "x".into(),
         bg: false,
+        account: None,
     };
     assert_eq!(
         refused(&b, &mut st, neither),
@@ -241,6 +245,7 @@ fn a_bad_name_an_unknown_project_and_a_folder_outside_the_brain_are_refused_at_o
         folder: Some(lantern(&b)),
         name: "x".into(),
         bg: false,
+        account: None,
     };
     assert_eq!(
         refused(&b, &mut st, both),
@@ -259,6 +264,7 @@ fn a_name_starting_with_a_dash_never_reaches_git() {
             folder: None,
             name: name.into(),
             bg: false,
+            account: None,
         };
         let fx = send(&b, &mut st, 1, op);
         assert!(gits(&fx).is_empty(), "{name}: {fx:?}");
@@ -982,6 +988,7 @@ fn bg_leaves_the_tab_in_the_background() {
             folder: None,
             name: "toast-width".into(),
             bg,
+            account: None,
         };
         let ask = the_git(&send(&b, &mut st, 1, op));
         let fx = answer(&b, &mut st, ask.job, Ok(made(&lantern(&b), "toast-width")));
@@ -1508,4 +1515,132 @@ fn an_older_session_s_account_is_used_when_the_latest_cant_open() {
         opened_under(&b, &mut st, &ask, &b.home.join("private/kiln")),
         "acct-b"
     );
+}
+
+/// `by_project` with `account` given.
+fn by_project_as(name: &str, account: &str) -> Op {
+    match by_project(name) {
+        Op::WorktreeNew {
+            project,
+            folder,
+            name,
+            bg,
+            ..
+        } => Op::WorktreeNew {
+            project,
+            folder,
+            name,
+            bg,
+            account: Some(account.into()),
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_given_account_beats_the_asker_the_latest_session_and_open_account() {
+    let (b, mut st) = typical_under(&two_with_default());
+    let dir = kiln(&b, &mut st);
+    let asker = session_of(&b, &mut st, "acct-a", &dir, 10);
+    session_of(&b, &mut st, "acct-a", &dir, 20);
+    let caller = CallerInfo {
+        moa_session: Some(asker.to_string()),
+        ..CallerInfo::default()
+    };
+    // Everything the rule looks at says acct-a; acct-b is asked for.
+    let ask = the_git(&send_as(
+        &b,
+        &mut st,
+        caller,
+        by_project_as("Kiln", "acct-b"),
+    ));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-b");
+}
+
+#[test]
+fn a_given_account_open_refuses_is_refused_with_opens_sentence_before_git() {
+    let (b, mut st) = typical_under(DEFAULT_CANT_OPEN_HERE);
+    kiln(&b, &mut st);
+    // acct-a would be taken; acct-d, given, can't work in Kiln's folder.
+    assert_eq!(
+        refused(&b, &mut st, by_project_as("Kiln", "acct-d")),
+        "acct-d can't open sessions in that folder"
+    );
+    assert_eq!(
+        refused(&b, &mut st, by_project_as("Kiln", "acct-nobody")),
+        "there's no account called acct-nobody"
+    );
+}
+
+/// What `worktree.accounts` says for `folder`: its `pick` and its `accounts`.
+fn accounts_at(b: &TypicalBrain, st: &mut State, folder: &Path) -> (Option<String>, Vec<String>) {
+    let op = Op::WorktreeAccounts {
+        folder: folder.to_path_buf(),
+    };
+    let fx = send(b, st, 1, op);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    let answers = replies(&fx);
+    let [(_, Ok(done))] = answers.as_slice() else {
+        panic!("one answer, got {answers:?}");
+    };
+    let pick = done.data["pick"].as_str().map(String::from);
+    let list = done.data["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect();
+    (pick, list)
+}
+
+#[test]
+fn the_accounts_are_the_rules_pick_first_then_the_others_in_config_order() {
+    let (b, mut st) = typical_under(&two_with_default());
+    let dir = kiln(&b, &mut st);
+    // open_account is acct-a, and nothing earlier in the rule applies.
+    let (pick, list) = accounts_at(&b, &mut st, &dir);
+    assert_eq!(pick.as_deref(), Some("acct-a"));
+    assert_eq!(list, ["acct-a", "acct-b"]);
+    // The project's latest session is under acct-b: it is the pick, and comes first.
+    session_of(&b, &mut st, "acct-b", &dir, 10);
+    let (pick, list) = accounts_at(&b, &mut st, &dir);
+    assert_eq!(pick.as_deref(), Some("acct-b"));
+    assert_eq!(list, ["acct-b", "acct-a"]);
+}
+
+#[test]
+fn the_accounts_with_no_pick_are_those_open_would_take() {
+    // Two accounts, no default, no session: the rule refuses, but both could open there.
+    let (b, mut st) = typical_under(TWO_NO_DEFAULT);
+    let dir = kiln(&b, &mut st);
+    let (pick, list) = accounts_at(&b, &mut st, &dir);
+    assert_eq!(pick, None);
+    assert_eq!(list, ["acct-a", "acct-b"]);
+}
+
+#[test]
+fn the_accounts_leave_out_those_that_cant_open_there() {
+    let (b, mut st) = typical_under(DEFAULT_CANT_OPEN_HERE);
+    let dir = kiln(&b, &mut st);
+    // acct-d is the open_account but may only work in Lantern: the rule refuses, and only
+    // acct-a is offered.
+    let (pick, list) = accounts_at(&b, &mut st, &dir);
+    assert_eq!(pick, None);
+    assert_eq!(list, ["acct-a"]);
+    // In Lantern's folder both can open; Lantern's own sessions decide the pick, which leads.
+    let (pick, list) = accounts_at(&b, &mut st, &lantern(&b));
+    assert_eq!(pick.as_deref(), list.first().map(String::as_str));
+    let mut both = list.clone();
+    both.sort();
+    assert_eq!(both, ["acct-a", "acct-d"]);
+}
+
+#[test]
+fn the_accounts_of_a_folder_outside_the_brain_are_refused() {
+    let (b, mut st) = typical();
+    let op = Op::WorktreeAccounts {
+        folder: b.home.join("elsewhere"),
+    };
+    let fx = send(&b, &mut st, 1, op);
+    assert!(matches!(replies(&fx).as_slice(), [(_, Err(_))]), "{fx:?}");
 }

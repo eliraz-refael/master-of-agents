@@ -103,6 +103,7 @@ pub(crate) fn run(
         Op::TermName { target, name } => term::name(state, tx, &target, &name),
         Op::TermNote { target, note } => term::note(state, tx, &target, &note),
         Op::TermTimeout { target, after_ms } => term::timeout(state, tx, now, &target, after_ms),
+        Op::WorktreeAccounts { folder } => worktree::accounts(state, caller, &folder),
         Op::Peers(_) => crate::asks::peers(state, caller, now),
         Op::Asks(_) => crate::asks::list(state, caller, now),
         Op::Conversations { words } => Ok(crate::conversations::list(state, now, &words)),

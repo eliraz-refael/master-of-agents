@@ -18,7 +18,8 @@ use moa_view::line::{Item, Line, Tone};
 use moa_view::panel::{Out, Panel, Screen};
 use moa_view::text;
 use moa_view::views::worktree::{
-    BUSY, BUSY_HINT, CLOSE_HINT, LOOKING, NO_MATCH, NOTHING_FOUND, PICK_HINT, Repos, Start,
+    ACCOUNT_HINT, BUSY, BUSY_HINT, CLOSE_HINT, LOOKING, NO_ACCOUNT, NO_MATCH, NOTHING_FOUND,
+    PICK_HINT, Repos, Start,
 };
 use serde_json::{Value, json};
 
@@ -83,6 +84,8 @@ struct T {
     size: Size,
     /// The tag the last op sent went out under.
     tag: u64,
+    /// The tag the last accounts question went out under.
+    ask_tag: u64,
 }
 
 impl T {
@@ -103,6 +106,7 @@ impl T {
             ctx,
             size: SIZE,
             tag: 0,
+            ask_tag: 100,
         }
     }
 
@@ -113,6 +117,22 @@ impl T {
             self.panel.sent(self.tag);
         }
         outs
+    }
+
+    /// What the loop does after a turn: asks moa the accounts for the folder on the project
+    /// line, when it wants them. The folder asked, if one was.
+    fn asks(&mut self) -> Option<PathBuf> {
+        self.screen();
+        let folder = self.panel.wants_accounts(&self.data)?;
+        self.ask_tag += 1;
+        self.panel.accounts_asked(folder.clone(), self.ask_tag);
+        Some(folder)
+    }
+
+    /// moa answers the last accounts question: the rule's `pick` and the `accounts`.
+    fn accounts(&mut self, pick: Option<&str>, accounts: &[&str]) {
+        let data = json!({ "pick": pick, "accounts": accounts });
+        assert_eq!(self.panel.replied(self.ask_tag, Ok(done("", data))), None);
     }
 
     fn replied(&mut self, result: Result<Done, String>) -> Option<Out> {
@@ -164,6 +184,7 @@ fn request(folder: &str, name: &str) -> Op {
         folder: Some(PathBuf::from(folder)),
         name: name.to_string(),
         bg: false,
+        account: None,
     }
 }
 
@@ -793,4 +814,322 @@ fn the_view_has_its_word_label_and_hint() {
         80,
     );
     assert!(texts(&lines).iter().all(|l| text::width(l) <= 80));
+}
+
+// ---------- choosing the account ----------
+
+/// The form's hint on its name line with accounts to choose between.
+const ACCOUNT_HINT_LINE: &str = "↵ create · tab project · ⇧tab account · esc cancel";
+
+/// The popup on Lantern's folder, its accounts question asked and answered: the rule picks
+/// `pick`, and `list` can open there.
+fn with_accounts(pick: Option<&str>, list: &[&str]) -> T {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    t.accounts(pick, list);
+    t
+}
+
+/// The request Enter sends for `name` from Lantern, naming `account`.
+fn request_as(name: &str, account: Option<&str>) -> Op {
+    match request("/h/private/lantern", name) {
+        Op::WorktreeNew {
+            project,
+            folder,
+            name,
+            bg,
+            ..
+        } => Op::WorktreeNew {
+            project,
+            folder,
+            name,
+            bg,
+            account: account.map(String::from),
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn with_two_choices_the_line_shows_the_pick_and_backtab_steps_and_wraps() {
+    let mut t = with_accounts(Some("acct-b"), &["acct-b", "acct-a"]);
+    assert_eq!(t.head(0), "project › Lantern  ~/private/lantern");
+    assert_eq!(t.head(1), "account › acct-b");
+    assert_eq!(t.head(2), "name    › ");
+    assert!(t.head(3).starts_with('─'));
+    assert_eq!(t.footer(), ACCOUNT_HINT_LINE);
+    assert_eq!(ACCOUNT_HINT, ACCOUNT_HINT_LINE);
+    // The cursor stays on the name line, which moved down a row.
+    assert_eq!(
+        t.screen().cursor.map(|(_, y)| y),
+        t.screen().geometry.head.map(|h| h.y + 2)
+    );
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-a");
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-b");
+    t.key(Key::BackTab);
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", Some("acct-a"))));
+}
+
+#[test]
+fn enter_sends_the_account_shown() {
+    let mut t = with_accounts(Some("acct-b"), &["acct-b", "acct-a"]);
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", Some("acct-b"))));
+    // While it waits the hint is the busy one, and the account line stays.
+    assert_eq!(t.footer(), BUSY_HINT);
+    assert_eq!(t.head(1), "account › acct-b");
+}
+
+#[test]
+fn with_one_choice_or_none_there_is_no_line_no_hint_and_no_account() {
+    for list in [&["acct-a"][..], &[][..]] {
+        let mut t = with_accounts(list.first().copied(), list);
+        assert_eq!(t.head(1), "name    › ", "{list:?}");
+        assert_eq!(t.footer(), NAME_HINT);
+        assert_eq!(t.key(Key::BackTab), Vec::new());
+        assert_eq!(t.head(1), "name    › ");
+        t.typed("x");
+        assert_eq!(t.sent(), Some(request_as("x", None)), "{list:?}");
+    }
+}
+
+#[test]
+fn with_no_pick_the_line_asks_for_a_choice_and_enter_sends_none_until_one_is_made() {
+    let mut t = with_accounts(None, &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), format!("account › {NO_ACCOUNT}"));
+    assert_eq!(t.footer(), ACCOUNT_HINT_LINE);
+    t.typed("x");
+    // Left alone, no account is named: it is the core's rule that refuses, as before. The
+    // request goes out and the popup waits, so the same form is made again from its refusal.
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    assert_eq!(t.replied(Err("no account to open with".into())), None);
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-a");
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-b");
+    assert_eq!(t.sent(), Some(request_as("x", Some("acct-b"))));
+}
+
+#[test]
+fn before_the_answer_there_is_no_line_and_no_account() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    // Asked, not answered: nothing shows, BackTab does nothing, Enter names no account.
+    assert!(t.asks().is_some());
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.footer(), NAME_HINT);
+    t.key(Key::BackTab);
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    // It isn't asked again for the same folder.
+    assert_eq!(t.asks(), None);
+}
+
+#[test]
+fn a_refused_question_leaves_no_line_and_isnt_asked_again() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert!(t.asks().is_some());
+    assert_eq!(t.panel.replied(t.ask_tag, Err("no".into())), None);
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.asks(), None);
+    // Its reply is not the footer's.
+    assert_eq!(t.footer(), NAME_HINT);
+}
+
+#[test]
+fn changing_the_project_resets_the_choice_and_hides_the_old_places_accounts() {
+    let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-b");
+    // Tab, then pick Kite: Lantern's accounts are never shown for Kite.
+    t.key(Key::Tab);
+    t.typed("kite");
+    t.key(Key::Enter);
+    assert_eq!(t.head(0), "project › Kite  ~/private/kite");
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/kite")));
+    t.accounts(Some("acct-c"), &["acct-c", "acct-a"]);
+    assert_eq!(t.head(1), "account › acct-c");
+    // Back to Lantern: asked again, and its choice starts at the rule's pick, not at the
+    // acct-b that was stepped to before.
+    t.key(Key::Tab);
+    t.typed("lantern");
+    t.key(Key::Enter);
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-a");
+}
+
+#[test]
+fn a_late_answer_for_a_folder_left_is_dropped() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert!(t.asks().is_some());
+    let first = t.ask_tag;
+    t.key(Key::Tab);
+    t.typed("kite");
+    t.key(Key::Enter);
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/kite")));
+    // Lantern's answer comes after Kite was asked for: not used, and not the footer's.
+    let late = done(
+        "acct-a, acct-b",
+        json!({"pick": "acct-a", "accounts": ["acct-a", "acct-b"]}),
+    );
+    assert_eq!(t.panel.replied(first, Ok(late)), None);
+    assert_eq!(t.head(1), "name    › ");
+    assert_eq!(t.footer(), NAME_HINT);
+}
+
+#[test]
+fn backtab_in_the_search_and_after_the_request_changes_nothing() {
+    let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    t.key(Key::Tab);
+    t.key(Key::BackTab);
+    assert_eq!(t.footer(), PICK_HINT);
+    t.key(Key::Tab);
+    assert_eq!(t.head(1), "account › acct-a");
+    t.typed("x");
+    assert!(t.sent().is_some());
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-a");
+}
+
+#[test]
+fn the_account_name_is_cleaned_and_every_line_fits() {
+    let mut t = with_accounts(
+        Some("a\u{1b}[31mb\tc"),
+        &["a\u{1b}[31mb\tc", "設計レビューのアカウント"],
+    );
+    for w in [80, 40, 20, 12] {
+        t.size = Size { w, h: 24 };
+        let screen = t.screen();
+        let width = usize::from(screen.geometry.body.w);
+        for line in &screen.head {
+            let text = line.text();
+            assert!(text::width(&text) <= width, "{text:?} at {w}");
+            assert!(!text.chars().any(char::is_control), "{text:?}");
+        }
+    }
+    t.size = SIZE;
+    assert!(t.head(1).starts_with("account › a"));
+    assert!(!t.head(1).contains('\u{1b}'));
+    t.key(Key::BackTab);
+    t.size = Size { w: 20, h: 24 };
+    assert!(t.head(1).contains('…') || text::width(&t.head(1)) <= 20);
+}
+
+#[test]
+fn going_back_to_a_folder_whose_neighbours_answer_is_in_flight_shows_no_old_choice() {
+    let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-b");
+    // Kite is picked and asked for; before it answers, Lantern is picked back.
+    t.key(Key::Tab);
+    t.typed("kite");
+    t.key(Key::Enter);
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/kite")));
+    t.key(Key::Tab);
+    t.typed("lantern");
+    t.key(Key::Enter);
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    // No line, and no account sent, until Lantern's new answer; then its pick, not acct-b.
+    assert_eq!(t.head(1), "name    › ");
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    assert_eq!(t.replied(Err("no".into())), None);
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-a");
+}
+
+#[test]
+fn a_reconnects_answer_keeps_the_stepped_choice_only_for_the_same_accounts() {
+    let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    t.key(Key::BackTab);
+    assert_eq!(t.head(1), "account › acct-b");
+    // The connection drops and comes back: the folder is asked again, and the same list
+    // keeps what was stepped to.
+    t.panel.forget_replies();
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-b");
+    // Other accounts, or the same in another order: the new pick.
+    for (pick, list) in [
+        ("acct-a", ["acct-a", "acct-c"]),
+        ("acct-b", ["acct-b", "acct-a"]),
+    ] {
+        t.panel.forget_replies();
+        assert!(t.asks().is_some());
+        t.accounts(Some(pick), &list);
+        assert_eq!(t.head(1), format!("account › {pick}"), "{list:?}");
+        t.key(Key::BackTab);
+    }
+    // Not stepped to: the new pick, even over the same list.
+    let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    t.panel.forget_replies();
+    assert!(t.asks().is_some());
+    t.accounts(Some("acct-b"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-b");
+}
+
+#[test]
+fn a_short_head_leaves_out_the_account_line_not_the_name_line() {
+    for h in 0..16 {
+        let mut plain = T::new(opened_in("/h/private/lantern"));
+        let mut t = with_accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+        for x in [&mut plain, &mut t] {
+            x.size = Size { w: 60, h };
+        }
+        let (want, got) = (plain.screen(), t.screen());
+        let names = |s: &Screen| s.head.iter().any(|l| l.text().starts_with("name"));
+        assert_eq!(names(&got), names(&want), "name line at height {h}");
+        assert_eq!(got.cursor.is_some(), want.cursor.is_some(), "cursor at {h}");
+        // Shift-Tab still steps, and Enter sends what was stepped to.
+        t.key(Key::BackTab);
+        t.typed("x");
+        assert_eq!(t.sent(), Some(request_as("x", Some("acct-b"))), "at {h}");
+    }
+}
+
+#[test]
+fn an_answer_that_comes_while_the_request_is_out_changes_nothing() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert!(t.asks().is_some());
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "name    › x");
+    assert_eq!(t.footer(), BUSY_HINT);
+    // It isn't asked again while the create is out.
+    assert_eq!(t.asks(), None);
+    // The refusal frees the form, still without a line.
+    assert_eq!(t.replied(Err("no".into())), None);
+    assert_eq!(t.head(1), "name    › x");
+    // The answer that was dropped is asked for again, so the accounts can still be chosen.
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-a");
+}
+
+#[test]
+fn a_question_left_unanswered_by_a_reconnect_takes_no_later_reply() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert!(t.asks().is_some());
+    let question = t.ask_tag;
+    // The connection is replaced: its tags start again, and the create goes out under the
+    // number the unanswered question had.
+    t.panel.forget_replies();
+    t.tag = question - 1;
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    assert_eq!(t.tag, question);
+    // Its reply is the create's: the form leaves its wait and shows the refusal.
+    assert_eq!(t.replied(Err("git said no".into())), None);
+    assert_eq!(t.footer(), NAME_HINT);
+    assert!(
+        t.body().iter().any(|l| l.contains("git said no")),
+        "{:?}",
+        t.body()
+    );
 }

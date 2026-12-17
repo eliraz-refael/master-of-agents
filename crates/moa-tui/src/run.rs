@@ -1156,7 +1156,7 @@ impl Loop {
             // Every panel hears it: it shows a while, dim, and goes (its deadline wakes us).
             LiveMsg::Event(CoreEvent::Ui { text }) => self.panel.event(&text, now()),
             LiveMsg::Reply { tag, result } => {
-                if !self.asked.remove(&tag) {
+                if !self.asked.remove(&tag) && !self.panel.awaits_accounts(tag) {
                     return false;
                 }
                 let out = self.panel.replied(tag, result);
@@ -1349,6 +1349,24 @@ impl Loop {
         }
     }
 
+    /// Asks the daemon which accounts can open a session under the folder on the new-worktree
+    /// popup's project line, once for each folder it comes to: the popup shows the answer
+    /// as its account line. Its reply is the panel's to take, not the footer's.
+    fn ask_accounts(&mut self) {
+        let Link::Up { live, .. } = &mut self.link else {
+            return;
+        };
+        let Some(folder) = self.panel.wants_accounts(&self.data) else {
+            return;
+        };
+        let tag = live.send(Op::WorktreeAccounts {
+            folder: folder.clone(),
+        });
+        // Not in `asked`: a close doesn't wait for this answer ([`Loop::act`]); the panel
+        // takes it if it comes in time ([`Loop::take`]).
+        self.panel.accounts_asked(folder, tag);
+    }
+
     /// Draws the panel once, then sets the tick and the deadline from what it showed.
     fn draw<B: Backend>(&mut self, term: &mut Terminal<B>) -> Result<(), Fault>
     where
@@ -1425,6 +1443,7 @@ impl Loop {
             self.draw(term)?;
         }
         self.tell_here();
+        self.ask_accounts();
         self.note_view();
         Ok(false)
     }
@@ -2758,6 +2777,69 @@ mod tests {
         assert!(mismatched, "it was never another build");
         assert!(linked.is_ok(), "never linked: {:?}", lp.link_line());
         assert_eq!(lp.link_line(), None);
+    }
+
+    /// The new-worktree popup's loop asks the daemon for the accounts that can open a session
+    /// in the folder on its project line: once for each folder, and only with the link up.
+    #[tokio::test]
+    async fn the_worktree_popup_asks_the_accounts_once_for_each_folder() {
+        let (_dir, client, mut heard) = scripted_daemon(false);
+        let mut lp = looped(Some(View::Worktree), false);
+        lp.opts.once = true;
+        lp.opts.start = Start {
+            folder: Some("/h/private/lantern".into()),
+            project: None,
+        };
+        let opts = lp.opts.clone();
+        let mut lp = Loop::new(opts, lp.theme, SIZE);
+        lp.data = moa_view::fixture::lantern().0;
+        let ctx = lp.ctx();
+        // The form decides its project line when it is drawn.
+        lp.panel.screen(&lp.data, &ctx, SIZE);
+        // Link down: nothing is asked.
+        lp.ask_accounts();
+        assert!(lp.panel.wants_accounts(&lp.data).is_some());
+        let topics = super::topics(View::Worktree, true);
+        let Ok(linked) =
+            super::connect(client, super::once_ops(View::Worktree), topics, None).await
+        else {
+            panic!("the connect failed");
+        };
+        lp.link = Link::Up {
+            live: linked.live,
+            key: linked.key,
+        };
+        lp.ask_accounts();
+        assert_eq!(lp.panel.wants_accounts(&lp.data), None, "asked");
+        // The question holds nothing up: the popup closes at once, answered or not.
+        assert!(lp.asked.is_empty());
+        assert!(
+            lp.act(vec![Out::Close]),
+            "Esc waits for the accounts' answer"
+        );
+        assert!(lp.close_by.is_none());
+        let want = Op::WorktreeAccounts {
+            folder: "/h/private/lantern".into(),
+        };
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(op) = heard.ops.recv().await {
+                if op == want {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(sent, Ok(true), "moa never heard the question");
+        // Its reply still reaches the panel, though nothing waits for it.
+        let Link::Up { live, .. } = &mut lp.link else {
+            panic!("not up");
+        };
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), live.recv())
+            .await
+            .expect("no reply");
+        assert!(matches!(reply, LiveMsg::Reply { .. }), "{reply:?}");
+        assert!(lp.take(reply), "the answer redraws");
     }
 
     /// The new-worktree popup's loop walks for repositories once the brain and the projects

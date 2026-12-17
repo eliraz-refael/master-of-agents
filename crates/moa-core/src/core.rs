@@ -655,6 +655,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                     folder,
                     name,
                     bg,
+                    account,
                 },
         } => {
             let caller = state.caller(&caller);
@@ -662,6 +663,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
                 project,
                 folder,
                 name,
+                account,
                 focus: !bg,
             };
             ops::worktree::new(state, now, &caller, args, Tell::Reply(conn, req))

@@ -18,7 +18,7 @@ use crate::change::Change;
 use crate::core::{Tx, cant_save, cant_save_now, post_commit};
 use crate::effect::Effect;
 use crate::model::{CreatedBy, ProjectId, Session, Workspace, WorkspaceId};
-use crate::op::{ConnId, OpError};
+use crate::op::{ConnId, Done, OpError};
 use crate::state::{Caller, State, Table};
 use crate::tmux::link::Said;
 use crate::worktree::{
@@ -28,11 +28,17 @@ use crate::worktree::{
 
 const NEEDS_ONE: &str = "worktree new needs a project or a folder";
 
+/// The branch the accounts' checks use before one is typed: they look at the folder the
+/// worktree goes under, which no branch name changes.
+const STAND_IN: &str = "new-worktree";
+
 /// What `worktree.new` was asked.
 pub(crate) struct NewArgs {
     pub project: Option<String>,
     pub folder: Option<PathBuf>,
     pub name: String,
+    /// The account the user chose; none leaves it to [`account_for`].
+    pub account: Option<String>,
     /// The tab comes to the screen once it is bound (not `bg`).
     pub focus: bool,
 }
@@ -103,35 +109,8 @@ fn checked(
 ) -> Result<(Option<ProjectId>, PathBuf, String, String), OpError> {
     // git takes the branch as an argument: only a name `branch_name` accepted goes to it.
     let branch = branch_name(&args.name).map_err(OpError)?;
-    let (project, folder) = match (&args.project, &args.folder) {
-        (Some(name), None) => {
-            let p = projects::matching(state, name)?;
-            let dir = state
-                .project_dir(p.id)
-                .ok_or_else(|| OpError(format!("no folder for {}", p.name)))?;
-            (Some(p.id), dir.to_path_buf())
-        }
-        // git is asked from the folder itself. A folder inside one of the repository's
-        // worktrees has the project of the same folder in the main checkout, unless a
-        // project is registered at that worktree ([`project_of`]).
-        (None, Some(folder)) => {
-            let folder = (state.deps().canonical)(folder);
-            let project = project_of(&projects::project_folders(state), &folder);
-            (project, folder)
-        }
-        _ => return Err(OpError(NEEDS_ONE.into())),
-    };
-    // git makes the worktree under the repository's main checkout, and the session opens in
-    // it: the checks are on the worktree's folder and that main checkout, found as far as the
-    // core can tell ([`main_checkout`]). Without one, they are on the folder asked from, and
-    // git says the rest.
-    let mapped = in_main(&folder);
-    let main = main_checkout(&mapped, state.deps().is_dir);
-    if project.is_none() {
-        // It will become a project, for its main checkout: one this brain may make.
-        projects::folder(state, main.as_deref().unwrap_or(&mapped))?;
-    }
-    let opens_in = main.map_or_else(|| folder.clone(), |m| worktree_dir(&m, &branch));
+    let (project, folder) = place(state, args.project.as_deref(), args.folder.as_deref())?;
+    let opens_in = opens_in(state, project, &folder, &branch)?;
     let asked = OpenArgs {
         path: &opens_in,
         account: None,
@@ -140,11 +119,113 @@ fn checked(
         prompt: None,
         project,
     };
-    let account = account_for(state, caller, &asked)?;
+    let account = match args.account.as_deref() {
+        // The user's pick: `open`'s checks for it alone decide, and its refusal is told.
+        Some(given) => {
+            check_open(
+                state,
+                &OpenArgs {
+                    account: Some(given),
+                    ..asked
+                },
+            )?;
+            given.to_string()
+        }
+        None => account_for(state, caller, &asked)?,
+    };
     if let Some(refused) = cant_save(state, now.wall) {
         return Err(refused);
     }
     Ok((project, folder, branch, account))
+}
+
+/// The repository asked for: its project (none when the repository is to become one) and the
+/// folder git is asked from (canonical).
+fn place(
+    state: &State,
+    project: Option<&str>,
+    folder: Option<&Path>,
+) -> Result<(Option<ProjectId>, PathBuf), OpError> {
+    match (project, folder) {
+        (Some(name), None) => {
+            let p = projects::matching(state, name)?;
+            let dir = state
+                .project_dir(p.id)
+                .ok_or_else(|| OpError(format!("no folder for {}", p.name)))?;
+            Ok((Some(p.id), dir.to_path_buf()))
+        }
+        // git is asked from the folder itself. A folder inside one of the repository's
+        // worktrees has the project of the same folder in the main checkout, unless a
+        // project is registered at that worktree ([`project_of`]).
+        (None, Some(folder)) => {
+            let folder = (state.deps().canonical)(folder);
+            let project = project_of(&projects::project_folders(state), &folder);
+            Ok((project, folder))
+        }
+        _ => Err(OpError(NEEDS_ONE.into())),
+    }
+}
+
+/// The folder the session opens in, for the checks that come before git: git makes the
+/// worktree under the repository's main checkout, found as far as the core can tell
+/// ([`main_checkout`]). Without one, it is the folder asked from, and git says the rest.
+/// Refused when the repository would become a project this brain may not make.
+fn opens_in(
+    state: &State,
+    project: Option<ProjectId>,
+    folder: &Path,
+    branch: &str,
+) -> Result<PathBuf, OpError> {
+    let mapped = in_main(folder);
+    let main = main_checkout(&mapped, state.deps().is_dir);
+    if project.is_none() {
+        // It will become a project, for its main checkout: one this brain may make.
+        projects::folder(state, main.as_deref().unwrap_or(&mapped))?;
+    }
+    Ok(main.map_or_else(|| folder.to_path_buf(), |m| worktree_dir(&m, branch)))
+}
+
+/// Whether `open` would take `asked` under account `name`.
+fn takes(state: &State, asked: &OpenArgs, name: &str) -> bool {
+    let named = OpenArgs {
+        account: Some(name),
+        ..*asked
+    };
+    check_open(state, &named).is_ok()
+}
+
+/// The accounts `open` would take for `asked`, in the config's order.
+fn eligible(state: &State, asked: &OpenArgs) -> Vec<String> {
+    let names = state.config().accounts.keys().map(|n| n.to_string());
+    names.filter(|n| takes(state, asked, n)).collect()
+}
+
+/// `worktree.accounts`: what the new-worktree popup offers for the repository at `folder`.
+/// The data's `pick` is the account [`account_for`] gives (null when it refuses); its
+/// `accounts` are that one first, then the others `open` would take, in the config's order.
+/// The branch isn't known yet: the checks don't depend on it, so a stand-in is used.
+pub(crate) fn accounts(state: &State, caller: &Caller, folder: &Path) -> Result<Done, OpError> {
+    let (project, folder) = place(state, None, Some(folder))?;
+    let opens_in = opens_in(state, project, &folder, STAND_IN)?;
+    let asked = OpenArgs {
+        path: &opens_in,
+        account: None,
+        title: None,
+        group: None,
+        prompt: None,
+        project,
+    };
+    let pick = account_for(state, caller, &asked).ok();
+    let mut accounts: Vec<String> = pick.iter().cloned().collect();
+    accounts.extend(
+        eligible(state, &asked)
+            .into_iter()
+            .filter(|n| Some(n) != pick.as_ref()),
+    );
+    Ok(Done {
+        text: accounts.join(", "),
+        data: json!({ "pick": pick, "accounts": accounts }),
+    })
 }
 
 /// The account the session opens under, the first of these that `open` would take for
@@ -155,16 +236,7 @@ fn checked(
 /// over. A named `open_account` that `open` refuses is not: its refusal is `open`'s. With
 /// none, the refusal is `open`'s own for no account given.
 fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<String, OpError> {
-    let takes = |name: &str| {
-        check_open(
-            state,
-            &OpenArgs {
-                account: Some(name),
-                ..*asked
-            },
-        )
-        .is_ok()
-    };
+    let takes = |name: &str| takes(state, asked, name);
     let asker = match caller {
         Caller::Session(id, _) => state.session(*id).and_then(|s| s.account.clone()),
         _ => None,
@@ -190,13 +262,8 @@ fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<Strin
     // Only when the brain names none: a named one that `open` refuses is a mistake in
     // moa.toml, and is told as `open` tells it.
     if unset {
-        let mut eligible = state
-            .config()
-            .accounts
-            .keys()
-            .map(|n| n.to_string())
-            .filter(|n| takes(n));
-        if let (Some(only), None) = (eligible.next(), eligible.next()) {
+        let mut only = eligible(state, asked).into_iter();
+        if let (Some(only), None) = (only.next(), only.next()) {
             return Ok(only);
         }
     }

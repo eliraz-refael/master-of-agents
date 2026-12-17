@@ -14,7 +14,7 @@ use crate::data::Data;
 use crate::keys::Key;
 use crate::line::Item;
 use crate::list::ListState;
-use crate::views::worktree::{Chosen, Repos, Start};
+use crate::views::worktree::{Accounts, Chosen, Repos, Start};
 
 impl Panel {
     /// Where the new-worktree popup opened: its project line is decided from it once the
@@ -29,6 +29,106 @@ impl Panel {
     /// under the project's repository from now on.
     pub fn set_repos(&mut self, repos: Repos) {
         self.ui.worktree.repos = Some(repos);
+    }
+
+    /// The folder to ask moa the accounts for (`worktree.accounts`): the one on the project
+    /// line, once it is there and isn't the folder last asked for. None while the request
+    /// waits or an answer shows.
+    pub fn wants_accounts(&self, data: &Data) -> Option<PathBuf> {
+        let form = &self.ui.worktree;
+        if self.view != super::View::Worktree || form.busy || form.done.is_some() {
+            return None;
+        }
+        let folder = form.folder(data)?;
+        (form.asked.as_deref() != Some(folder)).then(|| folder.to_path_buf())
+    }
+
+    /// The question for `folder`'s accounts went out under `tag`: its reply is taken by
+    /// [`Panel::replied`], and what the form held for another folder stays hidden meanwhile.
+    pub fn accounts_asked(&mut self, folder: PathBuf, tag: u64) {
+        let form = &mut self.ui.worktree;
+        // What was held for another folder is of no use again: only a question for the same
+        // folder (the connection came back) leaves its answer in place until the new one.
+        if form.accounts.as_ref().is_some_and(|a| a.folder != folder) {
+            form.accounts = None;
+        }
+        form.asked = Some(folder);
+        form.latest_question = Some(tag);
+        form.pending_questions.insert(tag);
+    }
+
+    /// Whether `tag` is a question about the accounts that waits for its answer.
+    pub fn awaits_accounts(&self, tag: u64) -> bool {
+        self.ui.worktree.pending_questions.contains(&tag)
+    }
+
+    /// moa's answer about the accounts for the folder last asked: they become the choices,
+    /// the rule's pick chosen. An answer that can't be read, or a refusal, leaves none.
+    pub(super) fn accounts_replied(&mut self, tag: u64, result: Result<Done, String>) {
+        let form = &mut self.ui.worktree;
+        // The answer to a folder the line has left since is of no use; the latest question's
+        // is the only one taken.
+        if form.latest_question != Some(tag) {
+            return;
+        }
+        // A create that is out, or its answer, is shown as it is: nothing changes under it.
+        // The answer is dropped, so the folder counts as not asked: a refused create asks
+        // again ([`Panel::wants_accounts`]), and its accounts can still be chosen.
+        if form.busy || form.done.is_some() {
+            form.asked = None;
+            form.latest_question = None;
+            return;
+        }
+        let Some(folder) = form.asked.clone() else {
+            return;
+        };
+        let names = |data: &serde_json::Value, key: &str| -> Option<Vec<String>> {
+            data.get(key)?
+                .as_array()?
+                .iter()
+                .map(|n| n.as_str().map(String::from))
+                .collect()
+        };
+        let list = result.ok().and_then(|done| {
+            let pick = done
+                .data
+                .get("pick")
+                .and_then(|p| p.as_str().map(String::from));
+            names(&done.data, "accounts").map(|list| (pick, list))
+        });
+        // The same folder and the same accounts in the same order as before (the connection
+        // came back): what the user stepped to stays.
+        let kept = form
+            .accounts
+            .take()
+            .filter(|a| a.stepped && a.folder == folder)
+            .and_then(|a| Some((a.at?, a.list)));
+        form.accounts = list.map(|(pick, list)| match kept {
+            Some((at, before)) if before == list => Accounts {
+                at: Some(at),
+                stepped: true,
+                folder,
+                list,
+            },
+            _ => Accounts {
+                at: pick.and_then(|p| list.iter().position(|n| *n == p)),
+                stepped: false,
+                folder,
+                list,
+            },
+        });
+    }
+
+    /// ⇧tab on the name line: the next account, wrapping to the first. Nothing with fewer
+    /// than two to choose between.
+    fn next_account(&mut self, data: &Data) {
+        let Some(len) = self.ui.worktree.choices(data).map(|c| c.list.len()) else {
+            return;
+        };
+        if let Some(a) = &mut self.ui.worktree.accounts {
+            a.at = Some(a.at.map_or(0, |i| (i + 1) % len));
+            a.stepped = true;
+        }
     }
 
     /// The project line starts on the project [`Form::start_project`](crate::views::worktree::Form::start_project)
@@ -82,13 +182,15 @@ impl Panel {
         self.name_key(k, data)
     }
 
-    /// The name line: Enter asks, Tab opens the search, Esc, Ctrl-c and Ctrl-g close; the rest
+    /// The name line: Enter asks, Tab opens the search, ⇧Tab steps through the accounts, Esc,
+    /// Ctrl-c and Ctrl-g close; the rest
     /// edit the name, which moves its cursor with ←, →, Home and End.
     fn name_key(&mut self, k: Key, data: &Data) -> Vec<Out> {
         match k {
             Key::Enter => return self.create(data),
             k if pick_keys::closes(k) => return vec![Out::Close],
             Key::Tab => self.open_search(),
+            Key::BackTab => self.next_account(data),
             k if edits(k) => {
                 self.ui.worktree.name.key(k);
                 self.ui.worktree.said = None;
@@ -145,12 +247,14 @@ impl Panel {
             return Vec::new();
         }
         form.said = None;
+        let account = form.account(data);
         form.busy = true;
         vec![Out::Send(Op::WorktreeNew {
             project: None,
             folder: Some(folder),
             name: form.name.text.clone(),
             bg: false,
+            account,
         })]
     }
 

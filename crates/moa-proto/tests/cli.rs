@@ -1430,6 +1430,7 @@ fn worktree_new_parses() {
             folder: None,
             name: "toast-width".into(),
             bg: false,
+            account: None,
         }
     );
     assert_eq!(
@@ -1439,6 +1440,7 @@ fn worktree_new_parses() {
             folder: Some("/h/x".into()),
             name: "n".into(),
             bg: true,
+            account: None,
         }
     );
     for (folder, want) in [
@@ -1453,10 +1455,22 @@ fn worktree_new_parses() {
                 folder: Some(want.into()),
                 name: "n".into(),
                 bg: false,
+                account: None,
             },
             "{folder}"
         );
     }
+    // `--account` names the account to open under, whatever the name is.
+    assert_eq!(
+        op(&["worktree", "new", "moa", "n", "--account", "acct-b"]),
+        Op::WorktreeNew {
+            project: Some("moa".into()),
+            folder: None,
+            name: "n".into(),
+            bg: false,
+            account: Some("acct-b".into()),
+        }
+    );
     // A name of more than one word is one name: the core writes its spaces as `-`.
     assert_eq!(
         op(&["worktree", "new", "moa", "toast width"]),
@@ -1465,9 +1479,10 @@ fn worktree_new_parses() {
             folder: None,
             name: "toast width".into(),
             bg: false,
+            account: None,
         }
     );
-    let usage = "moactl worktree new PROJECT|FOLDER NAME [--bg]";
+    let usage = "moactl worktree new PROJECT|FOLDER NAME [--account NAME] [--bg]";
     assert_eq!(err(&["worktree", "new", "moa"]), usage);
     assert_eq!(err(&["worktree", "new"]), usage);
     assert_eq!(err(&["worktree", "new", "moa", "a", "b"]), usage);

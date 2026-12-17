@@ -266,3 +266,27 @@ Known limits:
   repository.
 - A worktree outside `.claude/worktrees` that sits inside another repository's folder gets
   its checks against the enclosing repository.
+
+### Choosing the account (2026-12-17)
+
+You asked to be able to choose the account you work with when the popup opens a worktree.
+
+- **An `account` line** sits between `project` and `name` and shows the account moa would
+  pick by the rule above, so the default costs no keypress. The hint gains `⇧tab account`
+  between `tab project` and `esc cancel`.
+- **Shift-Tab steps through** the accounts `open` would take in that folder, wrapping
+  around. The line and the hint show only when there are two or more. With none or one,
+  there is no line, Shift-Tab does nothing and Enter behaves as before.
+- **The order** is the rule's pick first, then the others in the config's order. When the
+  rule picks none (two accounts, no `open_account`, no session to go by) the line says
+  `none yet: ⇧tab picks one`, Enter sends no account (the refusal is `open`'s, as before)
+  until you step to one.
+- **Changing the project resets the choice** to the new folder's pick; a pick made for
+  another folder is never carried over. Until moa has answered for the folder shown, the
+  popup shows no line and sends no account.
+- **A chosen account is used as chosen.** If `open` can't use it in that folder, moa says
+  so before git runs, in `open`'s own words, and nothing is made.
+- **`moactl worktree new <project|folder> <name> [--account NAME] [--bg]`** does the same
+  from a command line, e.g. `moactl worktree new harbor-api fix-login --account acct-b`.
+- The popup learns the pick and the list from moa (`worktree.accounts`, a read-only
+  request for a folder), so the rule and `open`'s checks stay in one place.

@@ -13,6 +13,7 @@ use moa_core::model::{
     Priority, Project, ProjectId, ProjectStatus, Session, SessionId, Suggestion, SuggestionAction,
     SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus, Who,
 };
+use moa_core::op::Done;
 use moa_core::panel::View;
 use moa_core::publish::{BrainRow, EventRow, FeedRow, LayoutRow, MoaRow, TermRow};
 use moa_core::state::EventWhat;
@@ -24,6 +25,7 @@ use moa_view::line::{Line, Span};
 use moa_view::panel::{Mouse, Panel, Screen};
 use moa_view::text::width;
 use moa_view::views::console::{self, Card, ConsoleUi};
+use moa_view::views::worktree::Start;
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
@@ -525,6 +527,21 @@ fn input() -> impl Strategy<Value = Input> {
     ]
 }
 
+/// What the loop does for the new-worktree popup: answers its question about the accounts
+/// for the folder on its project line with `accounts`, the first of them the rule's pick.
+fn answer_accounts(panel: &mut Panel, data: &Data, accounts: &[String]) {
+    let Some(folder) = panel.wants_accounts(data) else {
+        return;
+    };
+    panel.accounts_asked(folder, 7);
+    let pick = accounts.first();
+    let done = Done {
+        text: String::new(),
+        data: serde_json::json!({ "pick": pick, "accounts": accounts }),
+    };
+    panel.replied(7, Ok(done));
+}
+
 /// What makes a span unsafe to draw.
 fn bad(c: char) -> bool {
     c.is_control() || c == '\u{fe0f}' || c == '\u{200d}'
@@ -1022,9 +1039,18 @@ proptest! {
         ctx in ctx(),
         size in (0u16..250, 0u16..60).prop_map(|(w, h)| Size { w, h }),
         inputs in vec(input(), 20),
+        accounts in vec(text(), 0..5),
     ) {
         for &view in View::ALL {
             let mut panel = Panel::new(view);
+            if view == View::Worktree {
+                // Start on a project, so the account line has a place to be asked for.
+                panel.set_start(Start {
+                    folder: None,
+                    project: data.projects.keys().next().copied(),
+                });
+            }
+            answer_accounts(&mut panel, &data, &accounts);
             check(&panel.screen(&data, &ctx, size), ctx.now)?;
             for input in &inputs {
                 match input {
@@ -1042,6 +1068,7 @@ proptest! {
                         panel.replied(0, Err(text.clone()));
                     }
                 }
+                answer_accounts(&mut panel, &data, &accounts);
                 check(&panel.screen(&data, &ctx, size), ctx.now)?;
             }
         }
