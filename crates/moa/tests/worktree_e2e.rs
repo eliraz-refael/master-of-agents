@@ -66,6 +66,46 @@ fn checkout(dir: &Path) -> (String, String) {
     )
 }
 
+/// The stand-in agent's scratch file. fake-claude writes it into its folder after each
+/// `SessionStart` hook has run: so after moa heard the start (`open_session` waits for that),
+/// and after `moactl worktree new` answered (its tab is up before the agent starts), on the
+/// agent's own schedule. Untracked, `git status` lists it once it is there.
+const STAND_IN_FILE: &str = ".fake-claude.context";
+
+/// A checkout as git saw it once the stand-in agent working in it had settled, to check that
+/// nothing in it changes: its branch, and every tracked and untracked file.
+struct Before {
+    dir: PathBuf,
+    seen: (String, String),
+}
+
+impl Before {
+    /// Waits until the stand-in agent in `dir` has written its scratch file
+    /// ([`STAND_IN_FILE`]), then takes git's picture of `dir`: the agent adds nothing more
+    /// there while it hangs, so the picture can't change by itself afterwards.
+    #[track_caller]
+    fn settled(r: &Rig, dir: &Path) -> Before {
+        let file = dir.join(STAND_IN_FILE);
+        let written = wait_for(SHOWS, || file.exists().then_some(()));
+        assert!(
+            written.is_some(),
+            "the agent in {} never wrote {STAND_IN_FILE}\n{}",
+            dir.display(),
+            what_happened(&r.tb, &r.term)
+        );
+        Before {
+            dir: dir.to_path_buf(),
+            seen: checkout(dir),
+        }
+    }
+
+    /// git sees `dir` as it did: `what` says which checkout changed.
+    #[track_caller]
+    fn unchanged(&self, what: &str) {
+        assert_eq!(checkout(&self.dir), self.seen, "{what}");
+    }
+}
+
 /// The worktrees git lists for the repository at `main`, canonical.
 fn worktrees(main: &Path) -> Vec<PathBuf> {
     git(main, &["worktree", "list", "--porcelain"])
@@ -228,7 +268,7 @@ fn ctrl_a_w_makes_a_worktree_and_opens_its_session() {
     let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
     assert_eq!(first.dir, main);
     to_tab(&r, &first.id);
-    let before = checkout(&main);
+    let before = Before::settled(&r, &main);
 
     popup_opens(&r, || r.key("w"), &["project › lantern", READY]);
     name_typed(&r, "toast width", "toast-width");
@@ -246,7 +286,7 @@ fn ctrl_a_w_makes_a_worktree_and_opens_its_session() {
         ls_row(&r.tb, &first.id).unwrap()["cwd"],
         main.display().to_string()
     );
-    assert_eq!(checkout(&main), before, "the first checkout changed");
+    before.unchanged("the first checkout changed");
     assert_eq!(sql(&r, "select created_by from workspaces"), ["you"]);
 }
 
@@ -299,7 +339,7 @@ fn a_taken_name_stays_open_and_says_why() {
     git(&main, &["branch", "dup"]);
     let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
     to_tab(&r, &first.id);
-    let before = checkout(&main);
+    let before = Before::settled(&r, &main);
 
     popup_opens(&r, || r.key("w"), &["project › lantern", READY]);
     name_typed(&r, "dup", "dup");
@@ -313,7 +353,7 @@ fn a_taken_name_stays_open_and_says_why() {
     assert_eq!(worktrees(&main), std::slice::from_ref(&main));
     assert_eq!(sql(&r, "select count(*) from workspaces"), ["0"]);
     assert!(!has_session(&r, "dup"), "a session was opened");
-    assert_eq!(checkout(&main), before, "the checkout changed");
+    before.unchanged("the checkout changed");
 }
 
 /// The tree's `w` on a session's row opens the popup for that session's project.
@@ -343,7 +383,7 @@ fn the_menu_entry_opens_it_where_you_are() {
     let main = lantern(&r);
     let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
     to_tab(&r, &first.id);
-    let before = checkout(&main);
+    let before = Before::settled(&r, &main);
 
     let press = || {
         r.key(" ");
@@ -360,7 +400,7 @@ fn the_menu_entry_opens_it_where_you_are() {
         "a worktree folder was made"
     );
     assert_eq!(sql(&r, "select count(*) from workspaces"), ["0"]);
-    assert_eq!(checkout(&main), before, "the checkout changed");
+    before.unchanged("the checkout changed");
 }
 
 /// `moactl worktree new` makes the worktree and its session, and says what it made.
@@ -428,7 +468,7 @@ fn ctrl_a_w_from_a_session_in_a_worktree_stays_in_the_project() {
     let (id, cwd) = session_titled(&r, "first");
     assert_eq!(cwd, moa_platform::canonical(&worktree_of(&main, "first")));
     to_tab(&r, &id);
-    let before = checkout(&cwd);
+    let before = Before::settled(&r, &cwd);
 
     popup_opens(&r, || r.key("w"), &["project › lantern", READY]);
     name_typed(&r, "second", "second");
@@ -445,5 +485,5 @@ fn ctrl_a_w_from_a_session_in_a_worktree_stays_in_the_project() {
         !worktree_of(&cwd, "second").exists(),
         "made inside the first"
     );
-    assert_eq!(checkout(&cwd), before, "the first worktree changed");
+    before.unchanged("the first worktree changed");
 }
