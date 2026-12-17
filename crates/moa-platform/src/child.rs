@@ -143,11 +143,12 @@ const DRAIN: Duration = Duration::from_millis(200);
 /// read, and dropped, until it closes them, so it isn't killed by a write to a pipe with no
 /// reader.
 ///
-/// `None` when the child hasn't exited by `limit`. Then its group is sent `SIGTERM` (git, for
-/// one, removes its lock files on it), and once the child has exited, `SIGKILL` goes to what is
-/// left of the group; a child still there `CUT_GRACE` after the `SIGTERM` is sent `SIGKILL`
-/// with its group, and waited for up to [`KILL_WAIT`]. Signals go only while the child is
-/// unreaped, so the group's id can't have been reused.
+/// `None` when the child hasn't exited by `limit` (one that exits as the limit passes, before
+/// it is cut, is answered as above). Then its group is sent `SIGTERM` (git, for one, removes
+/// its lock files on it), and once the child has exited, `SIGKILL` goes to what is left of
+/// the group; a child still there `CUT_GRACE` after the `SIGTERM` is sent `SIGKILL` with its
+/// group, and waited for up to [`KILL_WAIT`]. Signals go only while the child is unreaped, so
+/// the group's id can't have been reused.
 pub async fn run_within(
     spawner: &Spawner,
     cmd: &mut Command,
@@ -160,11 +161,14 @@ pub async fn run_within(
     let mut child = spawner.spawn(cmd)?;
     let pid = child.id();
     let pipes = (child.stdout.take(), child.stderr.take());
-    let cut = Arc::new(AtomicBool::new(false));
+    // Which came first, the child's exit or the cut: each side swaps it up, and only the one
+    // that finds it still down came first. So an exit just after the limit, before the cut,
+    // is answered as the exit it was, and a child cut first has its group swept once it exits.
+    let settled = Arc::new(AtomicBool::new(false));
     let reaper = Reaper::watch(child, {
-        let cut = Arc::clone(&cut);
+        let settled = Arc::clone(&settled);
         move || {
-            if cut.load(Ordering::SeqCst) {
+            if settled.swap(true, Ordering::SeqCst) {
                 kill_group(pid, libc::SIGKILL);
             }
         }
@@ -172,14 +176,14 @@ pub async fn run_within(
     let stdout = pipes.0.map(ChildStdout::from_std).transpose();
     let stderr = pipes.1.map(ChildStderr::from_std).transpose();
     let (Ok(stdout), Ok(stderr)) = (stdout, stderr) else {
-        cut.store(true, Ordering::SeqCst);
+        settled.store(true, Ordering::SeqCst);
         reaper.kill_unless_exited(|group| kill_group(group, libc::SIGKILL));
         return Err(io::Error::other("the child's pipes couldn't be read"));
     };
     let (out, out_read) = kept(stdout, max);
     let (err, err_read) = kept(stderr, max);
-    if tokio::time::timeout(limit, reaper.exited()).await.is_err() {
-        cut.store(true, Ordering::SeqCst);
+    let in_time = tokio::time::timeout(limit, reaper.exited()).await.is_ok();
+    if !in_time && !settled.swap(true, Ordering::SeqCst) {
         reaper.kill_unless_exited(|group| kill_group(group, libc::SIGTERM));
         if tokio::time::timeout(CUT_GRACE, reaper.exited())
             .await

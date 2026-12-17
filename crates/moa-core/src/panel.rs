@@ -170,6 +170,47 @@ pub const WORKTREE_SIZE: &str = "-w 70% -h 50%";
 /// The new-worktree popup's title.
 pub const WORKTREE_TITLE: &str = "⑂ new worktree";
 
+/// Help's popup width, in columns: the spike's help, whose widest line it fits (S10).
+pub const HELP_WIDTH: u16 = 84;
+
+/// How moa opens a view's popup.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Popup {
+    /// Its size, as `display-popup` takes it (`-w` and `-h`). Help's is its widest: a
+    /// terminal narrower than [`HELP_WIDTH`] gets the whole width.
+    pub size: String,
+    /// Its title, before [`popup_title`] dresses it.
+    pub title: &'static str,
+    /// What `couldn't open …` calls it.
+    pub what: &'static str,
+}
+
+/// The popup moa opens for `view` (a `Ctrl-a` key, a menu item, a panel's key); `None` for a
+/// view moa never opens in a popup.
+pub fn popup_of(view: View) -> Option<Popup> {
+    let (size, title, what) = match view {
+        View::Picker => ("-w 80% -h 70%".into(), "⌕ find a session", "the picker"),
+        View::Terms => ("-w 80% -h 70%".into(), "⌨ terminals", "the terminals view"),
+        View::Console => (INBOX_SIZE.into(), INBOX_TITLE, "moa's inbox"),
+        View::Worktree => (
+            WORKTREE_SIZE.into(),
+            WORKTREE_TITLE,
+            "the new-worktree popup",
+        ),
+        View::Help => (format!("-w {HELP_WIDTH} -h 90%"), "keys and help", "help"),
+        View::Tree
+        | View::Plan
+        | View::Status
+        | View::Today
+        | View::Activity
+        | View::Projects
+        | View::Picture
+        | View::EmptySlot
+        | View::Setup => return None,
+    };
+    Some(Popup { size, title, what })
+}
+
 /// A popup's title as `display-popup -T` takes it: `title` in moa's cyan, bold, a space
 /// each side. It holds nothing an expansion changes, whichever way it is passed.
 pub fn popup_title(title: &str) -> String {

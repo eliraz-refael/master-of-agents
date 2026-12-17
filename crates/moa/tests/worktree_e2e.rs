@@ -335,6 +335,34 @@ fn w_in_the_tree_opens_it_for_that_row() {
     popup_goes(&r);
 }
 
+/// The main menu's entry, from a session's tab, opens the popup in that tab's folder: it
+/// starts on the session's project, ready for a name. Esc closes it, and nothing is made.
+#[test]
+fn the_menu_entry_opens_it_where_you_are() {
+    let r = rig();
+    let main = lantern(&r);
+    let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
+    to_tab(&r, &first.id);
+    let before = checkout(&main);
+
+    let press = || {
+        r.key(" ");
+        screen_shows(&r.term, &["New worktree session…"], true);
+        r.term.press(b"w");
+    };
+    popup_opens(&r, press, &["project › lantern", READY]);
+    r.term.press(ESC);
+    popup_goes(&r);
+
+    assert_eq!(worktrees(&main), std::slice::from_ref(&main));
+    assert!(
+        !main.join(".claude/worktrees").exists(),
+        "a worktree folder was made"
+    );
+    assert_eq!(sql(&r, "select count(*) from workspaces"), ["0"]);
+    assert_eq!(checkout(&main), before, "the checkout changed");
+}
+
 /// `moactl worktree new` makes the worktree and its session, and says what it made.
 #[test]
 fn moactl_worktree_new_does_the_same() {

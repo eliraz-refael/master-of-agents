@@ -218,6 +218,22 @@ fn a_project_flag_wins_over_the_folder() {
     assert_eq!(t.head(0), "project › Kite  ~/private/kite");
 }
 
+/// Beacon, named with no folder of its own, counts for nothing: opened outside every project,
+/// or in no folder, the search opens as if no project were named. (Opened inside a project,
+/// the folder decides: `a_project_flag_wins_over_the_folder`.)
+#[test]
+fn a_project_flag_without_a_folder_is_as_if_none_were_named() {
+    for folder in [Some(PathBuf::from("/h/elsewhere")), None] {
+        let start = Start {
+            project: Some(ProjectId(4)),
+            folder: folder.clone(),
+        };
+        let mut t = T::new(start);
+        assert_eq!(t.head(0), "project › ", "{folder:?}");
+        assert_eq!(t.footer(), PICK_HINT, "{folder:?}");
+    }
+}
+
 #[test]
 fn outside_any_project_the_search_is_open() {
     for start in [opened_in("/h/elsewhere"), Start::default()] {

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use moa_core::cockpit::panel_env_of;
 use moa_core::config::{Form, UiConfig};
 use moa_core::keymap::{Does, ctrl_a};
-use moa_core::panel::{INBOX_SIZE, INBOX_TITLE, View, WORKTREE_SIZE, WORKTREE_TITLE, popup_title};
+use moa_core::panel::{HELP_WIDTH, Popup, View, popup_of, popup_title};
 use moa_core::state::PanelLaunch;
 use moa_core::tmux::cmd::{Cmd, MENU_TITLE_STYLE, literal_format, quote};
 use moa_core::tmux::ids::ClientName;
@@ -19,9 +19,6 @@ const STATUS_LINES: usize = 2;
 
 /// The hook index moa owns; a user's hooks at other indexes are never touched.
 const HOOK_INDEX: u32 = 90;
-
-/// Help's popup width: the spike's help, whose widest line it fits (S10).
-const HELP_WIDTH: u16 = 84;
 
 /// What a key says when moa isn't running.
 const NOT_RUNNING: &str = "moa isn't running: run moa";
@@ -51,7 +48,8 @@ fn guarded(action: KeyAction, pane: &str) -> String {
     )
 }
 
-/// What a popup runs: moa's own program, as panels get it, for the brain, at home.
+/// What a popup runs: moa's own program, as panels get it, for the brain, at home; the
+/// new-worktree popup runs in the pressed pane's folder instead.
 #[derive(Clone, Copy)]
 struct Popups<'a> {
     brain: &'a str,
@@ -74,27 +72,20 @@ impl Popups<'_> {
     /// terminal: tmux refuses a popup wider than the terminal, and `-w` takes no format, so
     /// a check picks between the two (S10).
     fn command(self, view: View, menu: bool) -> String {
+        let Some(Popup { size, title, .. }) = popup_of(view) else {
+            unreachable!("no popup is written for the {view} view")
+        };
         let home = literal_format(&self.home.to_string_lossy());
-        let popup = |size: &str, title: &str| self.popup(view, size, title, &home, menu);
         let body = match view {
-            View::Picker => popup("-w 80% -h 70%", "⌕ find a session"),
-            View::Terms => popup("-w 80% -h 70%", "⌨ terminals"),
-            View::Console => popup(INBOX_SIZE, INBOX_TITLE),
             // In the pressed pane's folder, which tmux expands: the popup's project is that
             // folder's.
-            View::Worktree => self.popup(
-                view,
-                WORKTREE_SIZE,
-                WORKTREE_TITLE,
-                "#{pane_current_path}",
-                menu,
-            ),
+            View::Worktree => self.popup(view, &size, title, "#{pane_current_path}", menu),
             View::Help => format!(
                 "if -F '#{{e|<:#{{client_width}},{HELP_WIDTH}}}' {{ {} }} {{ {} }}",
-                popup("-w 100% -h 90%", "keys and help"),
-                popup(&format!("-w {HELP_WIDTH} -h 90%"), "keys and help"),
+                self.popup(view, "-w 100% -h 90%", title, &home, menu),
+                self.popup(view, &size, title, &home, menu),
             ),
-            other => unreachable!("no popup is written for the {other} view"),
+            _ => self.popup(view, &size, title, &home, menu),
         };
         format!(
             "if -F '#{{@moa_ctl}}' {{ {body} }} {{ display-message -d 4000 \"{NOT_RUNNING}\" }}"

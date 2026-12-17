@@ -637,6 +637,96 @@ fn a_tab_that_fails_says_where_the_worktree_is() {
     assert!(st.workspaces().any(|w| w.session_id == Some(id)));
 }
 
+/// The launch is lost before its tab is bound. moa's terminal goes away: the answer names the
+/// worktree's folder, and the record stays. A reload that finds the session's commit wasn't
+/// saved answers the launch through the same sentence; the record went into that same
+/// commit, so the reload has neither, and only the answer is looked at there.
+#[test]
+fn a_launch_lost_after_git_still_names_the_worktree() {
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 7, by_project("Lantern")));
+    let made = made(&lantern(&b), "toast-width");
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    let id = the_open(&fx).0;
+    let fx = feed(&b, &mut st, TmuxIn::Down(Down::Lost));
+    let said = format!(
+        "worktree toast-width created from origin/main at {}",
+        shown(&b, &made.path)
+    );
+    assert_eq!(
+        replies(&fx),
+        [(
+            ReqId(7),
+            Err(OpError(format!(
+                "{said} · but its session didn't open: moa's terminal went away before it opened"
+            )))
+        )]
+    );
+    assert!(
+        st.workspaces()
+            .any(|w| w.session_id == Some(id) && w.path == made.path.display().to_string())
+    );
+
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 8, by_project("Lantern")));
+    let made = crate::made(&lantern(&b), "toast-width");
+    the_open(&answer(&b, &mut st, ask.job, Ok(made.clone())));
+    let said = format!(
+        "worktree toast-width created from origin/main at {}",
+        shown(&b, &made.path)
+    );
+    let fx = handle_checked(
+        &mut st,
+        Input::Reload {
+            snapshot: Box::new(b.snapshot()),
+            refuse_writes: None,
+        },
+        b.now(),
+    );
+    assert_eq!(
+        replies(&fx),
+        [(
+            ReqId(8),
+            Err(OpError(format!(
+                "{said} · but its session didn't open: moa couldn't save that session; nothing was opened, try again"
+            )))
+        )]
+    );
+}
+
+/// A reload while git runs (writes still allowed) doesn't drop the job: git's answer is
+/// still recorded, opened and told.
+#[test]
+fn a_reload_while_git_runs_keeps_the_job() {
+    let (b, mut st) = typical();
+    let ask = the_git(&send(&b, &mut st, 3, by_project("Lantern")));
+    let fx = handle_checked(
+        &mut st,
+        Input::Reload {
+            snapshot: Box::new(b.snapshot()),
+            refuse_writes: None,
+        },
+        b.now(),
+    );
+    assert!(replies(&fx).is_empty(), "{fx:?}");
+    let made = made(&lantern(&b), "toast-width");
+    let fx = answer(&b, &mut st, ask.job, Ok(made.clone()));
+    let id = the_open(&fx).0;
+    let w = the_workspace(&fx);
+    assert_eq!(w.session_id, Some(id));
+    assert_eq!(w.path, made.path.display().to_string());
+    assert!(st.workspaces().any(|x| *x == w));
+    let fx = tab_bound(&b, &mut st, id, "%7");
+    let want = format!(
+        "worktree toast-width created from origin/main at {} · opened toast-width",
+        shown(&b, &made.path)
+    );
+    assert!(
+        matches!(replies(&fx).as_slice(), [(ReqId(3), Ok(d))] if d.text.starts_with(&want)),
+        "{fx:?}"
+    );
+}
+
 #[test]
 fn the_caller_leaving_doesnt_stop_it() {
     let (b, mut st) = typical();

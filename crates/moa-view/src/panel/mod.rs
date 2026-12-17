@@ -1048,8 +1048,8 @@ impl Panel {
         }
     }
 
-    /// The project of the selected row, for `n` and `N` (V21): `None` when the row can't have
-    /// one (a group, a suggestion), `Some(None)` when it has none.
+    /// The project of the selected row, for `n` and `N` (V21) and `w`: `None` when the row
+    /// can't have one (a group, a suggestion), `Some(None)` when it has none.
     fn selected_project<'d>(&self, data: &'d Data) -> Option<Option<&'d Project>> {
         let id = match self.selected()? {
             Item::Session(id) => data.sessions.get(id)?.session.project_id,
@@ -1192,13 +1192,10 @@ impl Panel {
                 let choose = action == Action::ChooseAccount;
                 return Some(self.open_in_project(project, choose, data, ctx));
             }
-            // The popup for the row's project: a project's own, a session's; else none.
+            // The popup for the row's project, as `n` finds it: a project's own, a session's or a
+            // task's; else none.
             Action::NewWorktree => {
-                let project = match &selected {
-                    Some(Item::Project(id)) => Some(*id),
-                    Some(Item::Session(_)) => session.and_then(|r| r.session.project_id),
-                    _ => None,
-                };
+                let project = self.selected_project(data).flatten().map(|p| p.id);
                 return Some(vec![Out::Popup {
                     view: View::Worktree,
                     project,

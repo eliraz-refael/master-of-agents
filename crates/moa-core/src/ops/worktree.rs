@@ -200,6 +200,10 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
         created_at: now.wall,
     };
     let mut fx = Vec::new();
+    // The session (and a new project) went into `tx` first; the record, which names the
+    // session, follows it into the same `Tx`, and the store saves them together. Its commit
+    // can't fail alone: its id is fresh, so it is never an unknown row, and a write refusal at
+    // this moment was looked for above and would already have refused the session's commit.
     if tx.commit(state, vec![Change::Workspace(record)]).is_err() {
         fx.push(not_recorded(done.job));
     }

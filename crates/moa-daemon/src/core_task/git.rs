@@ -112,10 +112,16 @@ impl Git {
         said.ok_or_else(|| Refusal::Git(TOO_SLOW.into()))
     }
 
-    /// Whether the repository has the ref `full` (`refs/...`).
+    /// Whether the repository has the ref `full` (`refs/...`): `show-ref` exits 0 when it is
+    /// there and 1 when it isn't. Any other end is a refusal, with git's word, so an error
+    /// never passes for "not there".
     async fn has(&self, exe: &Path, dir: &Path, full: &str) -> Result<bool, Refusal> {
         let verify = ["show-ref", "--verify", "--quiet", full];
-        Ok(self.ask(exe, dir, &verify).await?.yes())
+        match self.ask(exe, dir, &verify).await? {
+            Said::Yes(_) => Ok(true),
+            Said::No { code: Some(1), .. } => Ok(false),
+            Said::No { line, .. } => Err(Refusal::Git(line)),
+        }
     }
 }
 
@@ -179,16 +185,23 @@ pub(super) async fn worktree(git: &Git, ask: &GitAsk) -> Result<Made, Refusal> {
         return Err(Refusal::FolderTaken(path));
     }
 
-    let ignored = git.ask(exe, &main, &["check-ignore", "-q", &rel]).await?;
-    if let Said::No { code: Some(1), .. } = ignored
-        && let Err(e) = exclude(&common)
-    {
-        // The worktree is still made; it shows in the main checkout's `git status`.
-        tracing::warn!(
-            "git job {}: moa's worktrees couldn't be excluded locally: {}",
-            ask.job,
-            e.kind()
-        );
+    // `check-ignore -q` exits 0 when the folder is ignored, 1 when it isn't. Either way the
+    // worktree is still made; one that isn't ignored shows in the main checkout's `git status`.
+    match git.ask(exe, &main, &["check-ignore", "-q", &rel]).await? {
+        Said::Yes(_) => {}
+        Said::No { code: Some(1), .. } => {
+            if let Err(e) = exclude(&common) {
+                tracing::warn!(
+                    "git job {}: moa's worktrees couldn't be excluded locally: {}",
+                    ask.job,
+                    e.kind()
+                );
+            }
+        }
+        Said::No { .. } => tracing::warn!(
+            "git job {}: git couldn't say whether moa's worktrees are ignored; they aren't excluded",
+            ask.job
+        ),
     }
 
     let commit = format!("{base_ref}^{{commit}}");
@@ -819,6 +832,43 @@ mod tests {
             );
             assert_eq!(worktrees(&main), std::slice::from_ref(&main), "{branch}");
             assert_eq!(branches(&main), before, "{branch}");
+        }
+    }
+
+    /// `show-ref` answering neither 0 (there) nor 1 (not there), on the local check and on the
+    /// remote one: the job is refused with git's word, and nothing is made. Git itself answers
+    /// 1 even for a ref file it can't read, so a stand-in for git fails the one call.
+    #[tokio::test]
+    async fn a_ref_check_that_errs_is_refused_not_taken_as_absent() {
+        let root = root();
+        let (_, main) = cloned(root.path());
+        let before = branches(&main);
+        for (i, full) in ["refs/heads/sick", "refs/remotes/origin/sick"]
+            .into_iter()
+            .enumerate()
+        {
+            let fake = root.path().join(format!("git{i}"));
+            let text = format!(
+                "#!/bin/sh\n\
+                 if [ \"$3\" = show-ref ] && [ \"$6\" = '{full}' ]; then\n\
+                 \x20 echo 'fatal: the refs are sick' >&2\n\
+                 \x20 exit 128\n\
+                 fi\n\
+                 exec '{}' \"$@\"\n",
+                real_git().display()
+            );
+            script(&fake, &text);
+            let git = Git {
+                exe: Some(fake),
+                ..git_job()
+            };
+            assert_eq!(
+                worktree(&git, &ask(&main, "sick")).await,
+                Err(Refusal::Git("fatal: the refs are sick".into())),
+                "{full}"
+            );
+            assert_eq!(worktrees(&main), std::slice::from_ref(&main), "{full}");
+            assert_eq!(branches(&main), before, "{full}");
         }
     }
 
