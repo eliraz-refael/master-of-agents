@@ -248,6 +248,13 @@ these came up while building.
   says the worktree is there and isn't recorded.
 - **An upgrade waits for a git job that is running.** A crash during those seconds can
   still leave a worktree with no record; the manager will show it as found.
+- **The account is chosen before git runs,** the first that `open` would take for the new
+  worktree's folder: the asking session's, the account of the project's most recently
+  active session, the brain's `open_account`, then, when the brain sets no
+  `open_account`, the only account `open` would take there (with two or more moa doesn't
+  guess and refuses as `open` does; an `open_account` `open` refuses is refused the same).
+  A candidate `open` would refuse is skipped. The session opens under that account after git, whatever the
+  config says by then.
 - **A name used again** (after its worktree and branch were removed with git) replaces the
   old record.
 

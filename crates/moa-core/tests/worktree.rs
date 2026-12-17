@@ -1227,3 +1227,163 @@ fn an_upgrade_waits_for_the_git_job() {
     assert_eq!(replies(&fx).len(), 1, "{fx:?}");
     assert_eq!(execs(&fx), 1, "{fx:?}");
 }
+
+/// Two Claude accounts and no `open_account`.
+const TWO_NO_DEFAULT: &str = r#"
+[brains.default]
+folders = ["~/private"]
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+
+[accounts.acct-b]
+kind = "claude"
+store = "~/.claude-b"
+launcher = "/opt/claude"
+"#;
+
+/// [`TWO_NO_DEFAULT`] with `acct-a` as the brain's `open_account`.
+fn two_with_default() -> String {
+    TWO_NO_DEFAULT.replace(
+        "folders = [\"~/private\"]",
+        "folders = [\"~/private\"]\nopen_account = \"acct-a\"",
+    )
+}
+
+/// [`TWO_NO_DEFAULT`] without `acct-b`.
+const ONE_NO_DEFAULT: &str = r#"
+[brains.default]
+folders = ["~/private"]
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+"#;
+
+fn typical_under(toml: &str) -> (TypicalBrain, State) {
+    let (b, mut st) = loaded(toml);
+    link_up(&b, &mut st);
+    (b, st)
+}
+
+/// A session of `account` opened in `folder`, `secs` seconds after the brain's now.
+fn session_of(
+    b: &TypicalBrain,
+    st: &mut State,
+    account: &str,
+    folder: &Path,
+    secs: i64,
+) -> SessionId {
+    let op = Op::SessionOpen {
+        path: folder.to_path_buf(),
+        account: Some(account.into()),
+        title: None,
+        group: None,
+        prompt: None,
+        bg: true,
+    };
+    let now = at(moa_core::UtcMs(b.now().wall.0 + secs * 1000));
+    let fx = handle_checked(
+        st,
+        Input::Client {
+            conn: ConnId(1),
+            req: ReqId(50),
+            caller: CallerInfo::default(),
+            op,
+        },
+        now,
+    );
+    the_open(&fx).0
+}
+
+/// The account of the session the git answer opens.
+fn opened_under(b: &TypicalBrain, st: &mut State, ask: &GitAsk, main: &Path) -> String {
+    let fx = answer(b, st, ask.job, Ok(made(main, "toast-width")));
+    let id = the_open(&fx).0;
+    st.session(id).unwrap().account.clone().unwrap()
+}
+
+fn kiln(b: &TypicalBrain, st: &mut State) -> PathBuf {
+    let dir = b.home.join("private/kiln");
+    add_project(b, st, "Kiln", &dir);
+    dir
+}
+
+#[test]
+fn with_no_open_account_the_only_eligible_account_is_used() {
+    let (b, mut st) = typical_under(ONE_NO_DEFAULT);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Lantern")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &lantern(&b)), "acct-a");
+}
+
+#[test]
+fn the_account_of_the_projects_latest_session_is_used() {
+    let (b, mut st) = typical_under(TWO_NO_DEFAULT);
+    let dir = kiln(&b, &mut st);
+    session_of(&b, &mut st, "acct-a", &dir, 10);
+    session_of(&b, &mut st, "acct-b", &dir, 20);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-b");
+}
+
+#[test]
+fn two_accounts_and_no_session_to_go_by_is_refused_before_git() {
+    let (b, mut st) = typical_under(TWO_NO_DEFAULT);
+    let plain = b.home.join("private/plain");
+    assert_eq!(
+        refused(&b, &mut st, by_folder(plain)),
+        "no account to open with: set open_account in moa.toml"
+    );
+}
+
+#[test]
+fn the_projects_latest_account_beats_open_account() {
+    let (b, mut st) = typical_under(&two_with_default());
+    let dir = kiln(&b, &mut st);
+    session_of(&b, &mut st, "acct-b", &dir, 10);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-b");
+}
+
+#[test]
+fn an_asking_session_s_account_wins() {
+    let (b, mut st) = typical_under(TWO_NO_DEFAULT);
+    let dir = kiln(&b, &mut st);
+    let asker = session_of(&b, &mut st, "acct-a", &dir, 10);
+    session_of(&b, &mut st, "acct-b", &dir, 20);
+    let caller = CallerInfo {
+        moa_session: Some(asker.to_string()),
+        ..CallerInfo::default()
+    };
+    let ask = the_git(&send_as(&b, &mut st, caller, by_project("Kiln")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-a");
+}
+
+#[test]
+fn a_latest_account_that_is_no_longer_listed_is_skipped() {
+    let (b, mut st) = typical_under(TWO_NO_DEFAULT);
+    let dir = kiln(&b, &mut st);
+    session_of(&b, &mut st, "acct-b", &dir, 10);
+    // acct-b leaves moa.toml: the next step applies, here the one account left.
+    let config = moa_core::config::Config::parse(ONE_NO_DEFAULT, &b.home).unwrap();
+    handle_checked(&mut st, Input::Config(Ok(config)), b.now());
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-a");
+}
+
+#[test]
+fn the_account_is_fixed_before_git_runs() {
+    let (b, mut st) = typical_under(ONE_NO_DEFAULT);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Lantern")));
+    // acct-b appears and acct-a's folders are unchanged, but a default now names acct-b.
+    let toml = TWO_NO_DEFAULT.replace(
+        "folders = [\"~/private\"]",
+        "folders = [\"~/private\"]\nopen_account = \"acct-b\"",
+    );
+    let config = moa_core::config::Config::parse(&toml, &b.home).unwrap();
+    handle_checked(&mut st, Input::Config(Ok(config)), b.now());
+    assert_eq!(opened_under(&b, &mut st, &ask, &lantern(&b)), "acct-a");
+}

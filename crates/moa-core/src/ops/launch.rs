@@ -181,6 +181,7 @@ pub(crate) fn focus_cmds(pane: PaneId) -> [Cmd; 2] {
 }
 
 /// What `open` was asked.
+#[derive(Clone, Copy)]
 pub(crate) struct OpenArgs<'a> {
     pub path: &'a Path,
     pub account: Option<&'a str>,
