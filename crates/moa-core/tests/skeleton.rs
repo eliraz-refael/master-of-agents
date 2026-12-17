@@ -475,6 +475,10 @@ fn op_methods_match_the_variants() {
             folder: Some("/x".into()),
             name: "n".into(),
             bg: true,
+            account: Some("acct-b".into()),
+        },
+        Op::WorktreeAccounts {
+            folder: "/x".into(),
         },
         Op::TermOpen {
             path: "/x".into(),
@@ -616,6 +620,23 @@ fn op_methods_match_the_variants() {
     }
     assert!(WRITES.iter().all(|w| Op::METHODS.contains(w)));
     assert!(!Op::DebugPanic.writes());
+}
+
+/// A `worktree.new` from a client that predates the account choice has no `account`: it
+/// parses, with none given.
+#[test]
+fn a_worktree_new_without_account_parses_with_none() {
+    let old = r#"{"method":"worktree.new","params":{"folder":"/x","name":"n"}}"#;
+    assert_eq!(
+        serde_json::from_str::<Op>(old).unwrap(),
+        Op::WorktreeNew {
+            project: None,
+            folder: Some("/x".into()),
+            name: "n".into(),
+            bg: false,
+            account: None,
+        }
+    );
 }
 
 /// Every op that changes the brain (the rest only read it).

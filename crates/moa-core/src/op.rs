@@ -110,7 +110,7 @@ pub enum Op {
     /// A new git worktree on a new branch `name`, and a fresh session in it. The repository
     /// is `project`'s folder, or `folder` (absolute): exactly one of the two. The reply comes
     /// once tmux says which pane the session's tab has. The tab comes to the screen unless
-    /// `bg`.
+    /// `bg`. A given `account` opens the session, ahead of the rule that otherwise picks one.
     #[serde(rename = "worktree.new")]
     WorktreeNew {
         #[serde(default)]
@@ -120,7 +120,15 @@ pub enum Op {
         name: String,
         #[serde(default)]
         bg: bool,
+        #[serde(default)]
+        account: Option<String>,
     },
+    /// The accounts a new worktree session in repository `folder` (absolute) could open
+    /// under, for the new-worktree popup: the data's `accounts`, in order, and its `pick`,
+    /// the one `worktree.new` would use when no account is given (null when it would
+    /// refuse). Nothing is changed.
+    #[serde(rename = "worktree.accounts")]
+    WorktreeAccounts { folder: PathBuf },
     /// A plain shell in a new tab of moa's terminal, in folder `path` (absolute). The tab is
     /// named after `title`, else the folder.
     #[serde(rename = "term.open")]
@@ -625,6 +633,7 @@ impl Op {
         "session.adopt",
         "session.restart",
         "worktree.new",
+        "worktree.accounts",
         "term.open",
         "term.show",
         "term.ls",
@@ -738,6 +747,7 @@ impl Op {
             | Op::Attention(_)
             | Op::SuggestionLs(_)
             | Op::TmuxEnsure { .. }
+            | Op::WorktreeAccounts { .. }
             | Op::TermOpen { .. }
             | Op::TermShow { .. }
             | Op::TermLs(_)
@@ -776,6 +786,7 @@ impl Op {
             Op::SessionAdopt { .. } => "session.adopt",
             Op::SessionRestart { .. } => "session.restart",
             Op::WorktreeNew { .. } => "worktree.new",
+            Op::WorktreeAccounts { .. } => "worktree.accounts",
             Op::TermOpen { .. } => "term.open",
             Op::TermShow { .. } => "term.show",
             Op::TermLs(_) => "term.ls",

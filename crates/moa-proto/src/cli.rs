@@ -364,6 +364,9 @@ pub enum Verb {
     Worktree {
         op: WorktreeOp,
         args: Vec<String>,
+        /// Open the session under this account, not the one moa would pick.
+        #[arg(long)]
+        account: Option<String>,
         /// Leave the new tab in the background.
         #[arg(long)]
         bg: bool,
@@ -468,7 +471,7 @@ const DO_BEFORE_CHOICE: &str = "a --do before the first --choice belongs to no c
 
 const SEND_USAGE: &str = "moactl send SESSION TEXT [--task ID]";
 
-const WORKTREE_USAGE: &str = "moactl worktree new PROJECT|FOLDER NAME [--bg]";
+const WORKTREE_USAGE: &str = "moactl worktree new PROJECT|FOLDER NAME [--account NAME] [--bg]";
 
 const TERM_USAGE: &str = "moactl term [FOLDER] [--title T] | term ls | term name N NAME… | term note N NOTE… | term close N… | term timeout N DURATION";
 
@@ -962,6 +965,7 @@ impl Verb {
             Verb::Worktree {
                 op: WorktreeOp::New,
                 args,
+                account,
                 bg,
             } => match args.as_slice() {
                 [target, name] => {
@@ -975,6 +979,7 @@ impl Verb {
                         folder,
                         name: name.clone(),
                         bg: *bg,
+                        account: account.clone(),
                     }
                 }
                 _ => return usage(WORKTREE_USAGE),

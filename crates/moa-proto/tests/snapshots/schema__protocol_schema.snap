@@ -656,7 +656,7 @@ expression: all
             ]
           },
           {
-            "description": "A new git worktree on a new branch `name`, and a fresh session in it. The repository\nis `project`'s folder, or `folder` (absolute): exactly one of the two. The reply comes\nonce tmux says which pane the session's tab has. The tab comes to the screen unless\n`bg`.",
+            "description": "A new git worktree on a new branch `name`, and a fresh session in it. The repository\nis `project`'s folder, or `folder` (absolute): exactly one of the two. The reply comes\nonce tmux says which pane the session's tab has. The tab comes to the screen unless\n`bg`. A given `account` opens the session, ahead of the rule that otherwise picks one.",
             "type": "object",
             "properties": {
               "method": {
@@ -686,10 +686,42 @@ expression: all
                   "bg": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "account": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
                   }
                 },
                 "required": [
                   "name"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "The accounts a new worktree session in repository `folder` (absolute) could open\nunder, for the new-worktree popup: the data's `accounts`, in order, and its `pick`,\nthe one `worktree.new` would use when no account is given (null when it would\nrefuse). Nothing is changed.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "worktree.accounts"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "folder": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "folder"
                 ]
               }
             },

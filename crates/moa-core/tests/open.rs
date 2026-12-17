@@ -1216,6 +1216,7 @@ fn check_open_and_open_refuse_alike() {
             folder: None,
             name: "x".into(),
             bg: false,
+            account: None,
         };
         let fx = send(&b, &mut st, 2, worktree);
         assert!(changes(&fx).is_empty(), "{fx:?}");
@@ -1256,6 +1257,7 @@ fn an_open_with_a_project_keeps_it() {
         folder: None,
         name: "x".into(),
         bg: false,
+        account: None,
     };
     let fx = send(&b, &mut st, 2, worktree);
     let job = fx
