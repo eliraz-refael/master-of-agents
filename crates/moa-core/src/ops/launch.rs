@@ -40,7 +40,7 @@ use crate::tmux::panes::{PaneInfo, list_panes};
 pub(super) const WINDOW_NAME_CUT: usize = 24;
 
 const NOT_FULL: &str = "open needs a full path";
-const NO_ACCOUNT: &str = "no account to open with: set open_account in moa.toml";
+pub(crate) const NO_ACCOUNT: &str = "no account to open with: set open_account in moa.toml";
 const ONLY_CLAUDE: &str = "only Claude accounts can open sessions for now";
 const NO_TAB: &str = "couldn't open a tab for it; see moa's log";
 pub(super) const WENT_AWAY: &str = "moa's terminal went away before it opened";
@@ -181,6 +181,7 @@ pub(crate) fn focus_cmds(pane: PaneId) -> [Cmd; 2] {
 }
 
 /// What `open` was asked.
+#[derive(Clone, Copy)]
 pub(crate) struct OpenArgs<'a> {
     pub path: &'a Path,
     pub account: Option<&'a str>,
@@ -209,6 +210,15 @@ pub(crate) fn check_open(state: &State, a: &OpenArgs) -> Result<(), OpError> {
     opening(state, a).map(|_| ())
 }
 
+/// The brain's `open_account`, when it sets one.
+pub(crate) fn open_account(state: &State) -> Option<String> {
+    state
+        .config()
+        .brain(state.brain())
+        .and_then(|b| b.open_account)
+        .map(|n| n.to_string())
+}
+
 /// [`check_open`]'s checks, and what they found.
 fn opening(state: &State, a: &OpenArgs) -> Result<Opening, OpError> {
     let Link::Up { conn, .. } = state.tmux().link else {
@@ -219,12 +229,7 @@ fn opening(state: &State, a: &OpenArgs) -> Result<Opening, OpError> {
     }
     let name = match a.account {
         Some(n) => n.to_string(),
-        None => state
-            .config()
-            .brain(state.brain())
-            .and_then(|b| b.open_account)
-            .map(|n| n.to_string())
-            .ok_or_else(|| OpError(NO_ACCOUNT.into()))?,
+        None => open_account(state).ok_or_else(|| OpError(NO_ACCOUNT.into()))?,
     };
     let no_such = || OpError(format!("there's no account called {name}"));
     let account = AccountName::parse(&name).map_err(|_| no_such())?;

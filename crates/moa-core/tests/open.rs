@@ -1163,8 +1163,9 @@ fn the_peers_note_doesnt_wait_for_the_tabs_binding() {
     assert_eq!(context, &json!(moa_core::peers::PEERS_NOTE));
 }
 
-/// `worktree.new` runs `open`'s checks before it asks git (`check_open`, no account named):
-/// under each configuration `open` refuses, both refuse alike, and the worktree asks no git.
+/// `worktree.new` runs `open`'s checks before it asks git (`check_open`): under each
+/// configuration `open` refuses, both refuse alike (but for no account at all, which
+/// `worktree.new` may settle, see tests/worktree.rs), and the worktree asks no git.
 /// A relative folder and an empty group are `open`'s own arguments: `worktree.new` always
 /// gives a full path and no group.
 #[test]
@@ -1209,7 +1210,9 @@ fn check_open_and_open_refuse_alike() {
         }
         assert_eq!(refused(&b, &mut st, open_op(&lantern(&b))), want);
         let worktree = Op::WorktreeNew {
-            project: Some("Lantern".into()),
+            // A project with no session, so no session's account comes before
+            // `open_account` (tests/worktree.rs has those).
+            project: Some("Tidepool".into()),
             folder: None,
             name: "x".into(),
             bg: false,

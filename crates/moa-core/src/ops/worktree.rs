@@ -4,11 +4,12 @@
 //! opens the session as `open` does, its reply held until the tab is up. Once git has made a
 //! worktree it is recorded and the answer names its folder, whatever becomes of the session.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::launch::{OpenArgs, check_open, hold, open, said_over, warn};
+use super::launch::{NO_ACCOUNT, OpenArgs, check_open, hold, open, open_account, said_over, warn};
 use super::project_named;
 use super::projects::{self, project_for};
 use super::term::{Tell, told};
@@ -16,7 +17,7 @@ use crate::Now;
 use crate::change::Change;
 use crate::core::{Tx, cant_save, cant_save_now, post_commit};
 use crate::effect::Effect;
-use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
+use crate::model::{CreatedBy, ProjectId, Session, Workspace, WorkspaceId};
 use crate::op::{ConnId, OpError};
 use crate::state::{Caller, State, Table};
 use crate::tmux::link::Said;
@@ -47,6 +48,8 @@ pub(crate) struct WorktreeJob {
     /// The folder git is asked from.
     pub folder: PathBuf,
     pub branch: String,
+    /// The account the session opens under, chosen before git ran ([`account_for`]).
+    pub account: String,
     pub created_by: CreatedBy,
     pub focus: bool,
 }
@@ -60,7 +63,7 @@ pub(crate) fn new(
     args: NewArgs,
     tell: Tell,
 ) -> Vec<Effect> {
-    let (project, folder, branch) = match checked(state, now, &args) {
+    let (project, folder, branch, account) = match checked(state, now, caller, &args) {
         Ok(found) => found,
         Err(e) => return told(state, Some(tell), Err(e)).into_iter().collect(),
     };
@@ -81,6 +84,7 @@ pub(crate) fn new(
         project,
         folder,
         branch,
+        account,
         created_by,
         focus: args.focus,
     };
@@ -90,12 +94,13 @@ pub(crate) fn new(
 
 /// What `new` checks before it asks git: the branch, the repository's project and folder,
 /// that `open` would take the session in the new worktree, and that moa can save what git
-/// makes. The project, the folder (canonical) and the branch.
+/// makes. The project, the folder (canonical), the branch and the account.
 fn checked(
     state: &State,
     now: &Now,
+    caller: &Caller,
     args: &NewArgs,
-) -> Result<(Option<ProjectId>, PathBuf, String), OpError> {
+) -> Result<(Option<ProjectId>, PathBuf, String, String), OpError> {
     // git takes the branch as an argument: only a name `branch_name` accepted goes to it.
     let branch = branch_name(&args.name).map_err(OpError)?;
     let (project, folder) = match (&args.project, &args.folder) {
@@ -135,11 +140,75 @@ fn checked(
         prompt: None,
         project,
     };
-    check_open(state, &asked)?;
+    let account = account_for(state, caller, &asked)?;
     if let Some(refused) = cant_save(state, now.wall) {
         return Err(refused);
     }
-    Ok((project, folder, branch))
+    Ok((project, folder, branch, account))
+}
+
+/// The account the session opens under, the first of these that `open` would take for
+/// `asked`'s folder ([`check_open`]): the asking session's, the account of the project's
+/// most recent session whose account can open there, the brain's `open_account`, and, when
+/// the brain names none, the only account `open` would take there (with two or more moa
+/// doesn't guess). A session without an account, or with one `open` would refuse, is passed
+/// over. A named `open_account` that `open` refuses is not: its refusal is `open`'s. With
+/// none, the refusal is `open`'s own for no account given.
+fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<String, OpError> {
+    let takes = |name: &str| {
+        check_open(
+            state,
+            &OpenArgs {
+                account: Some(name),
+                ..*asked
+            },
+        )
+        .is_ok()
+    };
+    let asker = match caller {
+        Caller::Session(id, _) => state.session(*id).and_then(|s| s.account.clone()),
+        _ => None,
+    };
+    // The project's sessions, newest first: by `activity_at` (`created_at` for one with
+    // none, as sleep counts it), then `created_at`; a tie on both keeps the order iterated.
+    let mut mine: Vec<&Session> = state
+        .sessions()
+        .filter(|s| asked.project.is_some() && s.project_id == asked.project)
+        .collect();
+    mine.sort_by_key(|s| Reverse((s.activity_at.unwrap_or(s.created_at), s.created_at)));
+    let recent = mine.into_iter().filter_map(|s| s.account.clone());
+    let default = open_account(state);
+    let unset = default.is_none();
+    if let Some(name) = asker
+        .into_iter()
+        .chain(recent)
+        .chain(default)
+        .find(|n| takes(n))
+    {
+        return Ok(name);
+    }
+    // Only when the brain names none: a named one that `open` refuses is a mistake in
+    // moa.toml, and is told as `open` tells it.
+    if unset {
+        let mut eligible = state
+            .config()
+            .accounts
+            .keys()
+            .map(|n| n.to_string())
+            .filter(|n| takes(n));
+        if let (Some(only), None) = (eligible.next(), eligible.next()) {
+            return Ok(only);
+        }
+    }
+    let none_given = OpenArgs {
+        account: None,
+        ..*asked
+    };
+    match check_open(state, &none_given) {
+        Err(refusal) => Err(refusal),
+        // `open_account` was among the candidates above, so it can't be taken here.
+        Ok(()) => Err(OpError(NO_ACCOUNT.into())),
+    }
 }
 
 /// git's answer to job `done.job`. A refusal is told, and nothing is recorded. A worktree
@@ -188,7 +257,7 @@ pub(crate) fn made(state: &mut State, now: &Now, done: GitDone) -> Vec<Effect> {
     let dir = session_dir(&made.main, &made.path, &inside, deps.is_dir);
     let asked = OpenArgs {
         path: &dir,
-        account: None,
+        account: Some(&job.account),
         title: Some(&made.branch),
         group: None,
         prompt: None,
