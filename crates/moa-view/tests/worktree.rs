@@ -589,6 +589,42 @@ fn an_empty_search_says_why() {
     assert_eq!(t.body(), [format!("  {NO_MATCH}")]);
 }
 
+/// A folder that draws nothing (a lone joiner) beside a name as wide as its room: the row
+/// and the project line draw no gap for it, and nothing goes past the width.
+#[test]
+fn a_folder_with_no_width_adds_nothing_to_a_row() {
+    let (mut data, ctx) = lantern();
+    data.projects.clear();
+    data.upsert(
+        Topic::Projects,
+        vec![project(9, "<AA a-aa", "\u{200d}", None)],
+    );
+    // Body widths 20, 18 and 10 (the popup's body is 2 cells narrower than it).
+    for w in [22, 20, 12] {
+        let mut t = T::with(data.clone(), ctx.clone(), opened_in("/h/elsewhere"));
+        t.size = Size { w, h: 12 };
+        let limit = usize::from(w - 2);
+        let screen = t.screen();
+        let row = screen.body[0].0.text();
+        assert_eq!(row.trim_end(), " <AA a-aa", "at {limit}");
+        assert!(text::width(&row) <= limit, "{row:?} at {limit}");
+        // Picked, it is on the project line, with no gap after its name.
+        assert_eq!(t.key(Key::Enter), Vec::new());
+        let head = t.head(0);
+        assert_eq!(head.trim_end(), head, "at {limit}");
+        assert!(head.ends_with("<AA a-aa"), "{head:?} at {limit}");
+        assert!(text::width(&head) <= limit, "{head:?} at {limit}");
+    }
+    // A panel narrower than a body can be (the views' least width, 10).
+    let mut panel = Panel::new(View::Worktree);
+    panel.set_start(opened_in("/h/elsewhere"));
+    let size = Size { w: 4, h: 8 };
+    let screen = panel.screen(&data, &ctx, size);
+    for (line, _) in &screen.body {
+        assert!(text::width(&line.text()) <= 10, "{:?}", line.text());
+    }
+}
+
 // ---------- the keys ----------
 
 #[test]

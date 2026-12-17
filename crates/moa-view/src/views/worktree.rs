@@ -346,11 +346,17 @@ fn row_line(row: &Row, terms: &[String], nw: usize, width: usize, ctx: &Ctx) -> 
     let name = fit(&ellipsize(&row.name, nw), nw);
     let mut spans = vec![Span::new(" ", tone)];
     spans.extend(highlighted(&name, terms, tone, false));
-    let left = width.saturating_sub(1 + nw + 2);
-    if let Some(folder) = fit_folder(&row.folder, &ctx.home, left) {
-        spans.push(Span::new(format!("  {folder}"), Tone::Dim));
-    }
+    spans.extend(folder_after(&row.folder, &ctx.home, 1 + nw, width));
     Line::new(spans).with_item(row.item.clone())
+}
+
+/// `  <folder>`, dim, after `used` cells of a line `width` wide: the gap and the folder as
+/// they fit, the gap counted; `None` when there is no room for both, or the folder draws
+/// nothing (a gap with nothing after it would only overflow).
+fn folder_after(folder: &Path, home: &Path, used: usize, width: usize) -> Option<Span> {
+    let room = width.checked_sub(used + 2)?;
+    let shown = fit_folder(folder, home, room).filter(|f| !f.is_empty())?;
+    Some(Span::new(format!("  {shown}"), Tone::Dim))
 }
 
 /// `folder` as it fits `room` cells: with home as `~`; else its last two parts
@@ -423,11 +429,9 @@ fn chosen(data: &Data, ctx: &Ctx, form: &Form, room: usize) -> Vec<Span> {
         return vec![Span::new(ellipsize(NO_PROJECT, room), Tone::Dim)];
     };
     let name = ellipsize(&clean(&name), room);
-    let left = room.saturating_sub(text::width(&name) + 2);
+    let used = text::width(&name);
     let mut spans = vec![Span::bold(name, Tone::Text)];
-    if let Some(folder) = fit_folder(folder, &ctx.home, left) {
-        spans.push(Span::new(format!("  {folder}"), Tone::Dim));
-    }
+    spans.extend(folder_after(folder, &ctx.home, used, room));
     spans
 }
 
