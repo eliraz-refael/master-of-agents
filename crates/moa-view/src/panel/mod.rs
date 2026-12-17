@@ -457,7 +457,7 @@ impl Panel {
     pub fn forget_replies(&mut self) {
         self.forget_pick();
         self.ui.worktree.asked = None;
-        self.ui.worktree.accounts_tag = None;
+        self.ui.worktree.latest_question = None;
         self.console.asked = None;
         self.console.waits.clear();
     }
@@ -531,8 +531,16 @@ impl Panel {
             self.start_form(data);
         }
         let mut g = geometry(self.view, self.view.framed() && !self.popup, size);
-        if self.view == View::Worktree && self.ui.worktree.choices(data).is_some() {
-            g = g.with_form_rows(1);
+        if self.view == View::Worktree {
+            // The account line takes a row from the body; a head with no room for it leaves
+            // the line out, and the name line and the cursor stay.
+            let choices = self.ui.worktree.choices(data).is_some();
+            let taller = g.with_form_rows(1);
+            let room = taller.head != g.head;
+            self.ui.worktree.account_row = choices && room;
+            if choices && room {
+                g = taller;
+            }
         }
         let was = self.selected().cloned();
         let width = build_width(&g);
@@ -779,7 +787,7 @@ impl Panel {
             return jumped.then_some(Out::Close);
         }
         if self.awaits_accounts(tag) {
-            self.ui.worktree.accounts_tags.remove(&tag);
+            self.ui.worktree.pending_questions.remove(&tag);
             self.accounts_replied(tag, result);
             return None;
         }
@@ -896,7 +904,7 @@ impl Panel {
         } else if let Some(r) = g.head.filter(|r| r.h > 0 && r.w > 0) {
             let (built, row) = if self.view == View::Worktree {
                 let built = worktree::head(data, ctx, &self.ui, build_width(&g));
-                (built, worktree::cursor_row(&self.ui.worktree, data))
+                (built, worktree::cursor_row(&self.ui.worktree))
             } else {
                 let m = picks(&mut self.picks, data, &self.ui.query);
                 (picker::head(m, &self.ui.query, build_width(&g)), Some(0))

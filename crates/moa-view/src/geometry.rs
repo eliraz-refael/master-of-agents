@@ -139,14 +139,18 @@ impl Geometry {
     }
 
     /// The new-worktree form's head `rows` taller, its rows taken from the top of the body: the
-    /// account line. A form too short to show its head whole, and its other views, are as they
-    /// are.
+    /// account line. The body keeps at least one row: a form too short for that, or to show
+    /// its head whole, and its other views, are as they are (the caller sees the head didn't
+    /// grow).
     pub fn with_form_rows(mut self, rows: u16) -> Geometry {
         let Some(head) = self.head.filter(|h| h.h == FORM) else {
             return self;
         };
         let b = self.body;
-        let more = rows.min(b.h);
+        if b.h <= rows {
+            return self;
+        }
+        let more = rows;
         self.head = Some(Rect::new(head.x, head.y, head.w, head.h + more));
         self.body = Rect::new(b.x, b.y + more, b.w, b.h - more);
         self

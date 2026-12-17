@@ -1156,7 +1156,7 @@ impl Loop {
             // Every panel hears it: it shows a while, dim, and goes (its deadline wakes us).
             LiveMsg::Event(CoreEvent::Ui { text }) => self.panel.event(&text, now()),
             LiveMsg::Reply { tag, result } => {
-                if !self.asked.remove(&tag) {
+                if !self.asked.remove(&tag) && !self.panel.awaits_accounts(tag) {
                     return false;
                 }
                 let out = self.panel.replied(tag, result);
@@ -1362,7 +1362,8 @@ impl Loop {
         let tag = live.send(Op::WorktreeAccounts {
             folder: folder.clone(),
         });
-        self.asked.insert(tag);
+        // Not in `asked`: a close doesn't wait for this answer ([`Loop::act`]); the panel
+        // takes it if it comes in time ([`Loop::take`]).
         self.panel.accounts_asked(folder, tag);
     }
 
@@ -2797,7 +2798,7 @@ mod tests {
         lp.panel.screen(&lp.data, &ctx, SIZE);
         // Link down: nothing is asked.
         lp.ask_accounts();
-        assert!(lp.asked.is_empty());
+        assert!(lp.panel.wants_accounts(&lp.data).is_some());
         let topics = super::topics(View::Worktree, true);
         let Ok(linked) =
             super::connect(client, super::once_ops(View::Worktree), topics, None).await
@@ -2809,9 +2810,14 @@ mod tests {
             key: linked.key,
         };
         lp.ask_accounts();
-        assert_eq!(lp.asked.len(), 1, "asked once");
-        lp.ask_accounts();
-        assert_eq!(lp.asked.len(), 1, "not again for the same folder");
+        assert_eq!(lp.panel.wants_accounts(&lp.data), None, "asked");
+        // The question holds nothing up: the popup closes at once, answered or not.
+        assert!(lp.asked.is_empty());
+        assert!(
+            lp.act(vec![Out::Close]),
+            "Esc waits for the accounts' answer"
+        );
+        assert!(lp.close_by.is_none());
         let want = Op::WorktreeAccounts {
             folder: "/h/private/lantern".into(),
         };
@@ -2825,6 +2831,15 @@ mod tests {
         })
         .await;
         assert_eq!(sent, Ok(true), "moa never heard the question");
+        // Its reply still reaches the panel, though nothing waits for it.
+        let Link::Up { live, .. } = &mut lp.link else {
+            panic!("not up");
+        };
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), live.recv())
+            .await
+            .expect("no reply");
+        assert!(matches!(reply, LiveMsg::Reply { .. }), "{reply:?}");
+        assert!(lp.take(reply), "the answer redraws");
     }
 
     /// The new-worktree popup's loop walks for repositories once the brain and the projects

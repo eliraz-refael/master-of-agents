@@ -99,6 +99,8 @@ pub struct Accounts {
     /// The one chosen, an index into `list`: the rule's pick at first, none when the rule
     /// picks none and ⇧tab hasn't chosen.
     pub at: Option<usize>,
+    /// ⇧tab moved `at` since the answer came.
+    pub stepped: bool,
 }
 
 /// The form's own state, kept in the panel ([`ViewUi::worktree`]).
@@ -114,8 +116,11 @@ pub struct Form {
     /// The folder the accounts were last asked for, the tag that question went out under, and
     /// the tags of every question still unanswered (an answer to an earlier one is dropped).
     pub(crate) asked: Option<PathBuf>,
-    pub(crate) accounts_tag: Option<u64>,
-    pub(crate) accounts_tags: BTreeSet<u64>,
+    pub(crate) latest_question: Option<u64>,
+    pub(crate) pending_questions: BTreeSet<u64>,
+    /// The account line is drawn: there are choices and the head has the row for it. Set as
+    /// the layout is made.
+    pub(crate) account_row: bool,
     /// The search is open on the project line.
     pub searching: bool,
     pub name: Editor,
@@ -472,8 +477,11 @@ pub fn head(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Head {
 
 /// The account line, between the project and the name: the account chosen, bright (or
 /// [`NO_ACCOUNT`], dim), as it fits `room` cells. Only when there are accounts to choose
-/// between ([`Form::choices`]).
+/// between ([`Form::choices`]) and the head has a row for it ([`Form::account_row`]).
 fn account_line(data: &Data, form: &Form, width: usize, room: usize) -> Option<Line> {
+    if !form.account_row {
+        return None;
+    }
     let choices = form.choices(data)?;
     let span = match choices.at {
         Some(i) => Span::bold(ellipsize(&clean(&choices.list[i]), room), Tone::Text),
@@ -497,8 +505,8 @@ fn chosen(data: &Data, ctx: &Ctx, form: &Form, room: usize) -> Vec<Span> {
 
 /// The head row the terminal's cursor stands in: the project line's in the search, the name
 /// line's otherwise; none while an answer with a note is shown.
-pub fn cursor_row(form: &Form, data: &Data) -> Option<u16> {
-    let name = if form.choices(data).is_some() { 2 } else { 1 };
+pub fn cursor_row(form: &Form) -> Option<u16> {
+    let name = if form.account_row { 2 } else { 1 };
     match (form.done.is_some(), form.searching) {
         (true, _) => None,
         (false, true) => Some(0),

@@ -47,14 +47,19 @@ impl Panel {
     /// [`Panel::replied`], and what the form held for another folder stays hidden meanwhile.
     pub fn accounts_asked(&mut self, folder: PathBuf, tag: u64) {
         let form = &mut self.ui.worktree;
+        // What was held for another folder is of no use again: only a question for the same
+        // folder (the connection came back) leaves its answer in place until the new one.
+        if form.accounts.as_ref().is_some_and(|a| a.folder != folder) {
+            form.accounts = None;
+        }
         form.asked = Some(folder);
-        form.accounts_tag = Some(tag);
-        form.accounts_tags.insert(tag);
+        form.latest_question = Some(tag);
+        form.pending_questions.insert(tag);
     }
 
     /// Whether `tag` is a question about the accounts that waits for its answer.
-    pub(super) fn awaits_accounts(&self, tag: u64) -> bool {
-        self.ui.worktree.accounts_tags.contains(&tag)
+    pub fn awaits_accounts(&self, tag: u64) -> bool {
+        self.ui.worktree.pending_questions.contains(&tag)
     }
 
     /// moa's answer about the accounts for the folder last asked: they become the choices,
@@ -63,7 +68,11 @@ impl Panel {
         let form = &mut self.ui.worktree;
         // The answer to a folder the line has left since is of no use; the latest question's
         // is the only one taken.
-        if form.accounts_tag != Some(tag) {
+        if form.latest_question != Some(tag) {
+            return;
+        }
+        // A create that is out, or its answer, is shown as it is: nothing changes under it.
+        if form.busy || form.done.is_some() {
             return;
         }
         let Some(folder) = form.asked.clone() else {
@@ -83,10 +92,26 @@ impl Panel {
                 .and_then(|p| p.as_str().map(String::from));
             names(&done.data, "accounts").map(|list| (pick, list))
         });
-        form.accounts = list.map(|(pick, list)| Accounts {
-            at: pick.and_then(|p| list.iter().position(|n| *n == p)),
-            folder,
-            list,
+        // The same folder and the same accounts in the same order as before (the connection
+        // came back): what the user stepped to stays.
+        let kept = form
+            .accounts
+            .take()
+            .filter(|a| a.stepped && a.folder == folder)
+            .and_then(|a| Some((a.at?, a.list)));
+        form.accounts = list.map(|(pick, list)| match kept {
+            Some((at, before)) if before == list => Accounts {
+                at: Some(at),
+                stepped: true,
+                folder,
+                list,
+            },
+            _ => Accounts {
+                at: pick.and_then(|p| list.iter().position(|n| *n == p)),
+                stepped: false,
+                folder,
+                list,
+            },
         });
     }
 
@@ -98,6 +123,7 @@ impl Panel {
         };
         if let Some(a) = &mut self.ui.worktree.accounts {
             a.at = Some(a.at.map_or(0, |i| (i + 1) % len));
+            a.stepped = true;
         }
     }
 
