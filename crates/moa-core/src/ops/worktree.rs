@@ -4,6 +4,7 @@
 //! opens the session as `open` does, its reply held until the tab is up. Once git has made a
 //! worktree it is recorded and the answer names its folder, whatever becomes of the session.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -16,7 +17,7 @@ use crate::Now;
 use crate::change::Change;
 use crate::core::{Tx, cant_save, cant_save_now, post_commit};
 use crate::effect::Effect;
-use crate::model::{CreatedBy, ProjectId, Workspace, WorkspaceId};
+use crate::model::{CreatedBy, ProjectId, Session, Workspace, WorkspaceId};
 use crate::op::{ConnId, OpError};
 use crate::state::{Caller, State, Table};
 use crate::tmux::link::Said;
@@ -147,11 +148,12 @@ fn checked(
 }
 
 /// The account the session opens under, the first of these that `open` would take for
-/// `asked`'s folder ([`check_open`]): the asking session's, the account of the session of
-/// `asked`'s project active last, the brain's `open_account`, and, when the brain names
-/// none, the only account `open` would take there (with two or more moa doesn't guess). One
-/// `open` would refuse is skipped, except a named `open_account`, whose refusal is `open`'s.
-/// With none, the refusal is `open`'s own for no account given.
+/// `asked`'s folder ([`check_open`]): the asking session's, the account of the project's
+/// most recent session whose account can open there, the brain's `open_account`, and, when
+/// the brain names none, the only account `open` would take there (with two or more moa
+/// doesn't guess). A session without an account, or with one `open` would refuse, is passed
+/// over. A named `open_account` that `open` refuses is not: its refusal is `open`'s. With
+/// none, the refusal is `open`'s own for no account given.
 fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<String, OpError> {
     let takes = |name: &str| {
         check_open(
@@ -167,20 +169,20 @@ fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<Strin
         Caller::Session(id, _) => state.session(*id).and_then(|s| s.account.clone()),
         _ => None,
     };
-    let latest = asked.project.and_then(|p| {
-        state
-            .sessions()
-            .filter(|s| s.project_id == Some(p))
-            // The latest `activity_at`, then the latest `created_at`; a tie on both takes
-            // the last one iterated.
-            .max_by_key(|s| (s.activity_at, s.created_at))
-            .and_then(|s| s.account.clone())
-    });
+    // The project's sessions, newest first: by `activity_at` (`created_at` for one with
+    // none, as sleep counts it), then `created_at`; a tie on both keeps the order iterated.
+    let mut mine: Vec<&Session> = state
+        .sessions()
+        .filter(|s| asked.project.is_some() && s.project_id == asked.project)
+        .collect();
+    mine.sort_by_key(|s| Reverse((s.activity_at.unwrap_or(s.created_at), s.created_at)));
+    let recent = mine.into_iter().filter_map(|s| s.account.clone());
     let default = open_account(state);
     let unset = default.is_none();
-    if let Some(name) = [asker, latest, default]
+    if let Some(name) = asker
         .into_iter()
-        .flatten()
+        .chain(recent)
+        .chain(default)
         .find(|n| takes(n))
     {
         return Ok(name);

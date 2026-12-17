@@ -1420,3 +1420,92 @@ fn an_open_account_that_cant_open_there_is_refused_not_stepped_over() {
         "acct-d can't open sessions in that folder"
     );
 }
+
+/// A session of project `Kiln` (id 9, at `~/private/kiln`) as the store could hold it:
+/// `n` makes its id, and `activity_at` may be none.
+fn kiln_session(n: u32, account: &str, activity_at: Option<i64>, created_at: i64) -> Session {
+    Session {
+        id: format!("00000000-0000-4000-8000-{n:012}").parse().unwrap(),
+        agent_kind: moa_core::model::AgentKind::Claude,
+        account: Some(account.into()),
+        cwd: None,
+        start_cwd: None,
+        project_id: Some(ProjectId(9)),
+        title: None,
+        title_locked: false,
+        group_path: None,
+        lifecycle: moa_core::model::Lifecycle::Ended,
+        activity: moa_core::model::Activity::Idle,
+        activity_at: activity_at.map(moa_core::UtcMs),
+        activity_why: None,
+        last_prompt: None,
+        last_turn_end_at: None,
+        seen_at: None,
+        asleep_at: None,
+        archived_at: None,
+        location: moa_core::model::Location::Here,
+        resume_failed: false,
+        created_at: moa_core::UtcMs(created_at),
+        last_seen_at: None,
+    }
+}
+
+/// `toml`'s brain holding project Kiln and `sessions` of it, its link up.
+fn with_kiln_sessions(toml: &str, sessions: Vec<Session>) -> (TypicalBrain, State) {
+    let b = TypicalBrain::new();
+    let deps = Deps {
+        session_plugin: PathBuf::from(PLUGIN),
+        home: b.home.clone(),
+        ..Deps::default()
+    };
+    let mut snapshot = b.snapshot();
+    snapshot.projects.push(Project {
+        id: ProjectId(9),
+        name: "Kiln".into(),
+        path: Some(b.home.join("private/kiln").display().to_string()),
+        status: ProjectStatus::Active,
+        summary: None,
+        last_activity_on: None,
+        created_at: b.now().wall,
+        updated_at: b.now().wall,
+        look_at: None,
+        hint: None,
+    });
+    snapshot.sessions.extend(sessions);
+    let mut st = loaded_with(&b, toml, deps, snapshot);
+    link_up(&b, &mut st);
+    (b, st)
+}
+
+/// A session with no `activity_at` counts from its `created_at`, so a newer one without it
+/// is not ranked below an older one that has it.
+#[test]
+fn a_session_with_no_activity_time_counts_from_its_creation() {
+    let now = TypicalBrain::new().now().wall.0;
+    let sessions = vec![
+        kiln_session(1, "acct-a", Some(1_000), 1_000),
+        kiln_session(2, "acct-b", None, now),
+    ];
+    let (b, mut st) = with_kiln_sessions(TWO_NO_DEFAULT, sessions);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(
+        opened_under(&b, &mut st, &ask, &b.home.join("private/kiln")),
+        "acct-b"
+    );
+}
+
+/// The project's latest session is under an account moa.toml no longer lists: the one
+/// before it is used.
+#[test]
+fn an_older_session_s_account_is_used_when_the_latest_cant_open() {
+    let sessions = vec![
+        kiln_session(1, "acct-b", Some(1_000), 1_000),
+        kiln_session(2, "acct-gone", Some(2_000), 2_000),
+    ];
+    let (b, mut st) = with_kiln_sessions(TWO_NO_DEFAULT, sessions);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(
+        opened_under(&b, &mut st, &ask, &b.home.join("private/kiln")),
+        "acct-b"
+    );
+}
