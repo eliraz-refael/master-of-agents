@@ -220,3 +220,42 @@ state, the last clean check, when it ended).
 - **Tests:** a temporary real git repository for the git effect (no test makes one today), a
   core test for the whole operation with git faked, and a real-tmux test that opens the
   popup, types a name and sees the session's tab, on tmux 3.4 and 3.8.
+
+## As built (2026-12-17)
+
+What changed between this design and the code, and why. The plan
+(`docs/superpowers/plans/2026-12-16-moa-worktree-sessions.md`) lists its own differences;
+these came up while building.
+
+- **The key** is `Ctrl-a w`; `w` in the tree and projects views; "New worktree session…" in
+  the main menu; `moactl worktree new <project|folder> <name> [--bg] [--json]`.
+- **The preview says `from the main branch`,** not `from origin/main`: the popup runs no
+  git. The answer after creation names the real start.
+- **A name can be at most 250 bytes.** Git creates the branch before the folder, so a name
+  too long for a folder would leave a branch behind.
+- **After `git worktree add` fails or times out, moa looks at what exists.** A failing or
+  slow post-checkout hook still gives the worktree and its session, and the answer adds
+  `· but git said: …` or `· but git took too long and was stopped`. A branch git left
+  behind is named in the answer. Nothing is deleted.
+- **The popup stays open when the answer has something to tell** (the fetch failed, or git
+  complained) until Enter. With nothing to tell, it closes when the tab is up.
+- **Asking from inside a worktree keeps the project,** also for a project that is a
+  subfolder of its repository and for worktrees moa didn't create: a folder under
+  `<repository>/.claude/worktrees/<name>/` is read as the same folder in the main checkout.
+- **The checks before git look at the folder the session will open in,** not only the
+  folder asked from.
+- **moa won't ask git while it can't save,** and if saving stops while git runs, the answer
+  says the worktree is there and isn't recorded.
+- **An upgrade waits for a git job that is running.** A crash during those seconds can
+  still leave a worktree with no record; the manager will show it as found.
+- **A name used again** (after its worktree and branch were removed with git) replaces the
+  old record.
+
+Known limits:
+
+- Two failed fetches in a row answer `never fetched`: a failed fetch clears git's record of
+  the last good one.
+- A submodule, or a repository made with `--separate-git-dir`, is refused as a bare
+  repository.
+- A worktree outside `.claude/worktrees` that sits inside another repository's folder gets
+  its checks against the enclosing repository.
