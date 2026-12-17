@@ -456,6 +456,8 @@ impl Panel {
     /// stays as it is.
     pub fn forget_replies(&mut self) {
         self.forget_pick();
+        self.ui.worktree.asked = None;
+        self.ui.worktree.accounts_tag = None;
         self.console.asked = None;
         self.console.waits.clear();
     }
@@ -529,6 +531,9 @@ impl Panel {
             self.start_form(data);
         }
         let mut g = geometry(self.view, self.view.framed() && !self.popup, size);
+        if self.view == View::Worktree && self.ui.worktree.choices(data).is_some() {
+            g = g.with_form_rows(1);
+        }
         let was = self.selected().cloned();
         let width = build_width(&g);
         self.lines = if self.view == View::Picker {
@@ -773,6 +778,11 @@ impl Panel {
             self.console_replied(asked, result);
             return jumped.then_some(Out::Close);
         }
+        if self.awaits_accounts(tag) {
+            self.ui.worktree.accounts_tags.remove(&tag);
+            self.accounts_replied(tag, result);
+            return None;
+        }
         if self.ui.worktree.busy && self.pick_tag == Some(tag) {
             self.forget_pick();
             return self.form_replied(result);
@@ -886,7 +896,7 @@ impl Panel {
         } else if let Some(r) = g.head.filter(|r| r.h > 0 && r.w > 0) {
             let (built, row) = if self.view == View::Worktree {
                 let built = worktree::head(data, ctx, &self.ui, build_width(&g));
-                (built, worktree::cursor_row(&self.ui.worktree))
+                (built, worktree::cursor_row(&self.ui.worktree, data))
             } else {
                 let m = picks(&mut self.picks, data, &self.ui.query);
                 (picker::head(m, &self.ui.query, build_width(&g)), Some(0))
@@ -1009,7 +1019,7 @@ impl Panel {
         }
         if self.view == View::Worktree {
             return Span::new(
-                worktree::hint(&self.ui.worktree, usize::from(width)),
+                worktree::hint(&self.ui.worktree, data, usize::from(width)),
                 Tone::Dim,
             );
         }

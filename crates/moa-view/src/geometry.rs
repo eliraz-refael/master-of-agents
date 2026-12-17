@@ -138,6 +138,20 @@ impl Geometry {
         self
     }
 
+    /// The new-worktree form's head `rows` taller, its rows taken from the top of the body: the
+    /// account line. A form too short to show its head whole, and its other views, are as they
+    /// are.
+    pub fn with_form_rows(mut self, rows: u16) -> Geometry {
+        let Some(head) = self.head.filter(|h| h.h == FORM) else {
+            return self;
+        };
+        let b = self.body;
+        let more = rows.min(b.h);
+        self.head = Some(Rect::new(head.x, head.y, head.w, head.h + more));
+        self.body = Rect::new(b.x, b.y + more, b.w, b.h - more);
+        self
+    }
+
     /// The console's palette `rows` high, directly above its input line, its rows taken from
     /// the bottom of the feed, which keeps at least one row while it has one (F16). Its other
     /// views are as they are.
@@ -156,7 +170,8 @@ impl Geometry {
 /// The picker's head: its query line and the rule under it.
 pub const HEAD: u16 = 2;
 
-/// The new-worktree form's head: its project line, its name line and the rule under them.
+/// The new-worktree form's head: its project line, its name line and the rule under them (an
+/// account line more when it shows, [`Geometry::with_form_rows`]).
 pub const FORM: u16 = 3;
 
 /// Every part but the picker's head.

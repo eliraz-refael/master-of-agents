@@ -3,7 +3,8 @@
 //! worktree (`worktree.new`). It runs no git: the repositories it offers come from a walk its
 //! loop runs on a thread of its own ([`Repos`]).
 //!
-//! Its head is the project line, the name line and a rule. Under them, the name's preview
+//! Its head is the project line, the account line (only when more than one account can open
+//! there), the name line and a rule. Under them, the name's preview
 //! (the branch and the folder) and the last line (the wait, or moa's refusal); in the search,
 //! the projects and repositories to pick from.
 
@@ -47,6 +48,13 @@ pub const NOTHING_FOUND: &str = "no projects or repositories under this brain's 
 /// The project line before a project is chosen.
 pub const NO_PROJECT: &str = "none yet: Tab picks one";
 
+/// The account line while no account is chosen yet (moa's rule picks none).
+pub const NO_ACCOUNT: &str = "none yet: ⇧tab picks one";
+
+/// The name line's hint when there are accounts to step through: the form's own, with the
+/// key between `tab project` and `esc cancel`.
+pub const ACCOUNT_HINT: &str = "↵ create · tab project · ⇧tab account · esc cancel";
+
 /// The labels' width: `project › ` and `name    › `.
 const LEAD: usize = 10;
 
@@ -81,6 +89,18 @@ pub enum Chosen {
     Repo(PathBuf),
 }
 
+/// What moa said the accounts for one folder are (`worktree.accounts`), and which is chosen.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Accounts {
+    /// The folder it was asked for.
+    pub folder: PathBuf,
+    /// The accounts `open` would take there: the rule's pick first, then the others.
+    pub list: Vec<String>,
+    /// The one chosen, an index into `list`: the rule's pick at first, none when the rule
+    /// picks none and ⇧tab hasn't chosen.
+    pub at: Option<usize>,
+}
+
 /// The form's own state, kept in the panel ([`ViewUi::worktree`]).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Form {
@@ -88,6 +108,14 @@ pub struct Form {
     /// What the walk found, once it has answered.
     pub repos: Option<Repos>,
     pub chosen: Option<Chosen>,
+    /// moa's answer about the accounts, for the folder it was asked for: unused (and not
+    /// shown) once the project line is on another folder.
+    pub accounts: Option<Accounts>,
+    /// The folder the accounts were last asked for, the tag that question went out under, and
+    /// the tags of every question still unanswered (an answer to an earlier one is dropped).
+    pub(crate) asked: Option<PathBuf>,
+    pub(crate) accounts_tag: Option<u64>,
+    pub(crate) accounts_tags: BTreeSet<u64>,
     /// The search is open on the project line.
     pub searching: bool,
     pub name: Editor,
@@ -161,6 +189,21 @@ impl Form {
             }
             Chosen::Repo(folder) => Some((repo_name(folder), folder)),
         }
+    }
+
+    /// The accounts to choose between, when moa has answered for the folder on the project
+    /// line and more than one account can open there.
+    pub fn choices<'a>(&'a self, data: &Data) -> Option<&'a Accounts> {
+        let folder = self.folder(data)?;
+        self.accounts
+            .as_ref()
+            .filter(|a| a.folder == folder && a.list.len() > 1)
+    }
+
+    /// The account the request names: the one chosen, when there are choices to make.
+    pub fn account(&self, data: &Data) -> Option<String> {
+        let choices = self.choices(data)?;
+        choices.at.map(|i| choices.list[i].clone())
     }
 
     /// Whether the walk has answered that `folder` is in no repository.
@@ -398,6 +441,7 @@ pub fn head(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Head {
     let lead_w = text::width(&project_lead.text);
     let room = width.saturating_sub(lead_w);
     let (shown, at) = form.name.view(room);
+    let account = account_line(data, form, width, room);
     let (project, name, cursor) = if form.searching {
         let query = text::tail(&clean(&ui.query), room.saturating_sub(1));
         let cursor = lead_w + text::width(&query);
@@ -416,10 +460,26 @@ pub fn head(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Head {
         ]);
         (Line::new(spans), name, lead_w + at)
     };
+    let mut lines = vec![project];
+    lines.extend(account);
+    lines.push(name);
+    lines.push(Line::plain("─".repeat(width), Tone::Dim));
     Head {
-        lines: vec![project, name, Line::plain("─".repeat(width), Tone::Dim)],
+        lines,
         cursor: cursor.min(width.saturating_sub(1)),
     }
+}
+
+/// The account line, between the project and the name: the account chosen, bright (or
+/// [`NO_ACCOUNT`], dim), as it fits `room` cells. Only when there are accounts to choose
+/// between ([`Form::choices`]).
+fn account_line(data: &Data, form: &Form, width: usize, room: usize) -> Option<Line> {
+    let choices = form.choices(data)?;
+    let span = match choices.at {
+        Some(i) => Span::bold(ellipsize(&clean(&choices.list[i]), room), Tone::Text),
+        None => Span::new(ellipsize(NO_ACCOUNT, room), Tone::Dim),
+    };
+    Some(Line::new(vec![lead("account", false, width), span]))
 }
 
 /// The chosen project's or repository's name, bright, and its folder, dim, as they fit
@@ -437,23 +497,26 @@ fn chosen(data: &Data, ctx: &Ctx, form: &Form, room: usize) -> Vec<Span> {
 
 /// The head row the terminal's cursor stands in: the project line's in the search, the name
 /// line's otherwise; none while an answer with a note is shown.
-pub fn cursor_row(form: &Form) -> Option<u16> {
+pub fn cursor_row(form: &Form, data: &Data) -> Option<u16> {
+    let name = if form.choices(data).is_some() { 2 } else { 1 };
     match (form.done.is_some(), form.searching) {
         (true, _) => None,
         (false, true) => Some(0),
-        (false, false) => Some(1),
+        (false, false) => Some(name),
     }
 }
 
 /// The hint line for the form as it stands, as many of its keys as fit `width` cells, each
 /// whole.
-pub fn hint(form: &Form, width: usize) -> String {
+pub fn hint(form: &Form, data: &Data, width: usize) -> String {
     let hint = if form.done.is_some() {
         CLOSE_HINT
     } else if form.busy {
         BUSY_HINT
     } else if form.searching {
         PICK_HINT
+    } else if form.choices(data).is_some() {
+        ACCOUNT_HINT
     } else {
         keys::hint(View::Worktree, false)
     };
