@@ -1101,7 +1101,35 @@ fn an_answer_that_comes_while_the_request_is_out_changes_nothing() {
     t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
     assert_eq!(t.head(1), "name    › x");
     assert_eq!(t.footer(), BUSY_HINT);
+    // It isn't asked again while the create is out.
+    assert_eq!(t.asks(), None);
     // The refusal frees the form, still without a line.
     assert_eq!(t.replied(Err("no".into())), None);
     assert_eq!(t.head(1), "name    › x");
+    // The answer that was dropped is asked for again, so the accounts can still be chosen.
+    assert_eq!(t.asks(), Some(PathBuf::from("/h/private/lantern")));
+    t.accounts(Some("acct-a"), &["acct-a", "acct-b"]);
+    assert_eq!(t.head(1), "account › acct-a");
+}
+
+#[test]
+fn a_question_left_unanswered_by_a_reconnect_takes_no_later_reply() {
+    let mut t = T::new(opened_in("/h/private/lantern"));
+    assert!(t.asks().is_some());
+    let question = t.ask_tag;
+    // The connection is replaced: its tags start again, and the create goes out under the
+    // number the unanswered question had.
+    t.panel.forget_replies();
+    t.tag = question - 1;
+    t.typed("x");
+    assert_eq!(t.sent(), Some(request_as("x", None)));
+    assert_eq!(t.tag, question);
+    // Its reply is the create's: the form leaves its wait and shows the refusal.
+    assert_eq!(t.replied(Err("git said no".into())), None);
+    assert_eq!(t.footer(), NAME_HINT);
+    assert!(
+        t.body().iter().any(|l| l.contains("git said no")),
+        "{:?}",
+        t.body()
+    );
 }

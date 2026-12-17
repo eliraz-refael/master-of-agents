@@ -72,7 +72,11 @@ impl Panel {
             return;
         }
         // A create that is out, or its answer, is shown as it is: nothing changes under it.
+        // The answer is dropped, so the folder counts as not asked: a refused create asks
+        // again ([`Panel::wants_accounts`]), and its accounts can still be chosen.
         if form.busy || form.done.is_some() {
+            form.asked = None;
+            form.latest_question = None;
             return;
         }
         let Some(folder) = form.asked.clone() else {

@@ -458,6 +458,9 @@ impl Panel {
         self.forget_pick();
         self.ui.worktree.asked = None;
         self.ui.worktree.latest_question = None;
+        // A new connection counts its tags from 1 again: one kept here would take the reply
+        // to another op sent under the same tag.
+        self.ui.worktree.pending_questions.clear();
         self.console.asked = None;
         self.console.waits.clear();
     }
