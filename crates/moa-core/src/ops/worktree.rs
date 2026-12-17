@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::launch::{OpenArgs, check_open, hold, open, said_over, warn};
+use super::launch::{NO_ACCOUNT, OpenArgs, check_open, hold, open, open_account, said_over, warn};
 use super::project_named;
 use super::projects::{self, project_for};
 use super::term::{Tell, told};
@@ -148,9 +148,10 @@ fn checked(
 
 /// The account the session opens under, the first of these that `open` would take for
 /// `asked`'s folder ([`check_open`]): the asking session's, the account of the session of
-/// `asked`'s project active last, the brain's `open_account`, and the only account `open`
-/// would take there, when the brain names none (with two or more moa doesn't guess). One `open` would refuse is
-/// skipped. With none, the refusal is `open`'s own for no account given.
+/// `asked`'s project active last, the brain's `open_account`, and, when the brain names
+/// none, the only account `open` would take there (with two or more moa doesn't guess). One
+/// `open` would refuse is skipped, except a named `open_account`, whose refusal is `open`'s.
+/// With none, the refusal is `open`'s own for no account given.
 fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<String, OpError> {
     let takes = |name: &str| {
         check_open(
@@ -170,14 +171,12 @@ fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<Strin
         state
             .sessions()
             .filter(|s| s.project_id == Some(p))
+            // The latest `activity_at`, then the latest `created_at`; a tie on both takes
+            // the last one iterated.
             .max_by_key(|s| (s.activity_at, s.created_at))
             .and_then(|s| s.account.clone())
     });
-    let default = state
-        .config()
-        .brain(state.brain())
-        .and_then(|b| b.open_account)
-        .map(|n| n.to_string());
+    let default = open_account(state);
     let unset = default.is_none();
     if let Some(name) = [asker, latest, default]
         .into_iter()
@@ -203,8 +202,11 @@ fn account_for(state: &State, caller: &Caller, asked: &OpenArgs) -> Result<Strin
         account: None,
         ..*asked
     };
-    Err(check_open(state, &none_given)
-        .expect_err("an account `open` takes was found above, or none was asked for"))
+    match check_open(state, &none_given) {
+        Err(refusal) => Err(refusal),
+        // `open_account` was among the candidates above, so it can't be taken here.
+        Ok(()) => Err(OpError(NO_ACCOUNT.into())),
+    }
 }
 
 /// git's answer to job `done.job`. A refusal is told, and nothing is recorded. A worktree

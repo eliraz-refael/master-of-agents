@@ -1314,9 +1314,11 @@ fn kiln(b: &TypicalBrain, st: &mut State) -> PathBuf {
 
 #[test]
 fn with_no_open_account_the_only_eligible_account_is_used() {
+    // Kiln has no session, so no earlier step answers.
     let (b, mut st) = typical_under(ONE_NO_DEFAULT);
-    let ask = the_git(&send(&b, &mut st, 1, by_project("Lantern")));
-    assert_eq!(opened_under(&b, &mut st, &ask, &lantern(&b)), "acct-a");
+    let dir = kiln(&b, &mut st);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-a");
 }
 
 #[test]
@@ -1376,8 +1378,10 @@ fn a_latest_account_that_is_no_longer_listed_is_skipped() {
 
 #[test]
 fn the_account_is_fixed_before_git_runs() {
+    // Kiln has no session, so choosing again after git would take the new `open_account`.
     let (b, mut st) = typical_under(ONE_NO_DEFAULT);
-    let ask = the_git(&send(&b, &mut st, 1, by_project("Lantern")));
+    let dir = kiln(&b, &mut st);
+    let ask = the_git(&send(&b, &mut st, 1, by_project("Kiln")));
     // acct-b appears and acct-a's folders are unchanged, but a default now names acct-b.
     let toml = TWO_NO_DEFAULT.replace(
         "folders = [\"~/private\"]",
@@ -1385,5 +1389,34 @@ fn the_account_is_fixed_before_git_runs() {
     );
     let config = moa_core::config::Config::parse(&toml, &b.home).unwrap();
     handle_checked(&mut st, Input::Config(Ok(config)), b.now());
-    assert_eq!(opened_under(&b, &mut st, &ask, &lantern(&b)), "acct-a");
+    assert_eq!(opened_under(&b, &mut st, &ask, &dir), "acct-a");
+}
+
+/// `acct-d`, the brain's `open_account`, may only work in Lantern's folder; `acct-a` may
+/// work anywhere.
+const DEFAULT_CANT_OPEN_HERE: &str = r#"
+[brains.default]
+folders = ["~/private"]
+open_account = "acct-d"
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+
+[accounts.acct-d]
+kind = "claude"
+store = "~/.claude-d"
+launcher = "/opt/claude"
+only = ["~/private/lantern"]
+"#;
+
+#[test]
+fn an_open_account_that_cant_open_there_is_refused_not_stepped_over() {
+    let (b, mut st) = typical_under(DEFAULT_CANT_OPEN_HERE);
+    kiln(&b, &mut st);
+    assert_eq!(
+        refused(&b, &mut st, by_project("Kiln")),
+        "acct-d can't open sessions in that folder"
+    );
 }
