@@ -11,7 +11,7 @@ use moa_core::model::{Accepted, Draft, TaskId};
 use crate::ctx::Ctx;
 use crate::data::Data;
 use crate::line::{Line, Span, Tone};
-use crate::text::{clean, cut, cut_spans, spans_width, width};
+use crate::text::{clean, cut, cut_spans, fit, spans_width, width};
 use crate::views::ViewUi;
 use crate::views::worktree::said;
 
@@ -194,37 +194,56 @@ fn heading(shown: &Shown) -> &'static str {
     }
 }
 
-/// Line `slot`, numbered: ` {n} {title}` then the reason, dim; a closed or missing task is
-/// ticked, a dropped slot a dash, both dim.
+/// A slot's words before its reason: ` {n} {title}`, or ` ✓ {title or #id}` for a closed or
+/// missing task, or ` {n} —` for a dropped slot; and whether it is an open task's.
+fn head_text(data: &Data, slot: usize, task: Option<TaskId>) -> (String, bool) {
+    let n = slot + 1;
+    let Some(task) = task else {
+        return (format!(" {n} —"), false);
+    };
+    match data.tasks.get(&task) {
+        Some(t) if t.status.is_open() => (format!(" {n} {}", clean(&t.title)), true),
+        Some(t) => (format!(" ✓ {}", clean(&t.title)), false),
+        None => (format!(" ✓ #{task}"), false),
+    }
+}
+
+/// The width of the block's title column: its widest head, at most about half the body and
+/// leaving a reason 16 cells where the width allows.
+fn title_column(data: &Data, form: &Form, w: usize) -> usize {
+    let widest = (form.slots.iter().enumerate())
+        .map(|(slot, task)| width(&head_text(data, slot, *task).0))
+        .max()
+        .unwrap_or(0);
+    widest.min((w / 2).min(w.saturating_sub(18)))
+}
+
+/// Line `slot`: its head, cut and padded to the title column `col`, two spaces and the
+/// reason, dim. A closed or missing task is ticked, a dropped slot a dash, both dim and with
+/// no reason. Under [`BESIDE`] cells the reason goes on lines below instead.
 fn slot_lines(
     data: &Data,
     shown: &Shown,
     slot: usize,
     task: Option<TaskId>,
+    col: usize,
     w: usize,
 ) -> Vec<Line> {
-    let n = slot + 1;
-    let dim = |text: String| vec![Line::plain(cut(&text, w), Tone::Dim)];
-    let Some(task) = task else {
-        return dim(format!(" {n} —"));
+    let (head, open) = head_text(data, slot, task);
+    let Some(task) = task.filter(|_| open) else {
+        return vec![Line::plain(cut(&head, w), Tone::Dim)];
     };
-    let title = match data.tasks.get(&task) {
-        Some(t) if t.status.is_open() => clean(&t.title),
-        Some(t) => return dim(format!(" ✓ {}", clean(&t.title))),
-        None => return dim(format!(" ✓ #{task}")),
-    };
-    let head = cut(&format!(" {n} {title}"), w);
     let why = reason(shown.base, task);
     if why.is_empty() {
-        return vec![Line::plain(head, Tone::Text)];
+        return vec![Line::plain(cut(&head, w), Tone::Text)];
     }
     if w < BESIDE {
-        let mut lines = vec![Line::plain(head, Tone::Text)];
+        let mut lines = vec![Line::plain(cut(&head, w), Tone::Text)];
         lines.extend(said(4, &why, Tone::Dim, w));
         return lines;
     }
-    let left = w.saturating_sub(width(&head));
-    let why = cut(&why, left.saturating_sub(2));
+    let head = fit(&head, col);
+    let why = cut(&why, w.saturating_sub(col + 2));
     let mut spans = vec![Span::new(head, Tone::Text)];
     if !why.is_empty() {
         spans.push(Span::new("  ", Tone::Dim));
@@ -265,8 +284,9 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
     let mut lines = match face(data, ctx.today) {
         Face::Plan(shown) => {
             let mut lines = vec![Line::new(vec![Span::bold(heading(&shown), Tone::Head)])];
+            let col = title_column(data, form, w);
             for (slot, task) in form.slots.iter().enumerate() {
-                lines.extend(slot_lines(data, &shown, slot, *task, w));
+                lines.extend(slot_lines(data, &shown, slot, *task, col, w));
             }
             lines.extend(offer_lines(data, form, shown.base, w));
             lines

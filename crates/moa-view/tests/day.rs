@@ -168,8 +168,8 @@ fn a_draft_shows_its_lines_reasons_and_the_parked_offer() {
         [
             "moa's draft:",
             " 1 Fix the login loop  it loops on login",
-            " 2 Pick a cover  the printer needs it",
-            " 3 Write the README  the agent is on it",
+            " 2 Pick a cover        the printer needs it",
+            " 3 Write the README    the agent is on it",
             "",
             PARKED_ASK,
             "   Kite: 20 min, ask for the print quote",
@@ -333,8 +333,8 @@ fn a_refusal_stays_open_says_why_and_takes_the_row_as_it_is() {
         d.lines.reverse();
     });
     let body = t.body();
-    assert_eq!(body[1], " 1 Write the README  the agent is on it");
-    assert_eq!(body[2], " 2 Pick a cover  the printer needs it");
+    assert_eq!(body[1], " 1 Write the README    the agent is on it");
+    assert_eq!(body[2], " 2 Pick a cover        the printer needs it");
     assert_eq!(body[body.len() - 2..], ["", why]);
     assert_eq!(t.lines().last().unwrap().spans[0].tone, Tone::Warn);
     let want = Op::PlanAccept {
@@ -438,7 +438,7 @@ fn an_accepted_plan_shows_its_progress_and_a_change_is_headed_as_one() {
         [
             "today:",
             " 1 Fix the login loop  it loops on login",
-            " 2 Write the README  the agent is on it",
+            " 2 Write the README    the agent is on it",
             " 3 —",
             "",
             PARKED_ASK,
@@ -470,7 +470,7 @@ fn an_accepted_plan_shows_its_progress_and_a_change_is_headed_as_one() {
         body,
         [
             "moa's change:",
-            " 1 Pick a cover  the printer needs it",
+            " 1 Pick a cover        the printer needs it",
             " 2 Fix the login loop  it loops on login",
         ]
     );
@@ -493,7 +493,7 @@ fn a_redraft_while_open_drops_the_swaps_and_says_so() {
         d.lines.truncate(2);
     });
     let body = t.body();
-    assert_eq!(body[2], " 2 Pick a cover  the printer needs it");
+    assert_eq!(body[2], " 2 Pick a cover        the printer needs it");
     assert_eq!(body[body.len() - 2..], ["", REDRAFTED]);
     assert_eq!(t.lines().last().unwrap().spans[0].tone, Tone::Warn);
     // The next swap clears it.
@@ -622,4 +622,60 @@ fn nothing_is_cut_or_red_at_narrow_widths() {
         .map(|l| l.trim())
         .collect();
     assert_eq!(reason, "設計レビューの前に直す設計レビューの前に直す");
+}
+
+/// Where the reason on `line` starts, in display cells; `None` for a line with no reason.
+fn reason_column(line: &Line) -> Option<usize> {
+    let at = line
+        .spans
+        .iter()
+        .position(|s| s.tone == Tone::Dim && !s.text.trim().is_empty())?;
+    Some(text::spans_width(&line.spans[..at]))
+}
+
+#[test]
+fn the_reasons_line_up_in_a_column() {
+    // At 80 cells every reason starts in one column, after the widest head and two spaces.
+    let mut t = T::new();
+    let lines = t.lines();
+    let cols: Vec<_> = lines[1..4].iter().map(reason_column).collect();
+    assert_eq!(cols, [Some(21 + 2); 3], "{:?}", texts(&lines));
+    for line in &lines[1..4] {
+        let reason = line.spans.last().unwrap();
+        assert_eq!(text::width(&line.text()) - text::width(&reason.text), 23);
+    }
+
+    // One much longer title is cut at the cap (half the 78-cell body), and the reasons keep 16.
+    let (mut data, ctx) = lantern();
+    drafted(&mut data, &ctx);
+    let mut row = serde_json::to_value(&data.tasks[&TaskId(4)]).unwrap();
+    row["key"] = json!("4");
+    row["title"] = json!("Pick a cover for the paperback and a second one for the e-book edition");
+    data.upsert(Topic::Tasks, vec![row]);
+    let mut t = T::with(data, ctx);
+    let lines = t.lines();
+    let cols: Vec<_> = lines[1..4].iter().map(reason_column).collect();
+    assert_eq!(cols, [Some(41); 3], "{:?}", texts(&lines));
+    for line in &lines[1..4] {
+        let reason = line.spans.last().unwrap();
+        assert!(text::width(&reason.text) >= 16, "{reason:?}");
+    }
+    assert!(
+        lines[2]
+            .text()
+            .starts_with(" 2 Pick a cover for the paperback")
+    );
+
+    // A CJK title counts double: the column still lines up by display width.
+    let (mut data, ctx) = lantern();
+    drafted(&mut data, &ctx);
+    let mut row = serde_json::to_value(&data.tasks[&TaskId(1)]).unwrap();
+    row["key"] = json!("1");
+    row["title"] = json!("設計レビューを終わらせる");
+    data.upsert(Topic::Tasks, vec![row]);
+    let mut t = T::with(data, ctx);
+    let lines = t.lines();
+    // ` 1 ` is 3 cells and the title 24.
+    let cols: Vec<_> = lines[1..4].iter().map(reason_column).collect();
+    assert_eq!(cols, [Some(27 + 2); 3], "{:?}", texts(&lines));
 }
