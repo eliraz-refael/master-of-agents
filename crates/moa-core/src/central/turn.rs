@@ -10,13 +10,12 @@ use serde_json::{Value, json};
 
 use super::channel::Source;
 use super::feed::{
-    self, body_text, kind, permission_body, plan_body, text_body, tool_body, tool_input,
+    self, BY_MOA, body_text, kind, permission_body, plan_body, text_body, tool_body, tool_input,
 };
 use super::wire::{AcpCmd, PermKind, PermOption, StopReason, Update};
 use super::{
     Asking, Moa, Phase, account, answer, chosen, console_visible, set_unread, unread, warn,
 };
-use crate::Now;
 use crate::asks;
 use crate::change::Change;
 use crate::core::{Tx, fold_in, post_commit};
@@ -26,6 +25,7 @@ use crate::op::{Done, OpError, PermAnswer};
 use crate::state::{State, Table};
 use crate::tmux::link::log;
 use crate::tmux::toast;
+use crate::{Now, UtcMs};
 
 /// What a tool call's row says while it runs; a turn's end that isn't `end_turn`, or moa's
 /// agent going, makes it `cancelled`.
@@ -175,17 +175,141 @@ pub(super) fn permission(
         fx.push(cancelled);
         return fx;
     }
+    // A turn you didn't start has nobody there to ask: moa answers for you after a while.
+    let automatic = state
+        .central
+        .turn
+        .as_ref()
+        .is_some_and(|t| t.source != Source::You);
+    let due = automatic.then(|| {
+        UtcMs(
+            now.wall
+                .0
+                .saturating_add(state.config().moa.permission_wait_ms),
+        )
+    });
     let options = options.to_vec();
-    state.central.asking.insert(row.id, Asking { req, options });
+    let asking = Asking { req, options, due };
+    state.central.asking.insert(row.id, asking);
     record(state, tx, vec![row])
 }
 
-/// Request `id`'s row, answered with the option of `kind`: it says which.
-pub(super) fn answered_row(moa: &Moa, id: i64, kind: PermKind) -> Option<FeedEntry> {
-    asked_row(moa, id).map(|row| FeedEntry {
-        state: Some(kind.name().into()),
-        ..row.clone()
+/// Request `id`'s row, answered with the option of `kind`: it says which, and `by` when moa
+/// answered it for you.
+fn answered_row(moa: &Moa, id: i64, kind: PermKind, by_moa: bool) -> Option<FeedEntry> {
+    asked_row(moa, id).map(|row| {
+        let mut body = row.body.clone();
+        if by_moa && let Ok(mut parsed) = serde_json::from_str::<Value>(&body) {
+            parsed["by"] = json!(BY_MOA);
+            body = parsed.to_string();
+        }
+        FeedEntry {
+            body,
+            state: Some(kind.name().into()),
+            ..row.clone()
+        }
     })
+}
+
+/// Answers request `id` with `option`: its row says which in a commit of its own (`by_moa`
+/// when moa answered it, not you), and the answer goes once that is saved. Refused while
+/// writes are, and the request still waits. One way for your answer and for moa's.
+pub(super) fn settle(
+    state: &mut State,
+    now: &Now,
+    id: i64,
+    option: &PermOption,
+    by_moa: bool,
+) -> Result<Vec<Effect>, OpError> {
+    let mut tx = Tx::new(now);
+    let row = answered_row(&state.central, id, option.kind, by_moa);
+    let changes = row.iter().cloned().map(Change::Feed).collect();
+    tx.commit(state, changes)?;
+    let moa = &mut state.central;
+    if let Some(row) = row {
+        moa.written.insert(row.id, row);
+    }
+    let asked = moa.asking.remove(&id);
+    let cmd = asked.as_ref().map(|a| AcpCmd::Permission {
+        generation: moa.generation,
+        req: a.req,
+        choice: Some(option.id.clone()),
+    });
+    if let Some(asked) = asked {
+        moa.answered.insert(id, asked);
+    }
+    let mut fx = post_commit(state, tx);
+    fx.extend(cmd.map(Effect::Acp));
+    Ok(fx)
+}
+
+/// When a request of an automatic turn that nobody answered is tried again, after moa's
+/// answer for you couldn't be saved.
+const RETRY_MS: i64 = 30_000;
+
+/// The earliest moment moa answers a request for you ([`Asking::due`]).
+pub(super) fn next_give_up(moa: &Moa) -> Option<UtcMs> {
+    moa.asking.values().filter_map(|a| a.due).min()
+}
+
+/// Every request of an automatic turn past its deadline is answered by moa: no, or cancelled
+/// when it offers no no. An answer that can't be saved (writes refused) is tried again a
+/// little later, so its deadline never stays in the past.
+pub(super) fn give_up(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    let expired: Vec<i64> = state
+        .central
+        .asking
+        .iter()
+        .filter(|(_, a)| a.due.is_some_and(|d| d <= now.wall))
+        .map(|(&id, _)| id)
+        .collect();
+    for id in expired {
+        let Some(asked) = state.central.asking.get(&id) else {
+            continue;
+        };
+        let no = chosen(&asked.options, PermAnswer::No).cloned();
+        let more = match no {
+            Some(option) => match settle(state, now, id, &option, true) {
+                Ok(more) => more,
+                Err(_) => {
+                    let retry = UtcMs(now.wall.0.saturating_add(RETRY_MS));
+                    if let Some(a) = state.central.asking.get_mut(&id) {
+                        a.due = Some(retry);
+                    }
+                    vec![warn(format!(
+                        "moa couldn't answer permission request {id}; it tries again"
+                    ))]
+                }
+            },
+            None => cancel_one(state, now, id),
+        };
+        fold_in(fx, more);
+        fx.push(log(
+            LogLevel::Info,
+            format!("moa took no answer to permission request {id} as a no"),
+        ));
+    }
+}
+
+/// Request `id`, which offers no no, is cancelled: its row says so, and moa's agent hears it
+/// cancelled, as one cancelled when nobody can answer it.
+fn cancel_one(state: &mut State, now: &Now, id: i64) -> Vec<Effect> {
+    let moa = &mut state.central;
+    let (Some(asked), Some(row)) = (moa.asking.remove(&id), asked_row(moa, id)) else {
+        return Vec::new();
+    };
+    let row = FeedEntry {
+        state: Some("cancelled".into()),
+        ..row.clone()
+    };
+    let cmd = AcpCmd::Permission {
+        generation: moa.generation,
+        req: asked.req,
+        choice: None,
+    };
+    let mut fx = record(state, Tx::new(now), vec![row]);
+    fx.push(Effect::Acp(cmd));
+    fx
 }
 
 /// Nobody will answer the requests that wait any more (`console.cancel`): moa's agent hears

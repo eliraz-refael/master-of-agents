@@ -8,7 +8,9 @@
 //! itself waits on no ask (A10: its `moactl ask` or `reply` blocks its turn for up to its
 //! wait; anyone else's wait on moa's ask holds nothing): you, or the peer, may take as long
 //! as you like, and the turn gets a fresh span once nothing waits. After the cancel the turn
-//! should stop, so a request or an ask then doesn't hold the restart off.
+//! should stop, so a request or an ask then doesn't hold the restart off. In a turn you didn't
+//! start a request doesn't wait for ever: after `permission_wait_seconds` moa answers it no
+//! (`turn::give_up`), on this same timer.
 //!
 //! The deadlines are wall-clock, as every deadline of the core is (there is no monotonic
 //! clock): a timer that fires more than a minute late (the Mac slept) gives the turn a fresh
@@ -115,6 +117,9 @@ impl Watchdog {
 /// cut short when it was cancelled already, and the timer is armed at the next deadline, or
 /// cancelled when no turn is watched.
 pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect>) {
+    // A request nobody answered in a turn you didn't start is answered no first: the turn is
+    // then no longer held for it.
+    turn::give_up(state, now, fx);
     let asked = asks::moa_waits(state);
     let moa = &mut state.central;
     let dog = &mut moa.watchdog;
@@ -124,7 +129,7 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
     } else if std::mem::take(&mut dog.paused) {
         dog.since = now.wall;
     }
-    let mut next = due(state);
+    let mut next = next_due(state);
     if let Some(at) = next.filter(|at| *at <= now.wall) {
         let more = match now.wall.0.saturating_sub(at.0) > LATE_MS {
             true => {
@@ -138,10 +143,19 @@ pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect
         };
         fold_in(fx, more);
         fx.extend(said(state));
-        next = due(state);
+        next = next_due(state);
     }
     let dog = &mut state.central.watchdog;
     fx.extend(rearm(&mut dog.armed, TimerKey::Watchdog, next, fired));
+}
+
+/// The next moment this timer is for: the turn's deadline ([`due`]), or the earliest a request
+/// of an automatic turn that nobody answers is answered no, whichever is first.
+fn next_due(state: &State) -> Option<UtcMs> {
+    [due(state), turn::next_give_up(&state.central)]
+        .into_iter()
+        .flatten()
+        .min()
 }
 
 /// When the turn under way is next due: `watchdog_ms` after its newest news, or
