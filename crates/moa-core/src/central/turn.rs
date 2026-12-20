@@ -125,8 +125,9 @@ pub(super) fn update(state: &mut State, now: &Now, thread: &str, update: Update)
 /// moa's agent asks before it goes on. In the turn under way the request waits for your
 /// answer: a `permission` row, `pending`, and an entry in [`Moa::asking`]; nothing is sent
 /// until you answer, or, in a turn you didn't start, until [`give_up`] answers no. One that
-/// offers nothing y, a or n could pick is cancelled at once, its row `cancelled`. Any other request (another thread, no turn, or a run that has exited)
-/// is cancelled at once, with no row.
+/// offers nothing y, a or n could pick is cancelled at once, its row `cancelled`. Any other
+/// request (another thread, no turn, or a run that has exited) is cancelled at once, with no
+/// row.
 pub(super) fn permission(
     state: &mut State,
     now: &Now,
