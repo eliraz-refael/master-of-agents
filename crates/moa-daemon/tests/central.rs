@@ -289,6 +289,41 @@ async fn a_crash_while_asking_clears_the_card() {
     up.stop().await;
 }
 
+/// A request in a wake-up's turn, which nobody answers, is answered no after the limit (10
+/// minutes), and the turn goes on and ends; a request in a turn you started keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_ups_request_nobody_answers_is_answered_no() {
+    let rig = Rig::new(&[ask(), say("understood", "m1"), end()]);
+    rig.seed_sessions(1);
+    let up = rig.start().await;
+    up.hook(&session_stop(1, ago(0), "the Kite build is green"));
+    up.wait_queued(1);
+    rig.time.advance(Duration::from_secs(45));
+    wait_prompts(&rig, 1);
+    rig.wait_permission("pending");
+    up.core.barrier().await;
+
+    rig.time.advance(minutes(9));
+    up.core.barrier().await;
+    assert!(rig.logged("permission.outcome").is_empty());
+
+    rig.time.advance(minutes(1));
+    let outcome = rig.wait_logged("permission.outcome");
+    assert_eq!(
+        outcome["params"],
+        json!({"outcome": "selected", "optionId": "no"})
+    );
+    rig.wait_permission("reject_once");
+    up.wait_state("asking", json!([]));
+    rig.wait_saved("moa", "understood");
+
+    // moa's agent was started with its allow list in the session request.
+    let news = rig.logged("session/new");
+    let allowed = &news[0]["params"]["_meta"]["claudeCode"]["options"]["allowedTools"];
+    assert_eq!(allowed[0], "Bash(moactl:*)", "{news:?}");
+    up.stop().await;
+}
+
 /// Ten sessions finish a turn at once: the first wake-up, once they settle, carries 8 of them
 /// (`wake_batch`), and the next, a gap later, the other 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

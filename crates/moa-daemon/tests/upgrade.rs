@@ -132,6 +132,45 @@ async fn the_upgrade_waits_for_moas_turn() {
     rig.restart(inherited).await.stop().await;
 }
 
+/// An upgrade that waits behind a request nobody has answered says so in `status`: a question
+/// waits for you, since when, and where to answer it. Answered, it says what it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_upgrade_says_a_question_waits() {
+    let ask = StubStep::Ask {
+        title: "delete the Harbor".into(),
+        options: vec![
+            ("yes".into(), "allow_once".into()),
+            ("no".into(), "reject_once".into()),
+        ],
+    };
+    let rig = Rig::new(&[ask, say("done", "m1"), end()]).with_exe();
+    let up = rig.start().await;
+    let mut you = up.client();
+    let turn = you.send("console.prompt", json!({"text": "tidy up", "wait": true}));
+    rig.wait_permission("pending");
+
+    assert_eq!(
+        upgrade(&up, json!({})),
+        json!({"upgrading": true, "waiting_for_moa": true})
+    );
+    // The rig's clock starts on Sunday 15 November, 12:00 in the brain's zone.
+    assert_eq!(
+        status_upgrade(&up),
+        json!(
+            "waiting for moa's turn: a question is waiting for you since Sun 15 Nov 12:00; \
+             answer it in moa's window"
+        )
+    );
+    let status = up.client().call("status", json!({}));
+    assert_eq!(status["result"]["asking_since"], json!("Sun 15 Nov 12:00"));
+
+    up.client()
+        .call("console.permission", json!({"answer": "once"}));
+    assert_eq!(answer(&you.reply(turn)), "done");
+    let inherited = up.handoff().await;
+    rig.restart(inherited).await.stop().await;
+}
+
 /// A parked `ask` and a parked `reply` both hear A13's "no reply yet" before the handoff:
 /// nobody waiting on an ask is cut off, and `moactl reply` waits again on the next image.
 /// The ask is to moa, mid-turn: once the upgrade waits, moa's channel holds it, so the turn's

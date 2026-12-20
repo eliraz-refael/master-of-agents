@@ -308,6 +308,9 @@ pub struct MoaConfig {
     /// How long a cancelled turn gets to stop before the agent is killed
     /// (`watchdog_kill_seconds`), 1 or more.
     pub watchdog_kill_ms: i64,
+    /// How long a permission request of moa's agent, in a turn you didn't start, waits for
+    /// your answer before moa answers no (`permission_wait_seconds`), 1 or more.
+    pub permission_wait_ms: i64,
 }
 
 impl Default for MoaConfig {
@@ -318,6 +321,7 @@ impl Default for MoaConfig {
             wake_batch: 8,
             watchdog_ms: 300_000,
             watchdog_kill_ms: 30_000,
+            permission_wait_ms: 600_000,
         }
     }
 }
@@ -402,6 +406,7 @@ struct RawMoa {
     wake_batch: Option<toml::Value>,
     watchdog_seconds: Option<toml::Value>,
     watchdog_kill_seconds: Option<toml::Value>,
+    permission_wait_seconds: Option<toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -752,6 +757,12 @@ impl Config {
                 .unwrap_or(default.watchdog_ms),
             watchdog_kill_ms: seconds_ms(&moa.watchdog_kill_seconds, "watchdog_kill_seconds", 1)?
                 .unwrap_or(default.watchdog_kill_ms),
+            permission_wait_ms: seconds_ms(
+                &moa.permission_wait_seconds,
+                "permission_wait_seconds",
+                1,
+            )?
+            .unwrap_or(default.permission_wait_ms),
         };
         if let Some(hide) = &raw.conversations.hide {
             config.conversations.hide = hide

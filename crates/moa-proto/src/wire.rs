@@ -83,9 +83,14 @@ pub struct StatusOk {
     /// How many panels moa started or restarted while this daemon ran.
     #[serde(default)]
     pub panel_starts: u32,
-    /// `waiting for moa's turn` while an upgrade waits; `null` otherwise.
+    /// `waiting for moa's turn` while an upgrade waits, followed by what it waits behind
+    /// when that is a question for you; `null` otherwise.
     #[serde(default)]
     pub upgrade: Option<String>,
+    /// While an upgrade waits behind a question: when the oldest one was asked, as the daemon
+    /// says it (`Sun 15 Nov 12:00`); `null` otherwise.
+    #[serde(default)]
+    pub asking_since: Option<String>,
 }
 
 /// Which topics a connection follows. `since` is the rev the client already holds.

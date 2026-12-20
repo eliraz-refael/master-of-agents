@@ -124,15 +124,16 @@ pub fn spec_on(state: &State, name: &AccountName) -> Result<AdapterSpec, OpError
         unset,
         cwd: deps.agent_dir.clone(),
         settings: settings(&ours.folders),
+        allowed: allowed(&ours.folders),
         moactl: deps.panel.exe.clone(),
     };
     Ok(spec)
 }
 
-/// The text of the agent's `.claude/settings.json`: [`ALLOWED`], and reading anything under
-/// `folders`, which are full paths (an empty one is skipped). Claude spells a full path in a
-/// rule with `//`.
-pub fn settings(folders: &[PathBuf]) -> String {
+/// The agent's allow rules: [`ALLOWED`], and reading anything under `folders`, which are full
+/// paths (an empty one is skipped). Claude spells a full path in a rule with `//`. The
+/// settings file and every session the agent opens take their list from here.
+pub fn allowed(folders: &[PathBuf]) -> Vec<String> {
     let reads = folders
         .iter()
         .filter(|f| !f.as_os_str().is_empty())
@@ -142,8 +143,13 @@ pub fn settings(folders: &[PathBuf]) -> String {
                 f.components().collect::<PathBuf>().display()
             )
         });
-    let allow: Vec<String> = ALLOWED.iter().map(|a| a.to_string()).chain(reads).collect();
-    let text = serde_json::to_string_pretty(&json!({ "permissions": { "allow": allow } }))
-        .expect("a list of strings is JSON");
+    ALLOWED.iter().map(|a| a.to_string()).chain(reads).collect()
+}
+
+/// The text of the agent's `.claude/settings.json`: [`allowed`].
+pub fn settings(folders: &[PathBuf]) -> String {
+    let text =
+        serde_json::to_string_pretty(&json!({ "permissions": { "allow": allowed(folders) } }))
+            .expect("a list of strings is JSON");
     text + "\n"
 }

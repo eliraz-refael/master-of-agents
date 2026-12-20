@@ -17,7 +17,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use moa_core::central::carry::YES_MAX;
-use moa_core::central::channel::{AUTO_KEY, auto_on};
+use moa_core::central::channel::{AUTO_KEY, Source, auto_on};
 use moa_core::central::opening::BRIEFED_KEY;
 use moa_core::central::reports::{EARLIER_MAX, LAST_MAX, TURNS_KEPT};
 use moa_core::central::wire::{AcpCmd, AcpIn, Opened, PermKind, PermOption, ThreadHow, Update};
@@ -582,9 +582,9 @@ fn queued(st: &State) -> Value {
     st.model().topics[&Topic::Feed]["state"]["queued"].clone()
 }
 
-/// From `ms` until `until` the store refuses writes; the core reloads what it saved.
-fn refuse_writes(st: &mut State, ms: i64, until: i64) -> Vec<Effect> {
-    let snapshot = Snapshot {
+/// What the store holds of `st`, less its feed.
+fn stored(st: &State) -> Snapshot {
+    Snapshot {
         sessions: st.sessions().cloned().collect(),
         conversations: st
             .sessions()
@@ -595,15 +595,20 @@ fn refuse_writes(st: &mut State, ms: i64, until: i64) -> Vec<Effect> {
         reports: st.reports().cloned().collect(),
         threads: st.threads().cloned().collect(),
         ..Snapshot::default()
+    }
+}
+
+/// From `ms` until `until` the store refuses writes; the core reloads what it saved.
+fn refuse_writes(st: &mut State, ms: i64, until: i64) -> Vec<Effect> {
+    let refuse = RefuseWrites {
+        until: UtcMs(until),
+        reason: "the disk is full".into(),
     };
     handle_checked(
         st,
         Input::Reload {
-            snapshot: Box::new(snapshot),
-            refuse_writes: Some(RefuseWrites {
-                until: UtcMs(until),
-                reason: "the disk is full".into(),
-            }),
+            snapshot: Box::new(stored(st)),
+            refuse_writes: Some(refuse),
         },
         at(ms),
     )
@@ -2600,4 +2605,384 @@ fn a_restart_right_after_the_prompt_commit_loses_nothing() -> Result<(), TestCas
     assert_eq!(d.st.reports().count(), 0);
     d.drain()?;
     d.check()
+}
+
+// ---------- a request nobody answers in a turn you didn't start ----------
+
+/// The default limit: `permission_wait_seconds`.
+const LIMIT: i64 = 600 * SEC;
+
+/// moa's turn started by a wake-up (the second of its turns), at `settings`: the state, and
+/// when the turn began.
+fn wake_turn(settings: &str) -> (State, i64) {
+    let (mut st, _) = moa_load(moa_snapshot(&TITLES[..1], vec![]), settings);
+    let fx = prompt_at(&mut st, at(T0), 1, "hello", false);
+    play(&mut st, T0, fx);
+    finished(&mut st, 0, T, "Merged PR #3");
+    let t = T + 60 * SEC;
+    let fx = end_turn(&mut st, t);
+    assert!(sent(&fx).starts_with(WAKE), "{fx:?}");
+    assert_eq!(st.central().turn.as_ref().unwrap().source, Source::Wake);
+    (st, t)
+}
+
+/// moa's turn started by your own prompt, at `T0`.
+fn your_turn() -> State {
+    let mut st = moa_brain(1);
+    let fx = prompt_at(&mut st, at(T0), 1, "hello", false);
+    play(&mut st, T0, fx);
+    st
+}
+
+/// A request `req` in the turn's thread, offering `kinds`: the ids are `yes`, `no` and so on.
+fn ask_with(st: &mut State, ms: i64, req: u64, options: &[(&str, PermKind)]) -> Vec<Effect> {
+    let turn = st.central().turn.as_ref().expect("a turn");
+    let ask = AcpIn::Permission {
+        generation: st.central().generation,
+        req,
+        thread: turn.thread.clone(),
+        title: "Run git push".into(),
+        options: options
+            .iter()
+            .map(|(id, kind)| PermOption {
+                id: id.to_string(),
+                kind: *kind,
+                name: id.to_string(),
+            })
+            .collect(),
+    };
+    hear_at(st, at(ms), ask)
+}
+
+/// [`ask_with`] the options `yes` and `no`.
+fn ask_at(st: &mut State, ms: i64, req: u64) -> Vec<Effect> {
+    let options = [("yes", PermKind::AllowOnce), ("no", PermKind::RejectOnce)];
+    ask_with(st, ms, req, &options)
+}
+
+fn fire_dog(st: &mut State, ms: i64) -> Vec<Effect> {
+    handle_checked(st, Input::Timer(TimerKey::Watchdog), at(ms))
+}
+
+/// The `Watchdog` timer as `fx` leaves it: `Some(Some(at))` set, `Some(None)` cancelled.
+fn dog_timer(fx: &[Effect]) -> Option<Option<UtcMs>> {
+    common::timers(fx, TimerKey::Watchdog)
+        .last()
+        .map(|e| match e {
+            Effect::SetTimer { at, .. } => Some(*at),
+            _ => None,
+        })
+}
+
+fn permission_cmds(fx: &[Effect]) -> Vec<(u64, Option<String>)> {
+    acps(fx)
+        .into_iter()
+        .filter_map(|c| match c {
+            AcpCmd::Permission { req, choice, .. } => Some((*req, choice.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `permission` rows of the feed, oldest first.
+fn permission_rows(st: &State) -> Vec<moa_core::model::FeedEntry> {
+    st.feed_tail()
+        .filter(|r| r.kind == "permission")
+        .cloned()
+        .collect()
+}
+
+/// What the store holds of `st`, feed included, loaded at `ms`.
+fn reload_at(st: &mut State, ms: i64, refuse: Option<RefuseWrites>) -> Vec<Effect> {
+    let mut snapshot = stored(st);
+    snapshot.feed_tail = st.feed_tail().cloned().collect();
+    snapshot.next_ids.feed = snapshot.feed_tail.last().map_or(1, |r| r.id + 1);
+    let input = Input::Reload {
+        snapshot: Box::new(snapshot),
+        refuse_writes: refuse,
+    };
+    handle_checked(st, input, at(ms))
+}
+
+#[test]
+fn a_request_in_a_wake_ups_turn_is_answered_no_at_the_limit() {
+    let (mut st, t) = wake_turn("");
+    let asked = t + SEC;
+    let generation = st.central().generation;
+    let fx = ask_at(&mut st, asked, 7);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(asked + LIMIT))));
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+
+    // Early, nothing.
+    let fx = fire_dog(&mut st, asked + LIMIT - 1);
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    assert_eq!(st.central().asking.len(), 1);
+
+    let fx = fire_dog(&mut st, asked + LIMIT);
+    assert_eq!(
+        acps(&fx),
+        [&AcpCmd::Permission {
+            generation,
+            req: 7,
+            choice: Some("no".into())
+        }]
+    );
+    assert!(acps(&fx)[0].held(), "it goes once its row is saved");
+    let rows = permission_rows(&st);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state.as_deref(), Some("reject_once"));
+    let body: Value = serde_json::from_str(&rows[0].body).unwrap();
+    assert_eq!(body["by"], "moa");
+    assert!(st.central().asking.is_empty());
+    // The turn's watchdog starts a fresh span once nothing waits.
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(asked + LIMIT + 300 * SEC))));
+}
+
+#[test]
+fn the_limit_is_a_setting() {
+    let (mut st, t) = wake_turn("[moa]\npermission_wait_seconds = 90\n");
+    let fx = ask_at(&mut st, t, 7);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(t + 90 * SEC))));
+    let fx = fire_dog(&mut st, t + 90 * SEC);
+    assert_eq!(permission_cmds(&fx), [(7, Some("no".into()))]);
+}
+
+#[test]
+fn a_request_in_your_turn_waits_for_you() {
+    let mut st = your_turn();
+    let fx = ask_at(&mut st, T0 + SEC, 7);
+    assert_eq!(dog_timer(&fx), Some(None));
+    for hours in [1, 10, 100] {
+        let fx = fire_dog(&mut st, T0 + hours * 3_600 * SEC);
+        assert!(acps(&fx).is_empty(), "{fx:?}");
+    }
+    assert_eq!(st.central().asking.len(), 1);
+    assert_eq!(permission_rows(&st)[0].state.as_deref(), Some("pending"));
+}
+
+#[test]
+fn your_answer_before_the_limit_cancels_the_give_up() {
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let answer = Op::ConsolePermission {
+        id: None,
+        answer: PermAnswer::Once,
+    };
+    let input = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(9),
+        caller: Default::default(),
+        op: answer,
+    };
+    let fx = handle_checked(&mut st, input, at(t + 60 * SEC));
+    assert_eq!(permission_cmds(&fx), [(7, Some("yes".into()))]);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    // Well past the limit, still no second answer, and the row keeps yours.
+    let fx = fire_dog(&mut st, t + 3 * LIMIT);
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    assert!(st.central().asking.is_empty());
+    let rows = permission_rows(&st);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state.as_deref(), Some("allow_once"));
+    let body: Value = serde_json::from_str(&rows[0].body).unwrap();
+    assert_eq!(body.get("by"), None);
+}
+
+#[test]
+fn each_request_has_its_own_limit() {
+    let (mut st, t) = wake_turn("");
+    let generation = st.central().generation;
+    let first = t + SEC;
+    let second = first + 3 * 60 * SEC;
+    let fx = ask_at(&mut st, first, 7);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(first + LIMIT))));
+    // The later one doesn't move the earlier deadline.
+    let fx = ask_at(&mut st, second, 8);
+    assert_eq!(dog_timer(&fx), None);
+
+    let fx = fire_dog(&mut st, first + LIMIT);
+    assert_eq!(permission_cmds(&fx), [(7, Some("no".into()))]);
+    assert_eq!(st.central().asking.len(), 1);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(second + LIMIT))));
+
+    let fx = fire_dog(&mut st, second + LIMIT);
+    assert_eq!(
+        acps(&fx),
+        [&AcpCmd::Permission {
+            generation,
+            req: 8,
+            choice: Some("no".into())
+        }]
+    );
+    assert!(st.central().asking.is_empty());
+    let states: Vec<_> = permission_rows(&st).into_iter().map(|r| r.state).collect();
+    assert_eq!(
+        states,
+        [Some("reject_once".into()), Some("reject_once".into())]
+    );
+}
+
+#[test]
+fn a_request_with_no_no_is_cancelled_at_the_limit() {
+    let (mut st, t) = wake_turn("");
+    ask_with(&mut st, t, 7, &[("yes", PermKind::AllowOnce)]);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    assert_eq!(permission_cmds(&fx), [(7, None)]);
+    assert!(!acps(&fx)[0].held(), "a cancel goes at once");
+    assert_eq!(permission_rows(&st)[0].state.as_deref(), Some("cancelled"));
+    assert!(st.central().asking.is_empty());
+}
+
+#[test]
+fn a_reload_keeps_the_deadline() {
+    let (mut st, t) = wake_turn("");
+    let generation = st.central().generation;
+    ask_at(&mut st, t, 7);
+    // The reload forgets the armed timer: it is armed again at the same deadline.
+    let fx = reload_at(&mut st, t + 2 * 60 * SEC, None);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(t + LIMIT))));
+    assert_eq!(st.central().asking.len(), 1);
+
+    // One whose deadline passed while the daemon was away is answered at once.
+    let fx = reload_at(&mut st, t + LIMIT + 5 * SEC, None);
+    assert_eq!(
+        acps(&fx),
+        [&AcpCmd::Permission {
+            generation,
+            req: 7,
+            choice: Some("no".into())
+        }]
+    );
+}
+
+#[test]
+fn an_answer_whose_commit_failed_keeps_its_deadline() {
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let before = {
+        let mut snapshot = stored(&st);
+        snapshot.feed_tail = st.feed_tail().cloned().collect();
+        snapshot.next_ids.feed = snapshot.feed_tail.last().map_or(1, |r| r.id + 1);
+        snapshot
+    };
+    // Your answer's commit fails: the reload finds the row pending, and it waits again, with
+    // the deadline it had.
+    let answer = Op::ConsolePermission {
+        id: None,
+        answer: PermAnswer::No,
+    };
+    let input = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(9),
+        caller: Default::default(),
+        op: answer,
+    };
+    handle_checked(&mut st, input, at(t + 60 * SEC));
+    assert!(st.central().asking.is_empty());
+    let input = Input::Reload {
+        snapshot: Box::new(before),
+        refuse_writes: None,
+    };
+    let fx = handle_checked(&mut st, input, at(t + 61 * SEC));
+    assert_eq!(st.central().asking.len(), 1);
+    assert_eq!(dog_timer(&fx), Some(Some(UtcMs(t + LIMIT))));
+}
+
+#[test]
+fn a_refused_give_up_is_tried_again_later() {
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let until = t + LIMIT + 120 * SEC;
+    let refuse = RefuseWrites {
+        until: UtcMs(until),
+        reason: "the disk is full".into(),
+    };
+    reload_at(&mut st, t + 2 * 60 * SEC, Some(refuse));
+    let fx = fire_dog(&mut st, t + LIMIT);
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    assert_eq!(st.central().asking.len(), 1, "it still waits");
+    // The timer isn't left in the past: that would fire at once, over and over.
+    let Some(Some(next)) = dog_timer(&fx) else {
+        panic!("a retry is armed: {fx:?}");
+    };
+    assert!(next.0 > t + LIMIT, "{next:?}");
+
+    let fx = fire_dog(&mut st, until + 60 * SEC);
+    assert_eq!(permission_cmds(&fx), [(7, Some("no".into()))]);
+}
+
+/// The lines `fx` logs, by level and message.
+fn logged(fx: &[Effect]) -> Vec<(moa_core::effect::LogLevel, String)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Log(l) => Some((l.level, l.message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_give_up_logs_what_it_did() {
+    use moa_core::effect::LogLevel;
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    let id = permission_rows(&st)[0].id;
+    let lines: Vec<_> = logged(&fx)
+        .into_iter()
+        .filter(|(_, m)| m.contains("permission request"))
+        .collect();
+    assert_eq!(
+        lines,
+        [(
+            LogLevel::Info,
+            format!("moa took no answer to permission request {id} as a no")
+        )]
+    );
+
+    // One that offers no no is cancelled, and the line says cancelled.
+    let (mut st, t) = wake_turn("");
+    ask_with(&mut st, t, 8, &[("yes", PermKind::AllowOnce)]);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    let id = permission_rows(&st)[0].id;
+    let lines: Vec<_> = logged(&fx)
+        .into_iter()
+        .filter(|(_, m)| m.contains("permission request"))
+        .collect();
+    assert_eq!(
+        lines,
+        [(
+            LogLevel::Info,
+            format!("moa cancelled permission request {id}: no answer, and it offers no no")
+        )]
+    );
+}
+
+#[test]
+fn a_refused_give_up_warns_once_and_never_says_answered() {
+    use moa_core::effect::LogLevel;
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let until = t + 3 * LIMIT;
+    let refuse = RefuseWrites {
+        until: UtcMs(until),
+        reason: "the disk is full".into(),
+    };
+    reload_at(&mut st, t + 2 * 60 * SEC, Some(refuse));
+    let mut said = Vec::new();
+    // Each retry, 30 s apart, while writes stay refused.
+    let mut at_ms = t + LIMIT;
+    for _ in 0..4 {
+        let fx = fire_dog(&mut st, at_ms);
+        said.extend(
+            logged(&fx)
+                .into_iter()
+                .filter(|(_, m)| m.contains("permission request")),
+        );
+        at_ms += 30 * SEC;
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, LogLevel::Warn);
+    assert!(said[0].1.contains("couldn't answer"), "{said:?}");
 }

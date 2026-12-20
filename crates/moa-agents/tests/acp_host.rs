@@ -48,6 +48,7 @@ fn spec(dir: &Path) -> AdapterSpec {
         unset: vec!["CLAUDE_CONFIG_DIR".into(), "CARGO_MANIFEST_DIR".into()],
         cwd: dir.to_path_buf(),
         settings: r#"{"permissions":{"allow":["Bash(moactl:*)"]}}"#.into(),
+        allowed: vec!["Bash(moactl:*)".into(), "Read(//h/kite/**)".into()],
         moactl: PathBuf::from("/tmp/moa-test-moactl"),
     }
 }
@@ -696,4 +697,34 @@ async fn resume_and_load_report_how_they_opened() {
 #[test]
 fn a_test_build_knows_no_adapter() {
     assert_eq!(moa_agents::acp::BUILT_IN_ADAPTER, None);
+}
+
+/// Every request that opens a session of moa's agent carries the allow list, so it holds
+/// whether or not the agent's folder is trusted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_session_request_carries_the_allow_list() {
+    let dir = folder(&[say("hi", Some("m1")), end()]);
+    let (adapter, mut events, _) = start_in(dir.path()).await;
+    let thread = open_new(&adapter, &mut events, dir.path()).await;
+    adapter.prompt(&thread, 1, "hello");
+    turn(&mut events).await;
+    adapter.open(
+        ThreadHow::Resume {
+            thread: thread.clone(),
+        },
+        dir.path(),
+    );
+    next(&mut events).await;
+    adapter.open(ThreadHow::Load { thread }, dir.path());
+    while !matches!(next(&mut events).await, AcpIn::Opened { .. }) {}
+
+    let want = json!({"claudeCode": {"options": {
+        "allowedTools": ["Bash(moactl:*)", "Read(//h/kite/**)"]
+    }}});
+    for method in ["session/new", "session/resume", "session/load"] {
+        let sent = logged(dir.path(), method);
+        assert_eq!(sent.len(), 1, "{method}");
+        assert_eq!(sent[0]["params"]["_meta"], want, "{method}");
+    }
+    adapter.stop().await;
 }

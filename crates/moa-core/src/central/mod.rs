@@ -151,6 +151,13 @@ pub struct Asking {
     /// The request's number, to answer it by.
     pub req: u64,
     pub options: Vec<PermOption>,
+    /// When it was asked.
+    pub since: UtcMs,
+    /// When moa answers it no, a turn you didn't start having no answer from you by then
+    /// (`permission_wait_seconds`); `None` in a turn you started, which waits for you.
+    pub due: Option<UtcMs>,
+    /// The log has said moa couldn't answer it for you (writes were refused).
+    pub warned: bool,
 }
 
 /// The core's state for moa's agent: its phase, which run of it (`generation`) the core is
@@ -597,13 +604,13 @@ pub fn answer_permission(
     };
     let result = match (found, id) {
         (Some((&id, asking)), _) => match chosen(&asking.options, answer) {
-            Some(option) => Ok((id, asking.req, option.clone())),
+            Some(option) => Ok((id, option.clone())),
             None => Err(NOT_OFFERED),
         },
         (None, Some(_)) => Err("that request isn't waiting any more"),
         (None, None) => Err("nothing is waiting for an answer"),
     };
-    let (id, asked, option) = match result {
+    let (id, option) = match result {
         Ok(found) => found,
         Err(why) => {
             return vec![Effect::Reply {
@@ -613,29 +620,16 @@ pub fn answer_permission(
             }];
         }
     };
-    let mut tx = Tx::new(now);
-    let row = turn::answered_row(&state.central, id, option.kind);
-    let changes = row.iter().cloned().map(Change::Feed).collect();
-    if let Err(e) = tx.commit(state, changes) {
-        return vec![Effect::Reply {
-            conn,
-            req,
-            result: Err(e),
-        }];
-    }
-    let moa = &mut state.central;
-    if let Some(row) = row {
-        moa.written.insert(row.id, row);
-    }
-    if let Some(asked) = moa.asking.remove(&id) {
-        moa.answered.insert(id, asked);
-    }
-    let mut fx = post_commit(state, tx);
-    fx.push(Effect::Acp(AcpCmd::Permission {
-        generation: state.central.generation,
-        req: asked,
-        choice: Some(option.id),
-    }));
+    let mut fx = match turn::settle(state, now, id, &option, false) {
+        Ok(fx) => fx,
+        Err(e) => {
+            return vec![Effect::Reply {
+                conn,
+                req,
+                result: Err(e),
+            }];
+        }
+    };
     let text = match answer {
         PermAnswer::Once => "allowed once",
         PermAnswer::Always => "allowed always",

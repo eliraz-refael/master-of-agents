@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use common::{central, loaded_with};
 use moa_core::Now;
 use moa_core::central::Phase;
-use moa_core::central::launch::{ACCOUNT_KEY, settings, spec};
+use moa_core::central::launch::{ACCOUNT_KEY, allowed, settings, spec};
 use moa_core::central::prompt::{CONSTITUTION, system_text};
 use moa_core::central::wire::{AcpCmd, ThreadHow};
 use moa_core::change::Change;
@@ -97,6 +97,21 @@ fn the_spec_runs_the_built_in_adapter_with_the_specs_env() {
     assert_eq!(spec.moactl, Path::new(EXE));
     let folders = [b.home.join("private"), b.home.join("my code")];
     assert_eq!(spec.settings, settings(&folders));
+    assert_eq!(spec.allowed, allowed(&folders));
+}
+
+/// A brain with no folders: the spec's list is the built-in rules alone, in the settings too.
+#[test]
+fn a_brain_with_no_folders_allows_only_the_built_in_rules() {
+    let b = TypicalBrain::new();
+    let text = toml("~/.claude-acct-a", "")
+        .replace("folders = [\"~/private\", \"~/my code\"]", "folders = []");
+    let st = state(&b, &text, deps(&b));
+    let (_, spec) = spec(&st).unwrap();
+    assert_eq!(spec.allowed, allowed(&[]));
+    assert_eq!(spec.allowed.len(), 7);
+    assert!(spec.allowed.iter().all(|r| !r.starts_with("Read(")));
+    assert_eq!(spec.settings, settings(&[]));
 }
 
 #[test]
@@ -214,6 +229,23 @@ fn the_allow_list_is_exact() {
 }
 "#
     );
+}
+
+/// The list the session carries is the one the settings file holds: one function builds both.
+#[test]
+fn the_settings_file_holds_the_list_the_session_carries() {
+    for folders in [
+        vec![PathBuf::from("/h/private"), PathBuf::from("/h/my code")],
+        vec![],
+    ] {
+        let file: serde_json::Value = serde_json::from_str(&settings(&folders)).unwrap();
+        assert_eq!(file["permissions"]["allow"], json!(allowed(&folders)));
+    }
+    let two = allowed(&[PathBuf::from("/h/private"), PathBuf::from("/h/my code")]);
+    assert_eq!(two.len(), 9);
+    assert_eq!(two[0], "Bash(moactl:*)");
+    assert_eq!(&two[7..], ["Read(//h/private/**)", "Read(//h/my code/**)"]);
+    assert_eq!(allowed(&[]).len(), 7);
 }
 
 /// A folder is spelled by its parts, so a trailing `/` adds nothing; an empty one is skipped.

@@ -23,6 +23,10 @@ pub mod kind {
     pub const SUGGESTION: &str = "suggestion";
 }
 
+/// The `by` of a `permission` row's body when moa answered the request for you, having had
+/// no answer from you in time.
+pub const BY_MOA: &str = "moa";
+
 /// The most of a tool's input a `tool` row keeps, in characters.
 pub const TOOL_INPUT_MAX: usize = 2_000;
 

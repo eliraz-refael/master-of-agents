@@ -673,9 +673,10 @@ fn moa_settings_default() {
             m.wake_batch,
             m.watchdog_ms,
             m.watchdog_kill_ms,
+            m.permission_wait_ms,
         )
     };
-    let defaults = (45_000, 180_000, 8, 300_000, 30_000);
+    let defaults = (45_000, 180_000, 8, 300_000, 30_000, 600_000);
     assert_eq!(want(Config::default()), defaults);
     assert_eq!(want(Config::parse("", home()).unwrap()), defaults);
     assert_eq!(want(Config::parse("[moa]\n", home()).unwrap()), defaults);
@@ -684,7 +685,7 @@ fn moa_settings_default() {
 #[test]
 fn moa_settings_parse() {
     let text = "[moa]\nwake_settle_seconds = 0\nwake_gap_seconds = 5\nwake_batch = 100\n\
-                watchdog_seconds = 2\nwatchdog_kill_seconds = 1\n";
+                watchdog_seconds = 2\nwatchdog_kill_seconds = 1\npermission_wait_seconds = 90\n";
     let m = Config::parse(text, home()).unwrap().moa;
     assert_eq!(
         (
@@ -692,9 +693,10 @@ fn moa_settings_parse() {
             m.wake_gap_ms,
             m.wake_batch,
             m.watchdog_ms,
-            m.watchdog_kill_ms
+            m.watchdog_kill_ms,
+            m.permission_wait_ms
         ),
-        (0, 5_000, 100, 2_000, 1_000)
+        (0, 5_000, 100, 2_000, 1_000, 90_000)
     );
     let one = Config::parse("[moa]\nwake_batch = 1\n", home())
         .unwrap()
@@ -717,6 +719,20 @@ fn bad_moa_settings_say_so() {
         err("[moa]\nwatchdog_kill_seconds = 0\n"),
         line(
             "watchdog_kill_seconds",
+            "a whole number of seconds, 1 or more"
+        )
+    );
+    assert_eq!(
+        err("[moa]\npermission_wait_seconds = 0\n"),
+        line(
+            "permission_wait_seconds",
+            "a whole number of seconds, 1 or more"
+        )
+    );
+    assert_eq!(
+        err("[moa]\npermission_wait_seconds = \"600\"\n"),
+        line(
+            "permission_wait_seconds",
             "a whole number of seconds, 1 or more"
         )
     );

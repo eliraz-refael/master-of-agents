@@ -105,6 +105,11 @@ fn fake_daemon(tb: &TempBrain, upgrade: Value, then: Option<&'static str>) -> Fa
                     }
                     "upgrade" => upgrade.clone(),
                     "shutdown" => json!({"result": {}}),
+                    // Asked once an upgrade's wait is over, for what it waited behind.
+                    "status" => json!({"result": {
+                        "brain": "default", "build": build, "pid": pid, "launches": 1,
+                        "sessions": {}, "caller": "you",
+                    }}),
                     other => panic!("the fake daemon was asked {other}"),
                 };
                 answer["jsonrpc"] = "2.0".into();
@@ -466,7 +471,12 @@ async fn a_busy_moa_makes_the_client_wait_then_say_so() {
         "moa is finishing a turn; it upgrades right after. Try again in a moment."
     );
     assert_eq!(spawn::launches(), before);
-    assert_eq!(methods(fake).await, ["hello", "upgrade"], "never stopped");
+    // Asked what it waits behind, which was nothing: it says what it always did.
+    assert_eq!(
+        methods(fake).await,
+        ["hello", "upgrade", "status"],
+        "never stopped"
+    );
 }
 
 #[tokio::test]

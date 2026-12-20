@@ -11,7 +11,6 @@ use std::sync::Arc;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::UtcMs;
 use crate::asks::AsksMem;
 use crate::caffeinate::Caffeinate;
 use crate::central::Moa;
@@ -29,6 +28,7 @@ use crate::publish::{ACTIVITY_SHOWN, FEED_SHOWN, MoaRow, Model};
 use crate::terminals::Closing;
 use crate::tmux::ids::{Generation, PaneId};
 use crate::tmux::link::{Link, TmuxState};
+use crate::{Now, UtcMs};
 
 /// How many hook events' keys are remembered for deduplication.
 pub(crate) const RECENT_HOOKS: usize = 4096;
@@ -343,8 +343,11 @@ pub struct StatusData {
     pub tmux_restarts: u32,
     /// How many panels moa started or restarted while this daemon ran (L7).
     pub panel_starts: u32,
-    /// [`crate::upgrade::WAITING`] while an upgrade waits for moa's turn.
+    /// What [`crate::upgrade::status`] says while an upgrade waits for moa's turn.
     pub upgrade: Option<String>,
+    /// While it waits behind a question: when the oldest one was asked
+    /// ([`crate::upgrade::question_since`]).
+    pub asking_since: Option<String>,
 }
 
 /// The terminal server the daemon is linked to: its tmux version and generation.
@@ -367,6 +370,8 @@ pub struct State {
     brain: BrainName,
     config: Config,
     pub(crate) now: UtcMs,
+    /// The brain's zone as of the last input, for the times a status says.
+    pub(crate) tz: jiff::tz::TimeZone,
     pub(crate) refuse_writes: Option<RefuseWrites>,
     pub(crate) model: Arc<Model>,
     pub(crate) projects: BTreeMap<ProjectId, Project>,
@@ -512,6 +517,7 @@ impl State {
             brain,
             config,
             now: UtcMs(0),
+            tz: jiff::tz::TimeZone::UTC,
             refuse_writes: None,
             model: Arc::new(Model::default()),
             projects: BTreeMap::new(),
@@ -645,7 +651,8 @@ impl State {
             tmux,
             tmux_restarts: self.tmux.restarts,
             panel_starts: self.panel_starts,
-            upgrade: crate::upgrade::status(self).map(String::from),
+            upgrade: crate::upgrade::status(self),
+            asking_since: crate::upgrade::question_since(self),
         }
     }
 
@@ -937,9 +944,11 @@ impl State {
         }
     }
 
-    /// The time views are computed at. `handle` sets it from `Now`.
-    pub(crate) fn set_now(&mut self, now: UtcMs) {
-        self.now = now;
+    /// The time views are computed at, and the zone they say it in. `handle` sets it from
+    /// `Now`.
+    pub(crate) fn set_now(&mut self, now: &Now) {
+        self.now = now.wall;
+        self.tz = now.tz.clone();
     }
 
     /// The session's current conversation: the latest an agent started on. A conversation's

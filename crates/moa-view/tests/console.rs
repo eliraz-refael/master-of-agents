@@ -12,7 +12,7 @@ use moa_core::state::EventWhat;
 use moa_view::ctx::Ctx;
 use moa_view::data::Data;
 use moa_view::fixture::{
-    THREAD_TODAY, choice_rows, console_rows, lantern, permission_rows, session,
+    THREAD_TODAY, choice_rows, console_rows, lantern, permission_given_up, permission_rows, session,
 };
 use moa_view::geometry::Size;
 use moa_view::line::{Line, Span, Tone, debug_lines};
@@ -640,6 +640,31 @@ fn permission_cards_at_40_and_80() {
             ("y once", "/permission 10 once"),
             ("n no", "/permission 10 no"),
         ]
+    );
+}
+
+/// A request moa answered no for you is drawn as your no is, with the sentence that says moa
+/// took the silence as a no; one you refused says nothing more.
+#[test]
+fn a_request_moa_refused_says_so() {
+    let (mut data, ctx) = asked();
+    permission_given_up(&mut data);
+    data.touch();
+    let view = build(&data, &ctx, &ConsoleUi::default(), true, 80);
+    let lines: Vec<String> = view.lines.iter().map(Line::text).collect();
+    assert!(
+        lines.contains(&s(
+            "│ ✗ refused: git push origin main · moa took the silence as a no"
+        )),
+        "{lines:#?}"
+    );
+    assert!(lines.contains(&s("│ ✗ refused: rm -rf ~/private/harbor/target")));
+    let narrow = build(&data, &ctx, &ConsoleUi::default(), true, 40);
+    assert_fits(&narrow.lines, 40);
+    let text: Vec<String> = narrow.lines.iter().map(Line::text).collect();
+    assert!(
+        text.iter().any(|l| l.contains("took the silence")),
+        "{text:#?}"
     );
 }
 

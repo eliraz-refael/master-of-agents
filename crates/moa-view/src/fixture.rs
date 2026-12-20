@@ -839,6 +839,16 @@ pub fn permission_rows(data: &mut Data) {
     data.upsert(Topic::Feed, rows.into_iter().chain([state]).collect());
 }
 
+/// Added to [`permission_rows`]: a request moa answered no for you, having had no answer from
+/// you in time (`by` `moa` in its body), in a turn an earlier wake-up started.
+pub fn permission_given_up(data: &mut Data) {
+    let at = local(date(2026, 11, 13), 9, 40);
+    let options = [("allow_once", "Allow"), ("reject_once", "Reject")];
+    let mut row = permission(11, at, "git push origin main", &options, "reject_once");
+    row["body"]["by"] = json!("moa");
+    data.upsert(Topic::Feed, vec![row]);
+}
+
 /// What the coach's big picture reads, added to the Lantern fixture: moa's hint `rename?` on
 /// Lantern, whose `Fix the login loop` last moved 17 local days ago and the task with no
 /// project 14; Kite's `Print the book` (#9) with two steps (#10, #11); Harbor's

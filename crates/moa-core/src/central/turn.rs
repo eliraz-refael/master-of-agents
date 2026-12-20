@@ -10,13 +10,12 @@ use serde_json::{Value, json};
 
 use super::channel::Source;
 use super::feed::{
-    self, body_text, kind, permission_body, plan_body, text_body, tool_body, tool_input,
+    self, BY_MOA, body_text, kind, permission_body, plan_body, text_body, tool_body, tool_input,
 };
 use super::wire::{AcpCmd, PermKind, PermOption, StopReason, Update};
 use super::{
     Asking, Moa, Phase, account, answer, chosen, console_visible, set_unread, unread, warn,
 };
-use crate::Now;
 use crate::asks;
 use crate::change::Change;
 use crate::core::{Tx, fold_in, post_commit};
@@ -26,6 +25,7 @@ use crate::op::{Done, OpError, PermAnswer};
 use crate::state::{State, Table};
 use crate::tmux::link::log;
 use crate::tmux::toast;
+use crate::{Now, UtcMs};
 
 /// What a tool call's row says while it runs; a turn's end that isn't `end_turn`, or moa's
 /// agent going, makes it `cancelled`.
@@ -124,9 +124,10 @@ pub(super) fn update(state: &mut State, now: &Now, thread: &str, update: Update)
 
 /// moa's agent asks before it goes on. In the turn under way the request waits for your
 /// answer: a `permission` row, `pending`, and an entry in [`Moa::asking`]; nothing is sent
-/// until you answer. One that offers nothing y, a or n could pick is cancelled at once, its
-/// row `cancelled`. Any other request (another thread, no turn, or a run that has exited)
-/// is cancelled at once, with no row.
+/// until you answer, or, in a turn you didn't start, until [`give_up`] answers no. One that
+/// offers nothing y, a or n could pick is cancelled at once, its row `cancelled`. Any other
+/// request (another thread, no turn, or a run that has exited) is cancelled at once, with no
+/// row.
 pub(super) fn permission(
     state: &mut State,
     now: &Now,
@@ -175,17 +176,149 @@ pub(super) fn permission(
         fx.push(cancelled);
         return fx;
     }
+    // A turn you didn't start has nobody there to ask: moa answers for you after a while.
+    let automatic = state
+        .central
+        .turn
+        .as_ref()
+        .is_some_and(|t| t.source != Source::You);
+    let due = automatic.then(|| {
+        UtcMs(
+            now.wall
+                .0
+                .saturating_add(state.config().moa.permission_wait_ms),
+        )
+    });
     let options = options.to_vec();
-    state.central.asking.insert(row.id, Asking { req, options });
+    let since = now.wall;
+    let asking = Asking {
+        req,
+        options,
+        since,
+        due,
+        warned: false,
+    };
+    state.central.asking.insert(row.id, asking);
     record(state, tx, vec![row])
 }
 
-/// Request `id`'s row, answered with the option of `kind`: it says which.
-pub(super) fn answered_row(moa: &Moa, id: i64, kind: PermKind) -> Option<FeedEntry> {
-    asked_row(moa, id).map(|row| FeedEntry {
-        state: Some(kind.name().into()),
-        ..row.clone()
+/// Request `id`'s row, answered with the option of `kind`: it says which, and `by` when moa
+/// answered it for you.
+fn answered_row(moa: &Moa, id: i64, kind: PermKind, by_moa: bool) -> Option<FeedEntry> {
+    asked_row(moa, id).map(|row| {
+        let mut body = row.body.clone();
+        if by_moa && let Ok(mut parsed) = serde_json::from_str::<Value>(&body) {
+            parsed["by"] = json!(BY_MOA);
+            body = parsed.to_string();
+        }
+        FeedEntry {
+            body,
+            state: Some(kind.name().into()),
+            ..row.clone()
+        }
     })
+}
+
+/// Answers request `id` with `option`: its row says which in a commit of its own (`by_moa`
+/// when moa answered it, not you), and the answer goes once that is saved. Refused while
+/// writes are, and the request still waits. One way for your answer and for moa's.
+pub(super) fn settle(
+    state: &mut State,
+    now: &Now,
+    id: i64,
+    option: &PermOption,
+    by_moa: bool,
+) -> Result<Vec<Effect>, OpError> {
+    let mut tx = Tx::new(now);
+    let row = answered_row(&state.central, id, option.kind, by_moa);
+    let changes = row.iter().cloned().map(Change::Feed).collect();
+    tx.commit(state, changes)?;
+    let moa = &mut state.central;
+    if let Some(row) = row {
+        moa.written.insert(row.id, row);
+    }
+    let asked = moa.asking.remove(&id);
+    let cmd = asked.as_ref().map(|a| AcpCmd::Permission {
+        generation: moa.generation,
+        req: a.req,
+        choice: Some(option.id.clone()),
+    });
+    if let Some(asked) = asked {
+        moa.answered.insert(id, asked);
+    }
+    let mut fx = post_commit(state, tx);
+    fx.extend(cmd.map(Effect::Acp));
+    Ok(fx)
+}
+
+/// When a request of an automatic turn that nobody answered is tried again, after moa's
+/// answer for you couldn't be saved.
+const RETRY_MS: i64 = 30_000;
+
+/// The earliest moment moa answers a request for you ([`Asking::due`]).
+pub(super) fn next_give_up(moa: &Moa) -> Option<UtcMs> {
+    moa.asking.values().filter_map(|a| a.due).min()
+}
+
+/// Every request of an automatic turn past its deadline is answered by moa: no, or cancelled
+/// when it offers no no. An answer that can't be saved (writes refused) is tried again a
+/// little later, so its deadline never stays in the past.
+pub(super) fn give_up(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    let expired: Vec<i64> = state
+        .central
+        .asking
+        .iter()
+        .filter(|(_, a)| a.due.is_some_and(|d| d <= now.wall))
+        .map(|(&id, _)| id)
+        .collect();
+    for id in expired {
+        let Some(asked) = state.central.asking.get(&id) else {
+            continue;
+        };
+        let no = chosen(&asked.options, PermAnswer::No).cloned();
+        let Some(option) = no else {
+            fold_in(fx, cancel_one(state, now, id));
+            fx.push(log(
+                LogLevel::Info,
+                format!("moa cancelled permission request {id}: no answer, and it offers no no"),
+            ));
+            continue;
+        };
+        match settle(state, now, id, &option, true) {
+            Ok(more) => {
+                fold_in(fx, more);
+                fx.push(log(
+                    LogLevel::Info,
+                    format!("moa took no answer to permission request {id} as a no"),
+                ));
+            }
+            Err(_) => {
+                let retry = UtcMs(now.wall.0.saturating_add(RETRY_MS));
+                let Some(a) = state.central.asking.get_mut(&id) else {
+                    continue;
+                };
+                a.due = Some(retry);
+                // Said once per request, not at every try.
+                if !std::mem::replace(&mut a.warned, true) {
+                    fx.push(warn(format!(
+                        "moa couldn't answer permission request {id}; it tries again"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// Request `id`, which offers no no, is cancelled: its row says so, and moa's agent hears it
+/// cancelled, as one cancelled when nobody can answer it.
+fn cancel_one(state: &mut State, now: &Now, id: i64) -> Vec<Effect> {
+    let (rows, cmds) = forsake(&mut state.central, &[id], true);
+    let mut fx = match rows.is_empty() {
+        true => Vec::new(),
+        false => record(state, Tx::new(now), rows),
+    };
+    fx.extend(cmds.into_iter().map(Effect::Acp));
+    fx
 }
 
 /// Nobody will answer the requests that wait any more (`console.cancel`): moa's agent hears
@@ -200,22 +333,32 @@ pub(super) fn unanswered(state: &mut State, now: &Now) -> Vec<Effect> {
     fx
 }
 
-/// Takes every request that waits: their rows as `cancelled`, and, when moa's agent is
-/// there to hear it (`told`), each answered cancelled.
+/// Takes every request that waits: see [`forsake`].
 fn forsaken(moa: &mut Moa, told: bool) -> (Vec<FeedEntry>, Vec<AcpCmd>) {
-    let asking = std::mem::take(&mut moa.asking);
-    let rows = asking
-        .keys()
-        .filter_map(|&id| asked_row(moa, id))
+    let ids: Vec<i64> = moa.asking.keys().copied().collect();
+    forsake(moa, &ids, told)
+}
+
+/// Takes the requests `ids` that wait: their rows (those the turn has written) as
+/// `cancelled`, and, when moa's agent is there to hear it (`told`), each answered cancelled,
+/// whether or not its row is found.
+fn forsake(moa: &mut Moa, ids: &[i64], told: bool) -> (Vec<FeedEntry>, Vec<AcpCmd>) {
+    let taken: Vec<(i64, Asking)> = ids
+        .iter()
+        .filter_map(|id| moa.asking.remove(id).map(|a| (*id, a)))
+        .collect();
+    let rows = taken
+        .iter()
+        .filter_map(|(id, _)| asked_row(moa, *id))
         .map(|row| FeedEntry {
             state: Some("cancelled".into()),
             ..row.clone()
         })
         .collect();
     let cmds = match told {
-        true => asking
-            .into_values()
-            .map(|a| AcpCmd::Permission {
+        true => taken
+            .into_iter()
+            .map(|(_, a)| AcpCmd::Permission {
                 generation: moa.generation,
                 req: a.req,
                 choice: None,
@@ -564,5 +707,36 @@ mod tests {
             ended(&mut st, &now, 1, Ok(StopReason::EndTurn));
             assert_eq!(unread(&st), u32::from(counts), "{counts}");
         }
+    }
+
+    /// A request whose row the turn doesn't hold is still cancelled to moa's agent, and
+    /// leaves `asking`: the agent must not wait on it for ever.
+    #[test]
+    fn a_cancel_without_a_row_still_tells_the_agent() {
+        let (mut st, now) = said_hello(true);
+        st.central.generation = 4;
+        st.central.asking.insert(
+            99,
+            Asking {
+                req: 7,
+                options: Vec::new(),
+                since: now.wall,
+                due: Some(now.wall),
+                warned: false,
+            },
+        );
+        let mut fx = Vec::new();
+        give_up(&mut st, &now, &mut fx);
+        let sent: Vec<_> = fx.iter().filter(|e| matches!(e, Effect::Acp(_))).collect();
+        assert_eq!(sent.len(), 1, "{fx:?}");
+        assert!(matches!(
+            sent[0],
+            Effect::Acp(AcpCmd::Permission {
+                generation: 4,
+                req: 7,
+                choice: None
+            })
+        ));
+        assert!(st.central.asking.is_empty());
     }
 }

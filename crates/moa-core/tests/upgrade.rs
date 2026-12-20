@@ -7,6 +7,7 @@ use common::central::{ended, first_turn, moa, prompt, thread, toml};
 use common::{at, feed, link_up, listed, replies};
 use moa_core::UtcMs;
 use moa_core::central::feed::kind;
+use moa_core::central::wire::{AcpIn, PermKind, PermOption};
 use moa_core::change::Change;
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{
@@ -17,7 +18,7 @@ use moa_core::op::OpError;
 use moa_core::state::{Deps, LoadNote, Snapshot, State};
 use moa_core::upgrade::{
     BUILD_KEY, NOTICE_NOTHING, NOTICE_REATTACH, NOTICE_RESTARTED, UPGRADING, UpgradeFacts, WAITING,
-    Why, notice_hooks, status,
+    Why, notice_hooks, question_since, status,
 };
 use moa_testkit::brain::TypicalBrain;
 
@@ -36,17 +37,77 @@ fn an_upgrade_waits_for_moas_turn_then_goes_once() {
     let b = TypicalBrain::new();
     let mut st = moa(&b);
     first_turn(&mut st, &b.now(), "th-1", false);
-    assert_eq!(status(&st), None);
+    assert_eq!(status(&st).as_deref(), None);
 
     assert_eq!(execs(&upgrade(&b, &mut st, Why::Rebuilt)), 0);
-    assert_eq!(status(&st), Some(WAITING));
+    assert_eq!(status(&st).as_deref(), Some(WAITING));
     assert_eq!(execs(&upgrade(&b, &mut st, Why::Asked)), 0);
 
     let generation = st.central().generation;
     let fx = handle_checked(&mut st, Input::Acp(ended(generation, 1)), b.now());
     assert_eq!(execs(&fx), 1, "{fx:?}");
-    assert_eq!(status(&st), None, "it has gone out");
+    assert_eq!(status(&st).as_deref(), None, "it has gone out");
     assert_eq!(execs(&upgrade(&b, &mut st, Why::Asked)), 0, "once");
+}
+
+/// moa's request `req` in thread `th-1`, heard at `ms`.
+fn ask(st: &mut State, ms: i64, req: u64) {
+    let ask = AcpIn::Permission {
+        generation: st.central().generation,
+        req,
+        thread: "th-1".into(),
+        title: "Run git push".into(),
+        options: vec![PermOption {
+            id: "no".into(),
+            kind: PermKind::RejectOnce,
+            name: "No".into(),
+        }],
+    };
+    handle_checked(st, Input::Acp(ask), at(UtcMs(ms)));
+}
+
+/// While the upgrade waits behind a request nobody has answered, `status` says a question
+/// waits for you, since when (the oldest one's time, in the brain's zone), and where to
+/// answer it; with none waiting it says what it always did.
+#[test]
+fn an_upgrade_behind_a_question_says_so() {
+    let b = TypicalBrain::new();
+    let mut st = moa(&b);
+    first_turn(&mut st, &b.now(), "th-1", false);
+    let t = b.now().wall.0;
+    // Asked before the upgrade is wanted: no upgrade, nothing more to say.
+    ask(&mut st, t, 7);
+    assert_eq!(status(&st).as_deref(), None);
+    assert_eq!(question_since(&st), None);
+
+    upgrade(&b, &mut st, Why::Asked);
+    let want = "waiting for moa's turn: a question is waiting for you since Sun 15 Nov 12:00; \
+                answer it in moa's window";
+    assert_eq!(status(&st).as_deref(), Some(want));
+    assert_eq!(question_since(&st).as_deref(), Some("Sun 15 Nov 12:00"));
+
+    // A later question doesn't move it: the oldest one's time.
+    ask(&mut st, t + 90 * 60_000, 8);
+    assert_eq!(status(&st).as_deref(), Some(want));
+
+    // Both answered: the old words.
+    let answer = |req: u64| Input::Client {
+        conn: moa_core::op::ConnId(1),
+        req: moa_core::op::ReqId(req),
+        caller: Default::default(),
+        op: moa_core::op::Op::ConsolePermission {
+            id: None,
+            answer: moa_core::op::PermAnswer::No,
+        },
+    };
+    handle_checked(&mut st, answer(20), at(UtcMs(t + 100 * 60_000)));
+    // The oldest is answered first; the later one, asked at 13:30, is the oldest left.
+    let later = "waiting for moa's turn: a question is waiting for you since Sun 15 Nov 13:30; \
+                 answer it in moa's window";
+    assert_eq!(status(&st).as_deref(), Some(later));
+    handle_checked(&mut st, answer(21), at(UtcMs(t + 101 * 60_000)));
+    assert_eq!(status(&st).as_deref(), Some(WAITING));
+    assert_eq!(question_since(&st), None);
 }
 
 /// M1: once the exec has gone out, a prompt is refused rather than starting a turn the

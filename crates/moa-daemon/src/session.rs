@@ -430,6 +430,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
             tmux_restarts: data.tmux_restarts,
             panel_starts: data.panel_starts,
             upgrade: data.upgrade,
+            asking_since: data.asking_since,
         };
         self.say(encode_result(id, &ok)).await
     }

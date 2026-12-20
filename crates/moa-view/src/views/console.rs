@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
 
 use moa_core::UtcMs;
-use moa_core::central::feed::kind;
+use moa_core::central::feed::{BY_MOA, kind};
 use moa_core::central::wire::PermKind;
 use moa_core::console::{COMMANDS, permission_args};
 use moa_core::live::DisplayState;
@@ -1578,7 +1578,8 @@ impl<'a> Draw<'a> {
 
     /// A permission request (K12). While it waits: `⚠ moa asks: <title>`, then behind the
     /// card's gutter a button for each answer it offers and the name moa's agent gives
-    /// `always`. Answered: `✓ allowed once`, `✓ allowed always` or `✗ refused`, and its title;
+    /// `always`. Answered: `✓ allowed once`, `✓ allowed always` or `✗ refused`, and its title
+    /// (and ` · moa took the silence as a no` when moa refused it for you);
     /// `⊘ not answered` when it was cancelled, or is `pending` with nothing waiting on it (a
     /// restart lost it). `None` without a title.
     fn permission(&mut self, row: &FeedRow, room: usize) -> Option<Vec<Line>> {
@@ -1592,8 +1593,12 @@ impl<'a> Draw<'a> {
                 Some("reject_once" | "reject_always") => ("✗ ", "refused", Tone::Fail),
                 _ => ("⊘ ", "not answered", Tone::Dim),
             };
-            let text = Span::new(format!("{done}: {title}"), tone);
-            return Some(hanging(Span::new(glyph, tone), vec![text], room));
+            let mut spans = vec![Span::new(format!("{done}: {title}"), tone)];
+            // moa answered it for you: the row says it took the silence as a no.
+            if row.body.get("by").and_then(Value::as_str) == Some(BY_MOA) {
+                spans.push(dim(" · moa took the silence as a no"));
+            }
+            return Some(hanging(Span::new(glyph, tone), spans, room));
         }
         let warn = |s: &str| Span::new(s, Tone::Warn);
         let mut lines = hanging(warn("⚠ "), vec![warn(&format!("moa asks: {title}"))], room);
