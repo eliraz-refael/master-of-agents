@@ -1310,6 +1310,7 @@ pub(crate) fn unknown_message(state: &State, table: &str, key: &str) -> String {
         "asks" => "ask",
         "moa_threads" => "thread",
         "nags" => "nag",
+        "day_plans" => "day plan",
         "reports" => "session report",
         "terminals" => "terminal",
         "workspaces" => "worktree",

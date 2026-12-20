@@ -11,7 +11,7 @@ use crate::Now;
 use crate::central::channel::Source;
 use crate::central::{self, Waiter};
 use crate::change::Change;
-use crate::core::Tx;
+use crate::core::{Tx, unknown_message};
 use crate::day::{
     self, DayState, MAX_LINES, MAX_SPARES, MAX_TEXT, PLAN_ASK, offer_dropped, user_started,
 };
@@ -209,8 +209,11 @@ pub(crate) fn show(state: &State) -> Result<Done, OpError> {
                         entry(state, &format!("{}", n + 1), *id, reason)
                     ));
                 }
+                // "added" only when the step exists: the offer may have been asked for and
+                // no step made.
                 if let Some(o) = drafted.offer.as_ref().filter(|_| a.offer_added) {
-                    text.push_str(&format!("\n{} (added)", parked(state, o)));
+                    let added = if a.step.is_some() { " (added)" } else { "" };
+                    text.push_str(&format!("\n{}{added}", parked(state, o)));
                 }
                 if let Some(d) = &plan.draft {
                     text.push_str("\nchange:");
@@ -305,6 +308,15 @@ pub(crate) fn accept(
     let Some((plan, base)) = plan else {
         return Err(OpError("there's no plan for today yet".into()));
     };
+    // Before any task is marked: the marks would commit and then the record's own write be
+    // refused.
+    if state.is_unknown("day_plans", &today.to_string()) {
+        return Err(OpError(unknown_message(
+            state,
+            "day_plans",
+            &today.to_string(),
+        )));
+    }
     if base.at.0 != seen {
         return Err(OpError(
             "moa changed the plan while it was open; look again".into(),

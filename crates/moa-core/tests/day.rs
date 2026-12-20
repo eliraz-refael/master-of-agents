@@ -841,6 +841,21 @@ fn plan_show_says_where_the_day_stands() {
          2 #3 Try the new popup · due Friday\n\
          parked #4 Pick the domain: pick the domain (added)"
     );
+    // The offer was asked for but no step could be made: nothing is "added".
+    let no_step = Accepted {
+        offer_added: true,
+        step: None,
+        ..a.clone()
+    };
+    let mut w = plan_world(|t| vec![plan(t, PlanStatus::Accepted, None, Some(no_step))]);
+    let got = show(&mut w);
+    assert_eq!(
+        got.text,
+        "today, Sun 15 Nov: accepted\n\
+         1 #1 Lawyers page · Harbor site is waiting on you\n\
+         2 #3 Try the new popup · due Friday\n\
+         parked #4 Pick the domain: pick the domain"
+    );
     let mut w = plan_world(|t| vec![plan(t, PlanStatus::Accepted, Some(change), Some(a.clone()))]);
     let got = show(&mut w);
     assert_eq!(
@@ -1044,9 +1059,60 @@ fn only_the_user_decides() {
     assert!(marked(&w).is_empty());
 }
 
-/// Review focus 1, 3: each refusal says its sentence and changes nothing.
+/// Review focus 3: a draft moa replaced while the popup was open is refused, `seen` off by
+/// one in either direction.
 #[test]
-fn a_stale_wrong_day_or_foreign_accept_is_refused() {
+fn a_stale_draft_is_refused() {
+    let mut w = draft_world();
+    let before = record(&w);
+    for seen in [49, 51] {
+        let ms = w.t(MIN);
+        let op = accept_op(&w, seen, &[1], false);
+        let (answer, fx) = ask(&mut w, ms, user(), op);
+        assert_eq!(
+            refusal(&answer),
+            "moa changed the plan while it was open; look again"
+        );
+        assert!(saved(&fx).is_empty());
+        assert_eq!(record(&w), before);
+        assert!(marked(&w).is_empty());
+    }
+}
+
+/// The record is one this build doesn't know (a newer build saved it): nothing is applied.
+#[test]
+fn accept_refuses_a_record_this_build_doesnt_know() {
+    let rows = |b: &moa_testkit::brain::TypicalBrain, snap: &mut moa_core::state::Snapshot| {
+        let today = b.now().local_day;
+        snap.projects = vec![project(HARBOR, "Harbor site")];
+        snap.tasks = tasks(today);
+        snap.day_plans = vec![plan(today, PlanStatus::Draft, Some(shown()), None)];
+        snap.unknown.push(moa_core::state::LoadNote {
+            table: "day_plans",
+            key: today.to_string(),
+            reason: "status",
+        });
+        snap.meta.push((BRIEFED_KEY.to_string(), today.to_string()));
+    };
+    let mut w = World::shaped(rows, |_| vec![], "");
+    let before = record(&w);
+    let ms = w.t(MIN);
+    let (answer, fx) = accept(&mut w, ms, &[1, 3], true);
+    assert_eq!(
+        refusal(&answer),
+        format!(
+            "day plan {} has a value this build doesn't know; update moa",
+            w.today()
+        )
+    );
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(marked(&w).is_empty());
+    assert_eq!(record(&w), before);
+}
+
+/// Review focus 1: each refusal says its sentence and changes nothing.
+#[test]
+fn a_wrong_day_or_malformed_accept_is_refused() {
     let mut w = draft_world();
     let before = record(&w);
     let tomorrow = w.today().tomorrow().unwrap().to_string();
@@ -1066,14 +1132,6 @@ fn a_stale_wrong_day_or_foreign_accept_is_refused() {
         (
             accept(&yesterday, 50, &[1], false),
             "that plan was for another day; look again",
-        ),
-        (
-            accept(&today, 49, &[1], false),
-            "moa changed the plan while it was open; look again",
-        ),
-        (
-            accept(&today, 51, &[1], false),
-            "moa changed the plan while it was open; look again",
         ),
         (
             accept(&today, 50, &[1, 2, 3, 5], false),
