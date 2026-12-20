@@ -1,6 +1,5 @@
 ---
 source: crates/moa-proto/tests/schema.rs
-assertion_line: 19
 expression: all
 ---
 {
@@ -188,6 +187,7 @@ expression: all
           "layouts",
           "terms",
           "feed",
+          "day",
           "conversations"
         ]
       },
@@ -2558,6 +2558,10 @@ expression: all
             "type": "array",
             "items": true
           },
+          "day": {
+            "type": "array",
+            "items": true
+          },
           "feed": {
             "type": "array",
             "items": true
@@ -2637,6 +2641,10 @@ expression: all
             "type": "array",
             "items": true
           },
+          "day": {
+            "type": "array",
+            "items": true
+          },
           "feed": {
             "type": "array",
             "items": true
@@ -2702,6 +2710,12 @@ expression: all
             }
           },
           "conversations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "day": {
             "type": "array",
             "items": {
               "type": "string"

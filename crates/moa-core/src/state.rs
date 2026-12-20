@@ -403,6 +403,7 @@ pub struct State {
     pub(crate) terminals: BTreeMap<TermId, Terminal>,
     /// The worktrees moa created.
     pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
+    /// Every day plan, by day.
     pub(crate) day_plans: BTreeMap<Date, DayPlan>,
     pub(crate) activity: BTreeMap<ActivityId, ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows by id.

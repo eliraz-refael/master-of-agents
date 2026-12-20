@@ -81,6 +81,7 @@ impl Change {
             Change::Ask(_) => &[Topic::Asks],
             Change::Group(_) | Change::DeleteGroup(_) => &[Topic::Groups],
             Change::Terminal(_) => &[Topic::Terms],
+            Change::DayPlan(_) => &[Topic::Day],
             // A thread change moves the `state` row's thread.
             Change::Thread(_) | Change::Feed(_) => &[Topic::Feed],
             // The `state` row counts the reports waiting.
@@ -94,7 +95,6 @@ impl Change {
             | Change::TaskEvent(_)
             | Change::Blocks { .. }
             | Change::Workspace(_)
-            | Change::DayPlan(_)
             | Change::DeleteSpikePane(_) => &[],
             // The views read two meta values: the current layout, and the folds.
             Change::Meta { key, .. } if key == CURRENT_KEY => &[Topic::Layouts],
@@ -112,8 +112,8 @@ impl Change {
     /// `(table, key)` of the row this edits. `.0` is always the SQL table name. Keys: `#<id>` for
     /// integer ids; the moa id for sessions and their panes; the path for groups; the thread id
     /// for `moa_threads`; `<agent_kind>/<conversation_id>` for conversations (the table's primary
-    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags; the day for a day plan; `#<task_id>` for a task's
-    /// whole `task_blocks` set. `None` for `Meta`.
+    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags; the day for a day plan;
+    /// `#<task_id>` for a task's whole `task_blocks` set. `None` for `Meta`.
     pub fn row(&self) -> Option<(&'static str, String)> {
         Some(match self {
             Change::Project(r) => ("projects", format!("#{}", r.id)),

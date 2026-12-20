@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::{Form, UiConfig};
+use crate::day;
 use crate::layout::{current_layout, leaves};
 use crate::live::{DisplayState, display_state};
 use crate::model::{FeedEntry, SessionId, Terminal};
@@ -33,6 +34,8 @@ pub enum Topic {
     Layouts,
     Terms,
     Feed,
+    // Where today's plan stands (`crate::day`): one row. A plain comment, as below.
+    Day,
     // The index of the brain's conversations (`crate::conversations`), keyed by id. A plain
     // comment: a doc comment on one variant would make the schema's topic a `oneOf`.
     Conversations,
@@ -53,6 +56,7 @@ impl Topic {
         Topic::Layouts,
         Topic::Terms,
         Topic::Feed,
+        Topic::Day,
         Topic::Conversations,
     ];
 }
@@ -552,6 +556,10 @@ impl State {
             Topic::Layouts => self.layouts_rows(),
             Topic::Terms => self.terms_rows(),
             Topic::Feed => self.feed_rows(),
+            Topic::Day => BTreeMap::from([(
+                day::ROW_KEY.to_string(),
+                keyed(day::ROW_KEY, &day::row(self)),
+            )]),
             Topic::Conversations => {
                 let rows = self.conversation_index();
                 by_key(rows.iter().map(|r| (r.id.clone(), r)))

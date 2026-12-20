@@ -168,8 +168,8 @@ fn the_backup_timer_backs_up_and_re_arms() {
         at(ts("2026-11-16T05:00:00Z")),
     );
     assert_eq!(
-        fx,
-        vec![
+        fx[..2],
+        [
             Effect::Backup {
                 day: date(2026, 11, 16)
             },
@@ -178,6 +178,14 @@ fn the_backup_timer_backs_up_and_re_arms() {
                 at: ts("2026-11-17T05:00:00Z")
             }
         ]
+    );
+    // The new day's `day` row, and nothing else.
+    let published = models(&fx);
+    assert_eq!(fx.len(), 3, "{fx:?}");
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0].topics[&Topic::Day]["today"]["day"],
+        "2026-11-16"
     );
 }
 

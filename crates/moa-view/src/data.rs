@@ -198,7 +198,7 @@ impl Data {
             }
             Topic::Status => self.caffeinate = CaffeinateView::default(),
             // Not followed (`TOPICS`).
-            Topic::Asks => {}
+            Topic::Asks | Topic::Day => {}
         }
         self.unreadable.retain(|(t, _)| *t != topic);
         self.upsert(topic, rows);
@@ -263,7 +263,7 @@ impl Data {
                 read
             }
             // The status line's (`counts`): no view draws it.
-            Topic::Asks | Topic::Status => true,
+            Topic::Asks | Topic::Status | Topic::Day => true,
         }
     }
 
@@ -298,7 +298,7 @@ impl Data {
                     None => {}
                 },
                 Topic::Status if key == CAFFEINATE => self.caffeinate = CaffeinateView::default(),
-                Topic::Asks | Topic::Status => {}
+                Topic::Asks | Topic::Status | Topic::Day => {}
             }
             self.unreadable.remove(&(topic, key.clone()));
         }
