@@ -15,7 +15,8 @@ pub const BRIEFED_KEY: &str = "moa.briefed";
 /// The opening block (D10): what moa's agent is told when the prompt opens the day.
 pub const OPENING: &str = "(moa · the user is here for the first time today, not typed by the user)\n\
                            Open the day: brief the user as a thread's first message does (see \
-                           \"How to talk\" in your instructions).";
+                           \"How to talk\" in your instructions), and draft today's plan (see \
+                           \"The day's plan\").";
 
 /// The user is here (D2): when today isn't opened yet, the opening is due today
 /// ([`super::Moa::brief_due`]). The callers are the user's own inputs only, never moa's.

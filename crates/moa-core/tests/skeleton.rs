@@ -529,6 +529,18 @@ fn op_methods_match_the_variants() {
             choice: "help me buy it".into(),
         },
         Op::SuggestionLs(NoParams),
+        Op::PlanDraft {
+            lines: vec![moa_core::op::PlanLineSpec {
+                task: 1,
+                reason: "due".into(),
+            }],
+            spares: vec![],
+            offer: Some(moa_core::op::OfferSpec {
+                task: 2,
+                step: "pick it".into(),
+            }),
+        },
+        Op::PlanShow(NoParams),
         Op::TmuxEnsure {
             tmux: Some("/usr/bin/tmux".into()),
         },
@@ -677,6 +689,7 @@ const WRITES: &[&str] = &[
     "suggest",
     "suggestion.answer",
     "suggestion.choose",
+    "plan.draft",
     "layout.set",
     "layout.apply",
     "console.prompt",
@@ -736,6 +749,7 @@ fn ops_without_params_take_missing_null_or_empty_params() {
         ("brief", Op::Brief(NoParams)),
         ("attention", Op::Attention(NoParams)),
         ("suggestion.ls", Op::SuggestionLs(NoParams)),
+        ("plan.show", Op::PlanShow(NoParams)),
         ("layout.list", Op::LayoutList(NoParams)),
         ("ui.close", Op::UiClose(NoParams)),
     ] {

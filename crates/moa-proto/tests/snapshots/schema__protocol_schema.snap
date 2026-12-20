@@ -1377,6 +1377,67 @@ expression: all
             ]
           },
           {
+            "description": "moa's draft of today's plan: up to 3 lines, up to 3 spares, and a parked offer. It\nreplaces the day's earlier draft.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "plan.draft"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "lines": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/PlanLineSpec"
+                    },
+                    "default": []
+                  },
+                  "spares": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/PlanLineSpec"
+                    },
+                    "default": []
+                  },
+                  "offer": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/OfferSpec"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  }
+                }
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "Where today's plan stands, and what is on it.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "plan.show"
+              },
+              "params": {
+                "$ref": "#/$defs/NoParams"
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "description": "The front door's handshake: answers `{\"running\": bool}` once moa's terminal server is\nlinked and has its `moa` session, or when there is no server. `tmux` is the\nabsolute path of the tmux program the front door found.",
             "type": "object",
             "properties": {
@@ -2295,6 +2356,40 @@ expression: all
           "yes",
           "no",
           "later"
+        ]
+      },
+      "PlanLineSpec": {
+        "description": "One line or spare of a plan, as `plan.draft` is given it: a task and why.",
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "reason"
+        ]
+      },
+      "OfferSpec": {
+        "description": "A plan's parked offer, as `plan.draft` is given it: a task and its first step.",
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "step"
         ]
       },
       "View": {

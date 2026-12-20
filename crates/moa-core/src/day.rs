@@ -4,13 +4,19 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DayPlan, Draft, PlanStatus};
+use crate::Now;
+use crate::central::channel::Source;
+use crate::model::{DayPlan, Draft, PlanStatus, TaskId};
+use crate::op::OfferSpec;
+use crate::stalled;
 use crate::state::State;
 use crate::time;
 
 /// A plan has at most this many lines, spares, and characters in a reason or a step.
 pub const MAX_LINES: usize = 3;
+/// A plan has at most this many spares to swap in.
 pub const MAX_SPARES: usize = 3;
+/// A reason or a first step has at most this many characters.
 pub const MAX_TEXT: usize = 80;
 
 /// The key of the `day` topic's one row.
@@ -36,10 +42,13 @@ pub enum DayState {
 /// to an accepted plan waits, and today's record.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct DayRow {
+    /// The local day the row is for.
     pub day: Date,
     pub state: DayState,
+    /// A change to an accepted plan waits for the user.
     #[serde(default)]
     pub change: bool,
+    /// Today's record, when there is one.
     #[serde(default)]
     pub plan: Option<DayPlan>,
 }
@@ -74,7 +83,7 @@ pub fn drafting(state: &State) -> bool {
 pub fn row(state: &State) -> DayRow {
     let day = today(state);
     let plan = state.day_plan(day);
-    let (state, change) = match plan {
+    let (kind, change) = match plan {
         Some(p) if p.status == PlanStatus::Accepted => (DayState::Accepted, p.draft.is_some()),
         Some(p) if p.status == PlanStatus::Draft && p.draft.is_some() => (DayState::Ready, false),
         _ if drafting(state) => (DayState::Drafting, false),
@@ -83,8 +92,54 @@ pub fn row(state: &State) -> DayRow {
     };
     DayRow {
         day,
-        state,
+        state: kind,
         change,
         plan: plan.cloned(),
     }
+}
+
+/// The live turn is one the user started (their prompt, or `/plan`): only then may moa
+/// change a plan the user already settled.
+pub(crate) fn user_started(state: &State) -> bool {
+    let turn = &state.central().turn;
+    turn.as_ref().is_some_and(|t| t.source == Source::You)
+}
+
+/// The task yesterday's plan offered and the user didn't add: with an accepted plan, its
+/// drafted offer unless it was added; with none, its draft's offer.
+pub(crate) fn declined_yesterday(state: &State, today: Date) -> Option<TaskId> {
+    let plan = state.day_plan(today.yesterday().ok()?)?;
+    match &plan.accepted {
+        Some(a) => a.drafted.offer.as_ref().filter(|_| !a.offer_added),
+        None => plan.draft.as_ref()?.offer.as_ref(),
+    }
+    .map(|o| o.task)
+}
+
+/// Why `offer` can't be kept, the first of: no first step, too long a step, a step of a
+/// task, no project, not stalled, declined yesterday. The task is there and open already.
+pub(crate) fn offer_dropped(
+    state: &State,
+    now: &Now,
+    today: Date,
+    offer: &OfferSpec,
+) -> Option<String> {
+    let id = TaskId(offer.task);
+    let task = state.tasks.get(&id)?;
+    let step = offer.step.trim();
+    Some(if step.is_empty() {
+        "it needs a first step".to_string()
+    } else if step.chars().count() > MAX_TEXT {
+        format!("its first step is over {MAX_TEXT} characters")
+    } else if task.parent_id.is_some() {
+        format!("task #{id} is a step")
+    } else if task.project_id.is_none() {
+        format!("task #{id} has no project")
+    } else if stalled::stalled_days(task, state.last_movement(task), now).is_none() {
+        format!("task #{id} hasn't stalled")
+    } else if declined_yesterday(state, today) == Some(id) {
+        format!("task #{id} was offered yesterday and not added")
+    } else {
+        return None;
+    })
 }
