@@ -4,7 +4,7 @@
 mod common;
 
 use common::at;
-use common::central::{end_turn, play};
+use common::central::{Disk, end_turn, hear_at, play, sent, you_row};
 use common::tz;
 use common::world::{DAY, HOUR, MIN, World, five_due, project, task};
 use common::{changes, replies};
@@ -12,13 +12,15 @@ use jiff::civil::Date;
 use moa_core::UtcMs;
 use moa_core::central::channel::Source;
 use moa_core::central::opening::BRIEFED_KEY;
+use moa_core::central::wire::AcpIn;
 use moa_core::change::Change;
-use moa_core::day::{DayRow, DayState, ROW_KEY};
+use moa_core::day::{DayRow, DayState, PLAN_ASK, ROW_KEY};
 use moa_core::effect::{Effect, Input, Publish, TimerKey, handle_checked};
+use moa_core::model::HistoryKind;
 use moa_core::model::{
     Accepted, DayPlan, Draft, Offer, PlanLine, PlanStatus, ProjectId, Task, TaskId, TaskStatus,
 };
-use moa_core::op::{Done, NoParams, OfferSpec, Op, OpError, PlanLineSpec};
+use moa_core::op::{ConnId, Done, NoParams, OfferSpec, Op, OpError, PlanLineSpec, ReqId};
 use moa_core::publish::Topic;
 use moa_core::state::{CallerInfo, State};
 use moa_core::time::start_of_next_day;
@@ -454,6 +456,14 @@ fn a_draft_is_refused_whole() {
             draft_op(&[(4, "a")], &[], Some(offer(4, "pick it"))),
             "task #4 is in the plan twice".into(),
         ),
+        (
+            draft_op(&[(1, "a")], &[], Some(offer(99, "pick it"))),
+            "no task #99".into(),
+        ),
+        (
+            draft_op(&[(1, "a")], &[], Some(offer(6, "pick it"))),
+            "task #6 is done; a plan holds open tasks".into(),
+        ),
     ];
     for (op, want) in cases {
         let ms = w.t(MIN);
@@ -466,6 +476,45 @@ fn a_draft_is_refused_whole() {
     let ok = draft_op(&[(1, &"x".repeat(80))], &[], None);
     let ms = w.t(MIN);
     assert!(ask(&mut w, ms, moa_caller(), ok).0.is_ok());
+}
+
+/// The limit counts characters, not bytes: 80 characters of CJK text (240 bytes) are fine
+/// as a reason and as a first step, 81 are refused.
+#[test]
+fn the_80_character_limit_counts_characters() {
+    let cjk = |n: usize| "日".repeat(n);
+    let mut w = plan_world(|_| vec![]);
+    let ms = w.t(MIN);
+    let (answer, _) = ask(
+        &mut w,
+        ms,
+        moa_caller(),
+        draft_op(&[(1, &cjk(81))], &[], None),
+    );
+    assert_eq!(refusal(&answer), "a reason is at most 80 characters");
+    let (answer, fx) = ask(
+        &mut w,
+        ms,
+        moa_caller(),
+        draft_op(&[(1, &cjk(80))], &[], Some(offer(4, &cjk(81)))),
+    );
+    // A step over the limit drops the offer and keeps the rest.
+    assert_eq!(
+        text(&answer),
+        "today's draft is ready: 1 line; the parked offer was dropped: \
+         its first step is over 80 characters"
+    );
+    assert_eq!(saved(&fx).len(), 1);
+    let (answer, _) = ask(
+        &mut w,
+        ms,
+        moa_caller(),
+        draft_op(&[(1, &cjk(80))], &[], Some(offer(4, &cjk(80)))),
+    );
+    assert_eq!(
+        text(&answer),
+        "today's draft is ready: 1 line, a parked offer"
+    );
 }
 
 #[test]
@@ -652,6 +701,34 @@ fn after_acceptance_a_turn_the_user_started_saves_a_change() {
     assert_eq!(published(&w.st), want);
 }
 
+/// A turn whose agent exited is over: it is no longer one the user started.
+#[test]
+fn an_exited_user_turn_is_not_user_started() {
+    let mut w = plan_world(accepted_today);
+    let ms = w.t(MIN);
+    w.prompt(ms, "swap line 1 for Kiln data");
+    assert_eq!(w.st.central().turn.as_ref().unwrap().source, Source::You);
+    let generation = w.st.central().generation;
+    let why = "it crashed".to_string();
+    hear_at(
+        &mut w.st,
+        common::at(UtcMs(ms + MIN)),
+        AcpIn::Exited { generation, why },
+    );
+    assert!(w.st.central().turn.as_ref().unwrap().exited.is_some());
+    let (answer, fx) = ask(
+        &mut w,
+        ms + 2 * MIN,
+        moa_caller(),
+        draft_op(&[(2, "a")], &[], None),
+    );
+    assert_eq!(
+        refusal(&answer),
+        "today's plan is set; moa changes it only when the user asks"
+    );
+    assert!(saved(&fx).is_empty());
+}
+
 #[test]
 fn none_today_refuses_an_automatic_draft_and_takes_one_the_user_asked_for() {
     let none = |t: Date| vec![plan(t, PlanStatus::NoneToday, None, None)];
@@ -778,4 +855,594 @@ fn plan_show_says_where_the_day_stands() {
 
     let mut w = plan_world(|t| vec![plan(t, PlanStatus::NoneToday, None, None)]);
     assert_eq!(show(&mut w).text, "today, Sun 15 Nov: no plan today");
+}
+
+// ---------- plan.accept, plan.none and /plan ----------
+
+/// What the popup shows: lines 1, 2, 3, spare 5, and the parked offer on 4.
+fn shown() -> Draft {
+    let l = |task, reason: &str| PlanLine {
+        task: TaskId(task),
+        reason: reason.into(),
+    };
+    Draft {
+        lines: vec![
+            l(1, "waiting on you"),
+            l(2, "moved today"),
+            l(3, "due Friday"),
+        ],
+        spares: vec![l(5, "if the menu moves")],
+        offer: Some(Offer {
+            task: TaskId(4),
+            step: "pick the domain".into(),
+        }),
+        at: UtcMs(50),
+    }
+}
+
+/// A world with [`shown`] as today's draft.
+fn draft_world() -> World {
+    plan_world(|t| vec![plan(t, PlanStatus::Draft, Some(shown()), None)])
+}
+
+fn user() -> CallerInfo {
+    CallerInfo::default()
+}
+
+/// `plan.accept` for today's `lines` on the draft that says `seen`.
+fn accept_op(w: &World, seen: i64, lines: &[i64], offer: bool) -> Op {
+    Op::PlanAccept {
+        day: w.today().to_string(),
+        seen,
+        lines: lines.to_vec(),
+        offer,
+    }
+}
+
+/// The user accepts `lines` of the draft [`shown`] at `ms`.
+fn accept(
+    w: &mut World,
+    ms: i64,
+    lines: &[i64],
+    offer: bool,
+) -> (Result<Done, OpError>, Vec<Effect>) {
+    let op = accept_op(w, 50, lines, offer);
+    ask(w, ms, user(), op)
+}
+
+/// The ids of the tasks marked for today.
+fn marked(w: &World) -> Vec<i64> {
+    let today = w.today();
+    w.st.tasks()
+        .filter(|t| t.today == Some(today))
+        .map(|t| t.id.0)
+        .collect()
+}
+
+fn record(w: &World) -> DayPlan {
+    w.st.day_plan(w.today()).expect("today's record").clone()
+}
+
+/// The open steps under task `id`.
+fn steps_of(w: &World, id: i64) -> Vec<Task> {
+    w.st.tasks()
+        .filter(|t| t.parent_id == Some(TaskId(id)))
+        .cloned()
+        .collect()
+}
+
+fn ids(v: &[i64]) -> Vec<TaskId> {
+    v.iter().map(|i| TaskId(*i)).collect()
+}
+
+#[test]
+fn accept_marks_the_lines_in_order_and_records_them() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let (answer, fx) = accept(&mut w, ms, &[1, 3], false);
+    assert_eq!(text(&answer), "today's plan is set: 2 lines");
+    assert_eq!(marked(&w), [1, 3]);
+    let want = DayPlan {
+        day: w.today(),
+        status: PlanStatus::Accepted,
+        draft: None,
+        accepted: Some(Accepted {
+            drafted: shown(),
+            lines: ids(&[1, 3]),
+            offer_added: false,
+            step: None,
+            at: UtcMs(ms),
+        }),
+        created_at: UtcMs(1),
+        updated_at: UtcMs(ms),
+    };
+    assert_eq!(record(&w), want);
+    // One commit holds the marks and the record.
+    assert_eq!(saved(&fx), std::slice::from_ref(&want));
+    assert_eq!(
+        published(&w.st),
+        row(w.today(), DayState::Accepted, false, Some(want.clone()))
+    );
+    let data = answer.unwrap().data;
+    assert_eq!(
+        serde_json::from_value::<DayRow>(data).unwrap(),
+        published(&w.st)
+    );
+    // The marks were saved with it.
+    let tasks_saved = changes(&fx)
+        .into_iter()
+        .filter(|c| matches!(c, Change::Task(_)))
+        .count();
+    assert_eq!(tasks_saved, 2);
+}
+
+#[test]
+fn accept_with_the_offer_adds_a_step_marked_today() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let (answer, _) = accept(&mut w, ms, &[1], true);
+    assert_eq!(
+        text(&answer),
+        "today's plan is set: 1 line and a parked thing"
+    );
+    let steps = steps_of(&w, 4);
+    let new: Vec<&Task> = steps
+        .iter()
+        .filter(|t| t.title == "pick the domain")
+        .collect();
+    assert_eq!(new.len(), 1, "{steps:?}");
+    let step = new[0];
+    assert_eq!(step.project_id, Some(ProjectId(TIDEPOOL)));
+    assert_eq!(step.today, Some(w.today()));
+    assert_eq!(step.status, TaskStatus::Todo);
+    let history: Vec<_> =
+        w.st.history_of(TaskId(4), 100)
+            .into_iter()
+            .map(|e| (e.kind, e.detail.clone()))
+            .collect();
+    assert_eq!(
+        history,
+        [(HistoryKind::BrokeDown, Some(format!("step {}", step.id)))]
+    );
+    let a = record(&w).accepted.unwrap();
+    assert_eq!(a.step, Some(step.id));
+    assert!(a.offer_added);
+    assert_eq!(a.lines, ids(&[1]));
+    assert_eq!(marked(&w), [1, step.id.0]);
+}
+
+#[test]
+fn a_swapped_in_spare_is_accepted() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let (answer, _) = accept(&mut w, ms, &[1, 5, 3], false);
+    assert_eq!(text(&answer), "today's plan is set: 3 lines");
+    assert_eq!(marked(&w), [1, 3, 5]);
+    assert_eq!(record(&w).accepted.unwrap().lines, ids(&[1, 5, 3]));
+}
+
+#[test]
+fn only_the_user_decides() {
+    let mut w = draft_world();
+    let before = record(&w);
+    for op in [
+        accept_op(&w, 50, &[1], false),
+        Op::PlanNone {
+            day: w.today().to_string(),
+        },
+    ] {
+        let ms = w.t(MIN);
+        let (answer, fx) = ask(&mut w, ms, moa_caller(), op);
+        assert_eq!(refusal(&answer), "only the user decides today's plan");
+        assert!(saved(&fx).is_empty());
+    }
+    let ms = w.t(MIN);
+    let (answer, fx) = ask(&mut w, ms, moa_caller(), Op::PlanAsk(NoParams));
+    assert_eq!(refusal(&answer), "only the user asks moa for today's plan");
+    assert!(saved(&fx).is_empty());
+    assert_eq!(record(&w), before);
+    assert!(marked(&w).is_empty());
+}
+
+/// Review focus 1, 3: each refusal says its sentence and changes nothing.
+#[test]
+fn a_stale_wrong_day_or_foreign_accept_is_refused() {
+    let mut w = draft_world();
+    let before = record(&w);
+    let tomorrow = w.today().tomorrow().unwrap().to_string();
+    let yesterday = w.today().yesterday().unwrap().to_string();
+    let accept = |day: &str, seen, lines: &[i64], offer| Op::PlanAccept {
+        day: day.to_string(),
+        seen,
+        lines: lines.to_vec(),
+        offer,
+    };
+    let today = w.today().to_string();
+    let cases = [
+        (
+            accept(&tomorrow, 50, &[1], false),
+            "that plan was for another day; look again",
+        ),
+        (
+            accept(&yesterday, 50, &[1], false),
+            "that plan was for another day; look again",
+        ),
+        (
+            accept(&today, 49, &[1], false),
+            "moa changed the plan while it was open; look again",
+        ),
+        (
+            accept(&today, 51, &[1], false),
+            "moa changed the plan while it was open; look again",
+        ),
+        (
+            accept(&today, 50, &[1, 2, 3, 5], false),
+            "a plan has at most 3 lines",
+        ),
+        (
+            accept(&today, 50, &[1, 1], false),
+            "task #1 is in the plan twice",
+        ),
+        (
+            accept(&today, 50, &[1, 4], false),
+            "task #4 isn't in moa's draft",
+        ),
+        (
+            accept(&today, 50, &[99], false),
+            "task #99 isn't in moa's draft",
+        ),
+    ];
+    for (op, want) in cases {
+        let ms = w.t(MIN);
+        let (answer, fx) = ask(&mut w, ms, user(), op);
+        assert_eq!(refusal(&answer), want);
+        assert!(saved(&fx).is_empty(), "{want}");
+        assert_eq!(record(&w), before, "{want}");
+        assert!(marked(&w).is_empty(), "{want}");
+    }
+}
+
+#[test]
+fn another_day_is_refused() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let op = Op::PlanNone {
+        day: w.today().yesterday().unwrap().to_string(),
+    };
+    let (answer, fx) = ask(&mut w, ms, user(), op);
+    assert_eq!(
+        refusal(&answer),
+        "that plan was for another day; look again"
+    );
+    assert!(saved(&fx).is_empty());
+    let op = Op::PlanAccept {
+        day: "not a day".into(),
+        seen: 50,
+        lines: vec![],
+        offer: false,
+    };
+    let (answer, _) = ask(&mut w, ms, user(), op);
+    assert_eq!(
+        refusal(&answer),
+        "that plan was for another day; look again"
+    );
+}
+
+#[test]
+fn a_line_moa_didnt_draft_is_refused() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let (answer, fx) = accept(&mut w, ms, &[1, 6], false);
+    assert_eq!(refusal(&answer), "task #6 isn't in moa's draft");
+    assert!(saved(&fx).is_empty());
+    assert!(marked(&w).is_empty());
+}
+
+#[test]
+fn no_offer_to_add_is_refused() {
+    let none = Draft {
+        offer: None,
+        ..shown()
+    };
+    let mut w = plan_world(|t| vec![plan(t, PlanStatus::Draft, Some(none), None)]);
+    let ms = w.t(MIN);
+    let (answer, fx) = accept(&mut w, ms, &[1], true);
+    assert_eq!(refusal(&answer), "this plan has no parked offer");
+    assert!(saved(&fx).is_empty());
+    assert!(marked(&w).is_empty());
+}
+
+#[test]
+fn there_is_no_plan_to_accept_before_moa_drafts() {
+    let mut w = plan_world(|_| vec![]);
+    let ms = w.t(MIN);
+    let (answer, fx) = accept(&mut w, ms, &[], false);
+    assert_eq!(refusal(&answer), "there's no plan for today yet");
+    assert!(saved(&fx).is_empty());
+    // A record that holds no draft at all (no plan today) has nothing to accept either.
+    let mut w = plan_world(|t| vec![plan(t, PlanStatus::NoneToday, None, None)]);
+    let (answer, _) = accept(&mut w, ms, &[], false);
+    assert_eq!(refusal(&answer), "there's no plan for today yet");
+}
+
+/// Review focus 2.
+#[test]
+fn a_task_closed_or_gone_before_enter_is_skipped() {
+    // Task 2 closed and task 3 gone, as the user was looking at the popup.
+    let rig = |b: &moa_testkit::brain::TypicalBrain, snap: &mut moa_core::state::Snapshot| {
+        let today = b.now().local_day;
+        snap.projects = vec![
+            project(HARBOR, "Harbor site"),
+            project(KILN, "Kiln data"),
+            project(TIDEPOOL, "Tidepool shop"),
+        ];
+        snap.tasks = tasks(today)
+            .into_iter()
+            .filter(|t| t.id != TaskId(3))
+            .map(|t| match t.id {
+                TaskId(2) => Task {
+                    status: TaskStatus::Done,
+                    ..t
+                },
+                // Task 1 moved to Kiln data since moa drafted.
+                TaskId(1) => Task {
+                    project_id: Some(ProjectId(KILN)),
+                    ..t
+                },
+                _ => t,
+            })
+            .collect();
+        snap.day_plans = vec![plan(today, PlanStatus::Draft, Some(shown()), None)];
+        snap.meta.push((BRIEFED_KEY.to_string(), today.to_string()));
+    };
+    let mut w = World::shaped(rig, |_| vec![], "");
+    let ms = w.t(MIN);
+    let (answer, _) = accept(&mut w, ms, &[1, 2, 3], false);
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(marked(&w), [1]);
+    assert_eq!(record(&w).accepted.unwrap().lines, ids(&[1, 2, 3]));
+}
+
+#[test]
+fn reapplying_swaps_the_marks_and_reuses_the_step() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    accept(&mut w, ms, &[1, 3], true).0.unwrap();
+    let first = record(&w).accepted.unwrap().step.expect("a step");
+    assert_eq!(marked(&w), [1, 3, first.0]);
+
+    // The popup opens the accepted plan: its base is the draft as drafted, same `at`.
+    let (answer, _) = accept(&mut w, ms + MIN, &[1, 5], true);
+    assert_eq!(
+        text(&answer),
+        "today's plan is set: 2 lines and a parked thing"
+    );
+    assert_eq!(marked(&w), [1, 5, first.0]);
+    let a = record(&w).accepted.unwrap();
+    assert_eq!(a.step, Some(first));
+    assert_eq!(a.lines, ids(&[1, 5]));
+    assert_eq!(steps_of(&w, 4).len(), 2, "the old step 9 and one new");
+    let broke: Vec<_> =
+        w.st.history_of(TaskId(4), 100)
+            .into_iter()
+            .filter(|e| e.kind == HistoryKind::BrokeDown)
+            .collect();
+    assert_eq!(broke.len(), 1);
+}
+
+#[test]
+fn taking_the_offer_off_leaves_an_ordinary_step() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    accept(&mut w, ms, &[1], true).0.unwrap();
+    let step = record(&w).accepted.unwrap().step.expect("a step");
+    let (answer, _) = accept(&mut w, ms + MIN, &[1], false);
+    assert_eq!(text(&answer), "today's plan is set: 1 line");
+    let t = w.st.tasks().find(|t| t.id == step).unwrap();
+    assert!(t.status.is_open());
+    assert_eq!(t.today, None);
+    assert_eq!(t.parent_id, Some(TaskId(4)));
+    let a = record(&w).accepted.unwrap();
+    assert!(!a.offer_added);
+    assert_eq!(a.step, None);
+    assert_eq!(marked(&w), [1]);
+}
+
+#[test]
+fn a_change_is_accepted_like_a_draft() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    accept(&mut w, ms, &[1], false).0.unwrap();
+    // A change in a turn the user started.
+    w.prompt(ms + MIN, "swap line 1 for Kiln data");
+    let change = draft_op(&[(2, "Check the import")], &[(3, "later")], None);
+    let (answer, _) = ask(&mut w, ms + 2 * MIN, moa_caller(), change);
+    assert_eq!(
+        text(&answer),
+        "a change to today's plan is ready: 1 line, 1 spare"
+    );
+    let drafted = record(&w).draft.clone().expect("a change");
+    let op = accept_op(&w, drafted.at.0, &[2], false);
+    let (answer, _) = ask(&mut w, ms + 3 * MIN, user(), op);
+    assert_eq!(text(&answer), "today's plan is set: 1 line");
+    let r = record(&w);
+    assert_eq!(r.draft, None);
+    assert_eq!(r.accepted.unwrap().drafted, drafted);
+    assert_eq!(marked(&w), [2]);
+}
+
+/// Review focus 3: both Enters carry the same `seen`; both are `Ok`, the second's lines win.
+#[test]
+fn two_enters_on_one_draft_the_last_wins() {
+    let mut w = draft_world();
+    let today = w.today();
+    let ms = w.t(MIN);
+    let mut enter = |conn: u64, ms: i64, lines: &[i64]| {
+        let input = Input::Client {
+            conn: ConnId(conn),
+            req: ReqId(100 + conn),
+            caller: user(),
+            op: accept_op_for(today, 50, lines),
+        };
+        let fx = handle_checked(&mut w.st, input, common::at(UtcMs(ms)));
+        replies(&fx).pop().expect("an answer").1
+    };
+    assert!(enter(1, ms, &[1, 2]).is_ok());
+    assert!(enter(2, ms + 1, &[3, 5]).is_ok());
+    assert_eq!(marked(&w), [3, 5]);
+    assert_eq!(record(&w).accepted.unwrap().lines, ids(&[3, 5]));
+}
+
+fn accept_op_for(day: Date, seen: i64, lines: &[i64]) -> Op {
+    Op::PlanAccept {
+        day: day.to_string(),
+        seen,
+        lines: lines.to_vec(),
+        offer: false,
+    }
+}
+
+/// Review focus 4.
+#[test]
+fn an_empty_plan_can_be_accepted() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let (answer, _) = accept(&mut w, ms, &[], false);
+    assert_eq!(text(&answer), "today's plan is set: 0 lines");
+    assert!(marked(&w).is_empty());
+    assert_eq!(record(&w).status, PlanStatus::Accepted);
+}
+
+/// Review focus 5.
+#[test]
+fn the_draft_survives_a_restart() {
+    let mut w = plan_world(|_| vec![]);
+    let mut disk = Disk::new(&w.b, "");
+    let ms = w.t(MIN);
+    let lines: Vec<(i64, &str)> = vec![(1, "waiting on you"), (3, "due Friday")];
+    let (answer, fx) = ask(&mut w, ms, moa_caller(), draft_op(&lines, &[], None));
+    assert!(answer.is_ok());
+    for c in common::central::commits(&fx) {
+        disk.apply(c);
+    }
+    let at_ms = record(&w).draft.unwrap().at;
+    let later = common::at(UtcMs(ms + HOUR));
+    let (mut st, _) = disk.restart(&w.b, later.clone());
+    let input = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(1),
+        caller: user(),
+        op: accept_op_for(w.today(), at_ms.0, &[1, 3]),
+    };
+    let fx = handle_checked(&mut st, input, later);
+    let answer = replies(&fx).pop().expect("an answer").1;
+    assert_eq!(text(&answer), "today's plan is set: 2 lines");
+    assert_eq!(st.day_plan(w.today()).unwrap().status, PlanStatus::Accepted);
+}
+
+#[test]
+fn none_today_is_recorded_and_refused_once_accepted() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    let none = |day: Date| Op::PlanNone {
+        day: day.to_string(),
+    };
+    let day = w.today();
+    let (answer, fx) = ask(&mut w, ms, user(), none(day));
+    assert_eq!(text(&answer), "no plan today");
+    let r = record(&w);
+    assert_eq!(r.status, PlanStatus::NoneToday);
+    // The draft stays as it was, for tomorrow's rotation.
+    assert_eq!(r.draft, Some(shown()));
+    assert_eq!(saved(&fx), std::slice::from_ref(&r));
+    assert_eq!(published(&w.st).state, DayState::NoneToday);
+
+    // No record yet: one is made.
+    let mut w = plan_world(|_| vec![]);
+    let day = w.today();
+    let (answer, _) = ask(&mut w, ms, user(), none(day));
+    assert_eq!(text(&answer), "no plan today");
+    assert_eq!(record(&w).status, PlanStatus::NoneToday);
+    assert_eq!(record(&w).created_at, UtcMs(ms));
+
+    // Accepted: refused, nothing changed.
+    let mut w = draft_world();
+    accept(&mut w, ms, &[1], false).0.unwrap();
+    let before = record(&w);
+    let day = w.today();
+    let (answer, fx) = ask(&mut w, ms + MIN, user(), none(day));
+    assert_eq!(
+        refusal(&answer),
+        "today's plan is set; take a line off in the plan panel with o"
+    );
+    assert!(saved(&fx).is_empty());
+    assert_eq!(record(&w), before);
+
+    // Another day.
+    let mut w = draft_world();
+    let op = Op::PlanNone {
+        day: w.today().tomorrow().unwrap().to_string(),
+    };
+    let (answer, _) = ask(&mut w, ms, user(), op);
+    assert_eq!(
+        refusal(&answer),
+        "that plan was for another day; look again"
+    );
+}
+
+#[test]
+fn slash_plan_asks_moa_as_the_user_and_is_drafting() {
+    let mut w = plan_world(|_| vec![]);
+    let ms = w.t(MIN);
+    let command = |line: &str| Op::ConsoleCommand { line: line.into() };
+    let (answer, fx) = ask(&mut w, ms, user(), command("/plan"));
+    assert!(answer.is_ok(), "{answer:?}");
+    // The user's own words, after whatever the opening carries; and the row says so.
+    assert!(sent(&fx).ends_with(PLAN_ASK), "{}", sent(&fx));
+    let you = you_row(&fx);
+    let body: serde_json::Value = serde_json::from_str(&you.body).unwrap();
+    assert_eq!(
+        (body["text"].as_str(), you.automatic),
+        (Some(PLAN_ASK), false)
+    );
+    let turn = w.st.central().turn.as_ref().expect("a turn");
+    assert_eq!(turn.source, Source::You);
+    assert_eq!(published(&w.st).state, DayState::Drafting);
+
+    // It ends with no draft.
+    let fx = end_turn(&mut w.st, ms + MIN);
+    assert_eq!(day_row(&fx).map(|r| r.state), Some(DayState::NoDraft));
+
+    // Takes nothing after it.
+    let (answer, _) = ask(&mut w, ms + 2 * MIN, user(), command("/plan x"));
+    assert_eq!(refusal(&answer), "/plan takes nothing after it");
+
+    // While moa answers, its busy answer; the row isn't drafting for it.
+    let mut w = plan_world(|_| vec![]);
+    w.prompt(ms, "what's up with Harbor site?");
+    let before = w.st.central().prompts;
+    let (answer, fx) = ask(&mut w, ms + MIN, user(), command("/plan"));
+    assert_eq!(
+        refusal(&answer),
+        "moa is still answering; wait for it, or cancel it"
+    );
+    assert!(common::central::prompts_sent(&fx).is_empty());
+    assert_eq!(w.st.central().prompts, before);
+    assert_ne!(published(&w.st).state, DayState::Drafting);
+}
+
+/// `/plan` is sent as the user's own prompt, so a draft in its turn is a change even after
+/// acceptance.
+#[test]
+fn a_draft_in_a_slash_plan_turn_is_a_change() {
+    let mut w = plan_world(accepted_today);
+    let ms = w.t(MIN);
+    ask(&mut w, ms, user(), Op::PlanAsk(NoParams)).0.unwrap();
+    let (answer, _) = ask(
+        &mut w,
+        ms + MIN,
+        moa_caller(),
+        draft_op(&[(2, "a")], &[], None),
+    );
+    assert_eq!(text(&answer), "a change to today's plan is ready: 1 line");
 }

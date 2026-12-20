@@ -107,6 +107,13 @@ pub(crate) fn run(
             offer,
         } => day::draft(state, tx, caller, now, lines, spares, offer),
         Op::PlanShow(_) => day::show(state),
+        Op::PlanAccept {
+            day,
+            seen,
+            lines,
+            offer,
+        } => day::accept(state, tx, caller, now, &day, seen, &lines, offer),
+        Op::PlanNone { day } => day::none(state, tx, caller, now, &day),
         Op::TermName { target, name } => term::name(state, tx, &target, &name),
         Op::TermNote { target, note } => term::note(state, tx, &target, &note),
         Op::TermTimeout { target, after_ms } => term::timeout(state, tx, now, &target, after_ms),
@@ -152,6 +159,7 @@ pub(crate) fn run(
         | Op::ConsoleCancel(_)
         | Op::ConsolePage { .. }
         | Op::ConsoleNew(_)
+        | Op::PlanAsk(_)
         | Op::ConsoleCommand { .. }
         | Op::ConsolePermission { .. }
         | Op::ConsoleAccount { .. }

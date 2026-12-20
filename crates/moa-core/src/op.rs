@@ -263,6 +263,24 @@ pub enum Op {
     /// Where today's plan stands, and what is on it.
     #[serde(rename = "plan.show")]
     PlanShow(NoParams),
+    /// The user starts the day: the chosen lines (of `seen`, the draft the popup showed, and
+    /// its spares) are marked for today, and the parked offer's first step added when `offer`.
+    /// `day` is `YYYY-MM-DD`.
+    #[serde(rename = "plan.accept")]
+    PlanAccept {
+        day: String,
+        seen: i64,
+        #[serde(default)]
+        lines: Vec<i64>,
+        #[serde(default)]
+        offer: bool,
+    },
+    /// The user says no plan today.
+    #[serde(rename = "plan.none")]
+    PlanNone { day: String },
+    /// The user asks moa for today's plan: `/plan`.
+    #[serde(rename = "plan.ask")]
+    PlanAsk(NoParams),
     /// The front door's handshake: answers `{"running": bool}` once moa's terminal server is
     /// linked and has its `moa` session, or when there is no server. `tmux` is the
     /// absolute path of the tmux program the front door found.
@@ -689,6 +707,9 @@ impl Op {
         "suggestion.ls",
         "plan.draft",
         "plan.show",
+        "plan.accept",
+        "plan.none",
+        "plan.ask",
         "tmux.ensure",
         "ui.panel",
         "ui.here",
@@ -751,6 +772,9 @@ impl Op {
             | Op::SuggestionAnswer { .. }
             | Op::SuggestionChoose { .. }
             | Op::PlanDraft { .. }
+            | Op::PlanAccept { .. }
+            | Op::PlanNone { .. }
+            | Op::PlanAsk(_)
             | Op::LayoutSet { .. }
             | Op::LayoutApply { .. }
             | Op::ConsolePrompt { .. }
@@ -846,6 +870,9 @@ impl Op {
             Op::SuggestionLs(_) => "suggestion.ls",
             Op::PlanDraft { .. } => "plan.draft",
             Op::PlanShow(_) => "plan.show",
+            Op::PlanAccept { .. } => "plan.accept",
+            Op::PlanNone { .. } => "plan.none",
+            Op::PlanAsk(_) => "plan.ask",
             Op::TmuxEnsure { .. } => "tmux.ensure",
             Op::UiPanel { .. } => "ui.panel",
             Op::UiHere { .. } => "ui.here",

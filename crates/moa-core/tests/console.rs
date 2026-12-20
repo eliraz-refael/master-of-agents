@@ -115,3 +115,26 @@ fn auto_sleep_and_account_are_ops() {
         Err("/setup comes in a later version of moa".to_string())
     );
 }
+
+/// `/plan` is listed right after `/brief`, and takes nothing after it.
+#[test]
+fn plan_is_listed_after_brief_and_takes_nothing() {
+    let help = moa_core::console::help().text;
+    let names: Vec<&str> = help
+        .lines()
+        .filter_map(|l| l.strip_prefix("- `/")?.split('`').next())
+        .collect();
+    let brief = names.iter().position(|n| *n == "brief").expect("/brief");
+    assert_eq!(names.get(brief + 1), Some(&"plan"), "{names:?}");
+
+    let root = tempfile::tempdir_in("/tmp").expect("a temp dir");
+    let deps = deps(root.path());
+    assert_eq!(
+        parse("/plan", None, &deps),
+        Ok(Parsed::Run(Op::PlanAsk(moa_core::op::NoParams)))
+    );
+    assert_eq!(
+        parse("/plan x", None, &deps),
+        Err("/plan takes nothing after it".to_string())
+    );
+}

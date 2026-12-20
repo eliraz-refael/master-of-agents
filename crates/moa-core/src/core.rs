@@ -767,6 +767,16 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             text,
             Some(Waiter { conn, req, wait }),
         ),
+        // The user asks moa for today's plan: a prompt as their own.
+        Input::Client {
+            conn,
+            req,
+            caller,
+            op: Op::PlanAsk(_),
+        } => {
+            let caller = state.caller(&caller);
+            ops::day::ask(state, now, conn, req, &caller)
+        }
         Input::Client {
             conn,
             req,

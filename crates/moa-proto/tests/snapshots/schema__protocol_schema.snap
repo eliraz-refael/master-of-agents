@@ -1438,6 +1438,90 @@ expression: all
             ]
           },
           {
+            "description": "The user starts the day: the chosen lines (of `seen`, the draft the popup showed, and\nits spares) are marked for today, and the parked offer's first step added when `offer`.\n`day` is `YYYY-MM-DD`.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "plan.accept"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  },
+                  "seen": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "lines": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "default": []
+                  },
+                  "offer": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "day",
+                  "seen"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "The user says no plan today.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "plan.none"
+              },
+              "params": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "day"
+                ]
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
+            "description": "The user asks moa for today's plan: `/plan`.",
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string",
+                "const": "plan.ask"
+              },
+              "params": {
+                "$ref": "#/$defs/NoParams"
+              }
+            },
+            "required": [
+              "method",
+              "params"
+            ]
+          },
+          {
             "description": "The front door's handshake: answers `{\"running\": bool}` once moa's terminal server is\nlinked and has its `moa` session, or when there is no server. `tmux` is the\nabsolute path of the tmux program the front door found.",
             "type": "object",
             "properties": {

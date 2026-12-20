@@ -19,6 +19,9 @@ pub const MAX_SPARES: usize = 3;
 /// A reason or a first step has at most this many characters.
 pub const MAX_TEXT: usize = 80;
 
+/// What `/plan` sends moa's agent, as the user's own prompt.
+pub const PLAN_ASK: &str = "Please draft today's plan.";
+
 /// The key of the `day` topic's one row.
 pub const ROW_KEY: &str = "today";
 
@@ -98,11 +101,12 @@ pub fn row(state: &State) -> DayRow {
     }
 }
 
-/// The live turn is one the user started (their prompt, or `/plan`): only then may moa
-/// change a plan the user already settled.
+/// The live turn is one the user started (their prompt, or `/plan`), and its agent hasn't
+/// exited: only then may moa change a plan the user already settled.
 pub(crate) fn user_started(state: &State) -> bool {
     let turn = &state.central().turn;
-    turn.as_ref().is_some_and(|t| t.source == Source::You)
+    turn.as_ref()
+        .is_some_and(|t| t.source == Source::You && t.exited.is_none())
 }
 
 /// The task yesterday's plan offered and the user didn't add: with an accepted plan, its

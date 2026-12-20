@@ -541,6 +541,16 @@ fn op_methods_match_the_variants() {
             }),
         },
         Op::PlanShow(NoParams),
+        Op::PlanAccept {
+            day: "2026-12-20".into(),
+            seen: 5,
+            lines: vec![1, 3],
+            offer: true,
+        },
+        Op::PlanNone {
+            day: "2026-12-20".into(),
+        },
+        Op::PlanAsk(NoParams),
         Op::TmuxEnsure {
             tmux: Some("/usr/bin/tmux".into()),
         },
@@ -690,6 +700,9 @@ const WRITES: &[&str] = &[
     "suggestion.answer",
     "suggestion.choose",
     "plan.draft",
+    "plan.accept",
+    "plan.none",
+    "plan.ask",
     "layout.set",
     "layout.apply",
     "console.prompt",
@@ -750,6 +763,7 @@ fn ops_without_params_take_missing_null_or_empty_params() {
         ("attention", Op::Attention(NoParams)),
         ("suggestion.ls", Op::SuggestionLs(NoParams)),
         ("plan.show", Op::PlanShow(NoParams)),
+        ("plan.ask", Op::PlanAsk(NoParams)),
         ("layout.list", Op::LayoutList(NoParams)),
         ("ui.close", Op::UiClose(NoParams)),
     ] {
