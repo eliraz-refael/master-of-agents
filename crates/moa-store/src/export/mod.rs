@@ -117,7 +117,7 @@ impl ExportReport {
 mod tables;
 
 /// Things v1 holds that the spike has no place for: `(table, key, reason)`.
-const NOT_EXPORTED: [(&str, &str, &str); 15] = [
+const NOT_EXPORTED: [(&str, &str, &str); 16] = [
     ("feed", "all", "the console feed is not exported"),
     ("nags", "all", "nags are not exported"),
     (
@@ -149,6 +149,7 @@ const NOT_EXPORTED: [(&str, &str, &str); 15] = [
     ("sessions", "resume_failed", "resume_failed is not exported"),
     ("terminals", "all", "terminals are not exported"),
     ("workspaces", "all", "workspaces are not exported"),
+    ("day_plans", "all", "day plans are not exported"),
 ];
 
 /// Writes the brain in `src` as a spike database at `dst`. `dst` must not exist, nor may a

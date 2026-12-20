@@ -739,10 +739,116 @@ pub struct Nag {
     pub day: Date,
 }
 
+str_enum!(PlanStatus, plan_status_round_trips, "plan status",
+    { Draft => "draft", Accepted => "accepted", NoneToday => "none_today" });
+
+/// One task on the day's plan, and why moa put it there.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct PlanLine {
+    pub task: TaskId,
+    pub reason: String,
+}
+
+/// A parked thing moa offers: a project's stalled task and its first 20-minute step.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Offer {
+    pub task: TaskId,
+    pub step: String,
+}
+
+/// What moa drafted for a day: the lines, the spares to swap in, the parked offer.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Draft {
+    pub lines: Vec<PlanLine>,
+    #[serde(default)]
+    pub spares: Vec<PlanLine>,
+    #[serde(default)]
+    pub offer: Option<Offer>,
+    pub at: UtcMs,
+}
+
+/// What the user accepted: the draft as it stood then, their lines in order, and whether the
+/// parked offer was added (`step` is the step it made).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Accepted {
+    pub drafted: Draft,
+    pub lines: Vec<TaskId>,
+    pub offer_added: bool,
+    #[serde(default)]
+    pub step: Option<TaskId>,
+    pub at: UtcMs,
+}
+
+/// A day's plan, one row each. `draft` is the newest draft not yet accepted (with status
+/// `accepted`, a change to the plan).
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct DayPlan {
+    pub day: Date,
+    pub status: PlanStatus,
+    pub draft: Option<Draft>,
+    pub accepted: Option<Accepted>,
+    pub created_at: UtcMs,
+    pub updated_at: UtcMs,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    fn a_draft() -> Draft {
+        Draft {
+            lines: vec![PlanLine {
+                task: TaskId(4),
+                reason: "due soon".into(),
+            }],
+            spares: vec![PlanLine {
+                task: TaskId(5),
+                reason: "quiet lately".into(),
+            }],
+            offer: Some(Offer {
+                task: TaskId(6),
+                step: "list the open pages".into(),
+            }),
+            at: UtcMs(9),
+        }
+    }
+
+    #[test]
+    fn a_day_plan_survives_json() {
+        let p = DayPlan {
+            day: jiff::civil::date(2026, 12, 18),
+            status: PlanStatus::Accepted,
+            draft: Some(a_draft()),
+            accepted: Some(Accepted {
+                drafted: a_draft(),
+                lines: vec![TaskId(5), TaskId(4)],
+                offer_added: true,
+                step: Some(TaskId(7)),
+                at: UtcMs(12),
+            }),
+            created_at: UtcMs(8),
+            updated_at: UtcMs(12),
+        };
+        let j = serde_json::to_value(&p).unwrap();
+        assert_eq!(j["day"], "2026-12-18");
+        assert_eq!(j["status"], "accepted");
+        assert_eq!(serde_json::from_value::<DayPlan>(j).unwrap(), p);
+    }
+
+    #[test]
+    fn a_draft_without_spares_or_offer_decodes() {
+        let d: Draft =
+            serde_json::from_str(r#"{"lines":[{"task":1,"reason":"x"}],"at":3}"#).unwrap();
+        assert!(d.spares.is_empty());
+        assert_eq!(d.offer, None);
+        assert_eq!(d.lines.len(), 1);
+        let a: Accepted = serde_json::from_str(
+            r#"{"drafted":{"lines":[],"at":3},"lines":[1],"offer_added":false,"at":4}"#,
+        )
+        .unwrap();
+        assert_eq!(a.step, None);
+    }
 
     proptest! {
         #[test]

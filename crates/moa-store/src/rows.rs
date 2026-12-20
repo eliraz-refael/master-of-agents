@@ -39,6 +39,9 @@ const R_ASK_STATUS: &str = "status isn't a known one; loaded as failed";
 const R_THREAD_KIND: &str = "kind isn't a known one; loaded as manual";
 const R_OPENED_BY: &str = "opened_by isn't a known one; loaded as found";
 const R_CREATED_BY: &str = "created_by isn't a known one; loaded as you";
+const R_PLAN_STATUS: &str = "status isn't a known one; loaded as draft";
+const R_PLAN_DRAFT: &str = "draft isn't a draft; loaded as none";
+const R_PLAN_ACCEPTED: &str = "accepted isn't an accepted plan; loaded as none";
 const R_BAD_KEY: &str = "key isn't usable; row not loaded";
 const R_HISTORY_KIND: &str = "kind isn't a known one; row not loaded";
 
@@ -74,6 +77,21 @@ impl Flags {
     fn closed_opt<T: FromStr>(&mut self, text: Option<&str>, why: &'static str) -> Option<T> {
         let t = text?;
         t.parse().map_or_else(
+            |_| {
+                self.0.push(why);
+                None
+            },
+            Some,
+        )
+    }
+
+    /// A JSON column: `None` when it is empty, or when it isn't a `T` (then with a reason).
+    fn json<T: serde::de::DeserializeOwned>(
+        &mut self,
+        text: Option<&str>,
+        why: &'static str,
+    ) -> Option<T> {
+        serde_json::from_str(text?).map_or_else(
             |_| {
                 self.0.push(why);
                 None
@@ -605,6 +623,39 @@ pub(crate) fn workspace(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Workspace {
     w
 }
 
+pub(crate) const DAY_PLANS: &[&str] = &[
+    "day",
+    "status",
+    "draft",
+    "accepted",
+    "created_at",
+    "updated_at",
+];
+
+pub(crate) fn day_plan(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Option<DayPlan> {
+    let Some(day) = r.text_cow("day").and_then(|d| canonical_date(&d)) else {
+        unusable(notes, "day_plans", Some(txt_or_empty(r, "day")));
+        return None;
+    };
+    let mut f = Flags::new(r);
+    let draft = f.json(r.text_cow("draft").as_deref(), R_PLAN_DRAFT);
+    let accepted = f.json(r.text_cow("accepted").as_deref(), R_PLAN_ACCEPTED);
+    let p = DayPlan {
+        day,
+        status: f.closed(
+            r.text_cow("status").as_deref(),
+            PlanStatus::Draft,
+            R_PLAN_STATUS,
+        ),
+        draft,
+        accepted,
+        created_at: ms(r, "created_at"),
+        updated_at: ms(r, "updated_at"),
+    };
+    f.finish(notes, || Change::DayPlan(p.clone()));
+    Some(p)
+}
+
 pub(crate) const SPIKE_PANES: &[&str] = &["session_id", "pane_id", "tmux", "imported_at"];
 
 pub(crate) fn spike_pane(r: &SrcRow, notes: &mut Vec<LoadNote>) -> Option<SpikePane> {
@@ -1119,6 +1170,22 @@ pub(crate) fn write(tx: &Transaction, change: &Change) -> rusqlite::Result<()> {
                     t.command,
                     t.command_since.0,
                     ms_n(t.closed_at)
+                ])?;
+        }
+        Change::DayPlan(p) => {
+            let draft = p.draft.as_ref().and_then(|d| serde_json::to_string(d).ok());
+            let accepted = p
+                .accepted
+                .as_ref()
+                .and_then(|a| serde_json::to_string(a).ok());
+            tx.prepare_cached(&upsert("day_plans", DAY_PLANS, &["day"]))?
+                .execute(params![
+                    p.day.to_string(),
+                    p.status.as_str(),
+                    draft,
+                    accepted,
+                    p.created_at.0,
+                    p.updated_at.0
                 ])?;
         }
         Change::Workspace(w) => {

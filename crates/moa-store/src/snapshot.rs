@@ -146,6 +146,10 @@ impl Store {
             .iter()
             .map(|r| rows::workspace(r, n))
             .collect();
+        let day_plans = rows_of("day_plans", rows::DAY_PLANS, "day")?
+            .iter()
+            .filter_map(|r| rows::day_plan(r, n))
+            .collect();
         let mut activity_tail: Vec<_> = rows_of(
             "activity",
             rows::ACTIVITY,
@@ -202,6 +206,7 @@ impl Store {
             task_blocks,
             terminals,
             workspaces,
+            day_plans,
             activity_tail,
             feed_tail,
             feed_keys,
