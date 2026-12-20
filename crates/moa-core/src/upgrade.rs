@@ -21,6 +21,7 @@ use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Down, Effect, LogLevel, LogLine};
 use crate::model::{ActivityWho, AgentKind, Lifecycle};
 use crate::state::State;
+use crate::time::local_format;
 use crate::tmux::link::Link;
 use crate::{Now, UtcMs};
 
@@ -257,9 +258,29 @@ pub(crate) fn reload(state: &mut State) {
     }
 }
 
-/// What `status` says about an upgrade: [`WAITING`] while it waits for moa's turn.
-pub fn status(state: &State) -> Option<&'static str> {
-    state.upgrade.filter(|w| !w.sent).map(|_| WAITING)
+/// The form of the time a question was asked, in the brain's zone.
+const ASKED_AT: &str = "%a %d %b %H:%M";
+
+/// What `status` says about an upgrade while it waits for moa's turn: [`WAITING`], or, when
+/// moa's agent holds a permission request nobody has answered, that a question waits for you
+/// since when ([`question_since`]) and where to answer it. A turn that waits for an answer
+/// doesn't end on its own, and the upgrade waits behind it.
+pub fn status(state: &State) -> Option<String> {
+    state.upgrade.filter(|w| !w.sent)?;
+    Some(match question_since(state) {
+        Some(since) => format!(
+            "{WAITING}: a question is waiting for you since {since}; answer it in moa's window"
+        ),
+        None => WAITING.to_string(),
+    })
+}
+
+/// While an upgrade waits: when the oldest permission request of moa's agent that nobody has
+/// answered was asked, as [`ASKED_AT`] says. `None` when none waits, or no upgrade does.
+pub fn question_since(state: &State) -> Option<String> {
+    state.upgrade.filter(|w| !w.sent)?;
+    let oldest = state.central.asking.values().map(|a| a.since).min()?;
+    Some(local_format(oldest, &state.tz, ASKED_AT))
 }
 
 /// At the end of every input: once moa is between turns, every waiting ask request hears

@@ -282,6 +282,9 @@ pub fn status(args: &StatusArgs) -> ExitCode {
                 "not connected"
             };
             println!("terminal: {terminal}");
+            if let Some(upgrade) = &s.upgrade {
+                println!("upgrade: {upgrade}");
+            }
             Ok(())
         },
     ))

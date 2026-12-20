@@ -2452,7 +2452,15 @@ expression: all
         "default": 0
       },
       "upgrade": {
-        "description": "`waiting for moa's turn` while an upgrade waits; `null` otherwise.",
+        "description": "`waiting for moa's turn` while an upgrade waits, followed by what it waits behind\nwhen that is a question for you; `null` otherwise.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "default": null
+      },
+      "asking_since": {
+        "description": "While an upgrade waits behind a question: when the oldest one was asked, as the daemon\nsays it (`Sun 15 Nov 12:00`); `null` otherwise.",
         "type": [
           "string",
           "null"

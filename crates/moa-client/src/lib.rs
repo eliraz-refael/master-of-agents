@@ -35,6 +35,9 @@ use tokio_util::codec::{Framed, LinesCodec, LinesCodecError};
 mod live;
 pub use live::*;
 
+/// How long a client whose upgrade's limit ran out waits for the daemon's `status`, to say what
+/// the upgrade waits behind.
+const STATUS_WAIT: Duration = Duration::from_millis(500);
 /// How long a started daemon has to say `ready`.
 const READY_WAIT: Duration = Duration::from_secs(10);
 /// How long a daemon told to stop has to exit.
@@ -105,6 +108,12 @@ pub enum ClientError {
     /// The daemon's upgrade still waits for moa's turn to end (L4).
     #[error("moa is finishing a turn; it upgrades right after. Try again in a moment.")]
     StillInTurn,
+    /// The same, behind a question of moa's agent that waits for you.
+    #[error(
+        "a question is waiting for you since {since}; answer it in moa's window, and moa \
+         upgrades right after. Try again in a moment."
+    )]
+    StillAsking { since: String },
     /// The daemon's upgrade didn't finish in the time given, though moa wasn't in a turn.
     #[error("moa didn't finish upgrading within {} s", .0.as_secs())]
     UpgradeUnfinished(Duration),
@@ -233,6 +242,17 @@ fn invalid(what: impl std::fmt::Display) -> ClientError {
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ClientError> {
     serde_json::from_value(value)
         .map_err(|e| invalid(format!("moa sent a reply this client can't read: {e}")))
+}
+
+/// When the oldest question moa's agent holds for you was asked, as the daemon's `status`
+/// says it; `None` when it names none, or doesn't answer in [`STATUS_WAIT`] (an upgrade's
+/// daemon may be busy winding down).
+async fn question_since(wire: &mut Wire) -> Option<String> {
+    let status = timeout(STATUS_WAIT, wire.request("status", json!({})))
+        .await
+        .ok()?
+        .ok()?;
+    decode::<StatusOk>(status).ok()?.asking_since
 }
 
 /// What a failed write means: a gone daemon never got the request.
@@ -547,7 +567,10 @@ impl Client {
         .await;
         if ended.is_err() {
             return Err(match waiting_for_moa {
-                true => ClientError::StillInTurn,
+                true => match question_since(&mut wire).await {
+                    Some(since) => ClientError::StillAsking { since },
+                    None => ClientError::StillInTurn,
+                },
                 false => ClientError::UpgradeUnfinished(limit),
             });
         }
@@ -1425,10 +1448,23 @@ mod tests {
     /// A daemon that answers `upgrade` with `reply`, then keeps the connection open: its
     /// upgrade never finishes.
     async fn stuck_daemon(listener: UnixListener, reply: Value) {
+        stuck_daemon_asking(listener, reply, None).await
+    }
+
+    /// [`stuck_daemon`], whose `status` says a question has waited since `since`.
+    async fn stuck_daemon_asking(listener: UnixListener, reply: Value, since: Option<&str>) {
         let mut conn = greeted(&listener, std::process::id(), "b").await;
         let (id, _, _) = request(&mut conn).await.unwrap();
         conn.send(encode_result(&id, &reply)).await.unwrap();
-        while request(&mut conn).await.is_some() {}
+        while let Some((id, method, _)) = request(&mut conn).await {
+            if method == "status" {
+                let status = json!({
+                    "brain": "default", "build": "b", "pid": 1, "launches": 1,
+                    "sessions": {}, "caller": "you", "asking_since": since,
+                });
+                conn.send(encode_result(&id, &status)).await.unwrap();
+            }
+        }
     }
 
     /// Only a reply with no `upgrading` (or a refusal of the params) is a daemon from before
@@ -1468,6 +1504,32 @@ mod tests {
                 false => assert!(matches!(err, ClientError::UpgradeUnfinished(_)), "{err}"),
             }
         }
+    }
+
+    /// An upgrade that waits behind a question says so, with since when, and where to answer
+    /// it; the limit running out is otherwise the same as ever.
+    #[tokio::test]
+    async fn a_question_in_moas_turn_is_named() {
+        let (_dir, opts, listener) = listening();
+        let reply = json!({"upgrading": true, "waiting_for_moa": true});
+        tokio::spawn(stuck_daemon_asking(
+            listener,
+            reply,
+            Some("Sun 15 Nov 12:00"),
+        ));
+        let mut client = Client::connect(opts).await.unwrap();
+        let ok = client.ask_upgrade(false).await.unwrap().unwrap();
+        let limit = Duration::from_millis(200);
+        let err = match client.await_upgrade(ok.waiting_for_moa, limit).await {
+            Err(e) => e,
+            Ok(_) => panic!("it never finished"),
+        };
+        assert!(matches!(err, ClientError::StillAsking { .. }), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "a question is waiting for you since Sun 15 Nov 12:00; answer it in moa's window, \
+             and moa upgrades right after. Try again in a moment."
+        );
     }
 
     /// A daemon that answers `upgrade` as upgrading, hangs up, and then: with `next`, comes

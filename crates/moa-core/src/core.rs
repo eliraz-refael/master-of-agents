@@ -46,7 +46,7 @@ use crate::{Now, UtcMs};
 
 /// The effects of one input. Persist first, then what people hear about it.
 pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
-    state.set_now(now.wall);
+    state.set_now(&now);
     let sleep_fired = matches!(input, Input::Timer(TimerKey::Sleep));
     let terminals_fired = matches!(input, Input::Timer(TimerKey::Terminals));
     let wake_fired = matches!(input, Input::Timer(TimerKey::Wake));

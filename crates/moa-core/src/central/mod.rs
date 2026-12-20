@@ -151,6 +151,8 @@ pub struct Asking {
     /// The request's number, to answer it by.
     pub req: u64,
     pub options: Vec<PermOption>,
+    /// When it was asked.
+    pub since: UtcMs,
     /// When moa answers it no, a turn you didn't start having no answer from you by then
     /// (`permission_wait_seconds`); `None` in a turn you started, which waits for you.
     pub due: Option<UtcMs>,
