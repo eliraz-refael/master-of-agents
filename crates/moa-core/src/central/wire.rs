@@ -29,6 +29,9 @@ pub struct AdapterSpec {
     pub cwd: PathBuf,
     /// The text of `<cwd>/.claude/settings.json`.
     pub settings: String,
+    /// The same allow rules, which every session the host opens carries, so they are in force
+    /// whether or not Claude trusts the agent dir.
+    pub allowed: Vec<String>,
     /// What `<cwd>/bin/moactl` links to.
     pub moactl: PathBuf,
 }

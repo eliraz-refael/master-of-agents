@@ -63,6 +63,8 @@ pub struct Adapter {
     waiting: Waiting,
     process: Process,
     exit: Arc<Exit>,
+    /// The allow rules every session request carries.
+    allowed: Vec<String>,
 }
 
 /// The agent's process and the task that reads it. Dropped without `stop`, it still sends the
@@ -315,6 +317,7 @@ impl Adapter {
             waiting,
             process,
             exit,
+            allowed: spec.allowed.clone(),
         })
     }
 
@@ -337,19 +340,19 @@ impl Adapter {
                     opened(Err(format!("couldn't write CLAUDE.md: {e}")));
                     return;
                 }
-                let new = convert::new_session(cwd, system_prompt.as_deref());
+                let new = convert::new_session(cwd, system_prompt.as_deref(), &self.allowed);
                 self.request(new, move |r| {
                     opened(r.map(|new| (convert::new_thread(&new), Opened::New)));
                 });
             }
             ThreadHow::Resume { thread } => {
-                self.request(convert::resume(&thread, cwd), move |r| {
+                self.request(convert::resume(&thread, cwd, &self.allowed), move |r| {
                     opened(r.map(|_| (thread, Opened::Resumed)));
                 });
             }
             // The replay's updates reach the core before `Opened`.
             ThreadHow::Load { thread } => {
-                self.request(convert::load(&thread, cwd), move |r| {
+                self.request(convert::load(&thread, cwd, &self.allowed), move |r| {
                     opened(r.map(|_| (thread, Opened::Loaded)));
                 });
             }

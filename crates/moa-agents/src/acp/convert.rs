@@ -7,15 +7,15 @@ use agent_client_protocol::Error;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, ContentChunk, FileSystemCapabilities,
-    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest,
+    Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, Meta,
+    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
     StopReason, SystemPrompt, SystemPromptMode, TextContent,
 };
 use moa_core::central::wire::{self, Caps, PermKind, PermOption, PlanEntry, Update};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// moa's `initialize`: it reads and writes no files and runs no terminals for its agent.
 pub(super) fn initialize() -> InitializeRequest {
@@ -40,8 +40,21 @@ fn text(s: &str) -> ContentBlock {
     ContentBlock::Text(TextContent::new(s))
 }
 
-pub(super) fn new_session(cwd: &Path, system_prompt: Option<&str>) -> NewSessionRequest {
-    let new = NewSessionRequest::new(cwd);
+/// The `_meta` a session request carries: the adapter hands `claudeCode.options` on to
+/// Claude, and `allowedTools` there allows these without the folder being trusted.
+fn allow_meta(allowed: &[String]) -> Meta {
+    let Value::Object(meta) = json!({"claudeCode": {"options": {"allowedTools": allowed}}}) else {
+        unreachable!("an object literal")
+    };
+    meta
+}
+
+pub(super) fn new_session(
+    cwd: &Path,
+    system_prompt: Option<&str>,
+    allowed: &[String],
+) -> NewSessionRequest {
+    let new = NewSessionRequest::new(cwd).meta(allow_meta(allowed));
     match system_prompt {
         Some(s) => {
             new.system_prompt(SystemPrompt::new(vec![text(s)]).mode(SystemPromptMode::Append))
@@ -50,12 +63,12 @@ pub(super) fn new_session(cwd: &Path, system_prompt: Option<&str>) -> NewSession
     }
 }
 
-pub(super) fn resume(thread: &str, cwd: &Path) -> ResumeSessionRequest {
-    ResumeSessionRequest::new(thread.to_string(), cwd)
+pub(super) fn resume(thread: &str, cwd: &Path, allowed: &[String]) -> ResumeSessionRequest {
+    ResumeSessionRequest::new(thread.to_string(), cwd).meta(allow_meta(allowed))
 }
 
-pub(super) fn load(thread: &str, cwd: &Path) -> LoadSessionRequest {
-    LoadSessionRequest::new(thread.to_string(), cwd)
+pub(super) fn load(thread: &str, cwd: &Path, allowed: &[String]) -> LoadSessionRequest {
+    LoadSessionRequest::new(thread.to_string(), cwd).meta(allow_meta(allowed))
 }
 
 pub(super) fn prompt(thread: &str, said: &str) -> PromptRequest {

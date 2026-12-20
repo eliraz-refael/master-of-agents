@@ -332,6 +332,7 @@ fn spec(dir: &Path) -> AdapterSpec {
         unset: Vec::new(),
         cwd: dir.to_path_buf(),
         settings: "{}".into(),
+        allowed: Vec::new(),
         moactl: PathBuf::from("/tmp/moa-test-moactl"),
     }
 }
