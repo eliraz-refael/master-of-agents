@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
-use moa_core::model::{ProjectId, SessionId, SuggestionId, TaskId};
+use moa_core::model::{ProjectId, SessionId, TaskId};
 
 /// What a span means; `moa-tui` maps each to a colour (V12).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -129,7 +129,6 @@ pub enum Item {
     Project(ProjectId),
     /// The big picture's row for the tasks with no project.
     NoProject,
-    Suggestion(SuggestionId),
     /// A terminal moa opened, by its tab id (`%N`).
     Term {
         pane: String,
@@ -154,7 +153,6 @@ impl Item {
             Item::Task(_) => "task",
             Item::Project(_) => "project",
             Item::NoProject => "no project",
-            Item::Suggestion(_) => "suggestion",
             Item::Term { .. } => "term",
             Item::Moa => "moa",
             Item::Conversation(_) => "conversation",

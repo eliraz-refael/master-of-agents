@@ -68,8 +68,7 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  ▦ projects: [text]⏎ expand · a archive · x close · n new session · w worktree · N
 [text]              [text]choose account
 [head]  ≡ activity: [text]j/k scroll
-[head]  ◫ picture: [text]1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · y/n
-[text]             [text]suggestion · q quit
+[head]  ◫ picture: [text]1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · q quit
 [dim]
 [head*]Layouts
 [head]  ▸ 1 cockpit: [text]tree · console · plan

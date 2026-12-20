@@ -91,7 +91,6 @@ impl Panel {
             | Item::Task(_)
             | Item::Project(_)
             | Item::NoProject
-            | Item::Suggestion(_)
             | Item::Moa
             | Item::Repo(_)
             | Item::Day => {

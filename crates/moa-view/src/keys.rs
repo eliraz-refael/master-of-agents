@@ -59,8 +59,6 @@ pub enum Action {
     Expand,
     Collapse,
     Shelve,
-    Yes,
-    No,
     /// `Tab` in the plan and today panels: flips between the day and the big picture.
     Face,
     /// The day face's `o`: takes the selected task off today.
@@ -190,9 +188,7 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
             "⏎ expand · a archive · x close · n new session · w worktree · N choose account"
         }
         View::Activity => "j/k scroll",
-        View::Picture => {
-            "1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · y/n suggestion · q quit"
-        }
+        View::Picture => "1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · q quit",
         View::Picker => "↵ jump · ↑↓ move · esc close",
         View::Terms => "↵ jump · x close · r name · n note · t timeout · esc close",
         View::Help => "j/k scroll · q close",

@@ -13,7 +13,7 @@ use moa_view::keys::{Key, hint};
 use moa_view::line::{Item, Line, Tone, debug_lines};
 use moa_view::panel::{Out, Panel};
 use moa_view::text;
-use moa_view::views::{Face, ViewUi, today};
+use moa_view::views::{ViewUi, today};
 
 const SIZE: Size = Size { w: 80, h: 30 };
 
@@ -493,12 +493,6 @@ fn tab_flips_to_the_big_picture_and_back() {
     );
     let body: Vec<String> = screen.body.iter().map(|(l, _)| l.text()).collect();
     assert_eq!(body[0], "▸ Fix the login loop");
-}
-
-#[test]
-fn the_panels_face_follows_the_ui() {
-    let mut p = Panel::new(View::Plan);
-    assert_eq!(p.ui_mut().face, Face::Day);
 }
 
 #[test]

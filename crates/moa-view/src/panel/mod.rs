@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use moa_core::UtcMs;
 use moa_core::day::DayState;
 use moa_core::model::{Project, ProjectId, ProjectStatus, SessionId, TaskStatus};
-use moa_core::op::{Answer, Done, Op, TaskSet};
+use moa_core::op::{Done, Op, TaskSet};
 use moa_core::panel::View;
 
 use crate::ctx::Ctx;
@@ -283,9 +283,6 @@ const MANAGED: &str = "this panel is part of moa's layout; Ctrl-a r repairs the 
 const QUESTION_END: &str = "? y/N";
 /// The managed line for a footer too narrow for [`MANAGED`] (31 columns).
 const MANAGED_SHORT: &str = "moa's layout · Ctrl-a r repairs";
-
-/// What `y` on a choice card says in the today view (coach 3): its choices are the console's.
-pub const CHOICES_IN_CONSOLE: &str = "this card has choices: answer it in the console";
 
 /// How long a broadcast event stays in the footer, in milliseconds.
 pub const EVENT_SHOWN_MS: i64 = 8_000;
@@ -1090,7 +1087,7 @@ impl Panel {
             }
             Item::Conversation(id) => Some(data.conversations.get(id)?.folder.clone()),
             Item::Repo(folder) => Some(folder.clone()),
-            Item::Group(_) | Item::NoProject | Item::Suggestion(_) | Item::Moa | Item::Day => None,
+            Item::Group(_) | Item::NoProject | Item::Moa | Item::Day => None,
         }
     }
 
@@ -1110,7 +1107,6 @@ impl Panel {
             Item::Project(id) => Some(*id),
             Item::NoProject => None,
             Item::Group(_)
-            | Item::Suggestion(_)
             | Item::Term { .. }
             | Item::Moa
             | Item::Conversation(_)
@@ -1246,9 +1242,7 @@ impl Panel {
                     Item::Moa => Some(vec![Out::Inbox]),
                     // Brought back by its id, as the picker's pick does.
                     Item::Conversation(id) => Some(vec![Out::Send(Op::SessionFocus { q: id })]),
-                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } | Item::Repo(_) => {
-                        None
-                    }
+                    Item::NoProject | Item::Term { .. } | Item::Repo(_) => None,
                 };
             }
             Action::Close | Action::Rename | Action::Note | Action::Timeout
@@ -1355,36 +1349,6 @@ impl Panel {
                     }
                     _ => return Some(self.shelve(group, data)),
                 }
-            }
-            // `y` and `n` answer a suggestion; on any other row `n` is a new session. A card
-            // with choices (coach 3) is answered in the console: here `n` is its not now, and
-            // `y` says where to choose.
-            Action::Yes | Action::No => {
-                let Item::Suggestion(id) = selected? else {
-                    return None;
-                };
-                let choices = data
-                    .suggestions
-                    .get(&id)
-                    .is_some_and(|s| !s.choices.is_empty());
-                if choices && action == Action::Yes {
-                    return Some(self.say(CHOICES_IN_CONSOLE));
-                }
-                if choices {
-                    return Some(vec![Out::Send(Op::SuggestionChoose {
-                        id: id.0,
-                        choice: "n".into(),
-                    })]);
-                }
-                let answer = if action == Action::Yes {
-                    Answer::Yes
-                } else {
-                    Answer::No
-                };
-                return Some(vec![Out::Send(Op::SuggestionAnswer {
-                    id: Some(id.0),
-                    answer,
-                })]);
             }
             Action::NextTab | Action::PrevTab | Action::Tab(_) => {
                 if self.view != View::Picture {
