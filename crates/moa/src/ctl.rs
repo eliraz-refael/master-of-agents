@@ -258,36 +258,44 @@ pub fn status(args: &StatusArgs) -> ExitCode {
                 println!("{text}");
                 return Ok(());
             }
-            println!(
-                "moa {brain}: running, build {}, pid {}, {} launches",
-                s.build, s.pid, s.launches
-            );
-            println!("you are: {}", s.caller);
-            let live: Vec<String> = DisplayState::ALL
-                .iter()
-                .filter_map(|d| {
-                    let w = word(*d);
-                    let n = s.sessions.get(&w).copied().unwrap_or(0);
-                    (n > 0).then(|| format!("{w} {n}"))
-                })
-                .collect();
-            if live.is_empty() {
-                println!("sessions: none");
-            } else {
-                println!("sessions: {}", live.join(", "));
-            }
-            let terminal = if s.tmux.is_some() {
-                "connected"
-            } else {
-                "not connected"
-            };
-            println!("terminal: {terminal}");
-            if let Some(upgrade) = &s.upgrade {
-                println!("upgrade: {upgrade}");
+            for line in status_lines(&brain, &s) {
+                println!("{line}");
             }
             Ok(())
         },
     ))
+}
+
+/// The lines `moa status` prints, less `--json`.
+fn status_lines(brain: &impl std::fmt::Display, s: &moa_proto::StatusOk) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "moa {brain}: running, build {}, pid {}, {} launches",
+            s.build, s.pid, s.launches
+        ),
+        format!("you are: {}", s.caller),
+    ];
+    let live: Vec<String> = DisplayState::ALL
+        .iter()
+        .filter_map(|d| {
+            let w = word(*d);
+            let n = s.sessions.get(&w).copied().unwrap_or(0);
+            (n > 0).then(|| format!("{w} {n}"))
+        })
+        .collect();
+    lines.push(match live.is_empty() {
+        true => "sessions: none".to_string(),
+        false => format!("sessions: {}", live.join(", ")),
+    });
+    let terminal = if s.tmux.is_some() {
+        "connected"
+    } else {
+        "not connected"
+    };
+    lines.push(format!("terminal: {terminal}"));
+    // While an upgrade waits, what it waits for.
+    lines.extend(s.upgrade.as_ref().map(|u| format!("upgrade: {u}")));
+    lines
 }
 
 /// `moa shutdown`.
@@ -371,4 +379,35 @@ where
             Err(e) => Err(e.to_string()),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(upgrade: Option<&str>) -> moa_proto::StatusOk {
+        serde_json::from_value(serde_json::json!({
+            "brain": "default", "build": "b", "pid": 1, "launches": 1,
+            "sessions": {}, "caller": "you", "upgrade": upgrade,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_upgrade_line_shows_only_while_one_waits() {
+        let lines = |u| status_lines(&"default", &status(u));
+        assert_eq!(lines(None).last().unwrap(), "terminal: not connected");
+        let waiting = "waiting for moa's turn";
+        assert_eq!(
+            lines(Some(waiting)).last().unwrap(),
+            "upgrade: waiting for moa's turn"
+        );
+        let asked = "waiting for moa's turn: a question is waiting for you since Sun 15 Nov 12:00; \
+                     answer it in moa's window";
+        assert_eq!(
+            lines(Some(asked)).last().unwrap(),
+            &format!("upgrade: {asked}")
+        );
+        assert_eq!(lines(Some(asked)).len(), lines(None).len() + 1);
+    }
 }

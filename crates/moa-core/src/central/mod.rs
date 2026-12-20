@@ -156,6 +156,8 @@ pub struct Asking {
     /// When moa answers it no, a turn you didn't start having no answer from you by then
     /// (`permission_wait_seconds`); `None` in a turn you started, which waits for you.
     pub due: Option<UtcMs>,
+    /// The log has said moa couldn't answer it for you (writes were refused).
+    pub warned: bool,
 }
 
 /// The core's state for moa's agent: its phase, which run of it (`generation`) the core is

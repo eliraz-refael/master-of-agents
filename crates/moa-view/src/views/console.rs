@@ -1578,8 +1578,8 @@ impl<'a> Draw<'a> {
 
     /// A permission request (K12). While it waits: `⚠ moa asks: <title>`, then behind the
     /// card's gutter a button for each answer it offers and the name moa's agent gives
-    /// `always`. Answered: `✓ allowed once`, `✓ allowed always` or `✗ refused`, and its title (and
-    /// ` · moa took the silence as a no` when moa refused it for you);
+    /// `always`. Answered: `✓ allowed once`, `✓ allowed always` or `✗ refused`, and its title
+    /// (and ` · moa took the silence as a no` when moa refused it for you);
     /// `⊘ not answered` when it was cancelled, or is `pending` with nothing waiting on it (a
     /// restart lost it). `None` without a title.
     fn permission(&mut self, row: &FeedRow, room: usize) -> Option<Vec<Line>> {

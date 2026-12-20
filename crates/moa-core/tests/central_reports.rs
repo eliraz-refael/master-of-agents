@@ -2778,7 +2778,12 @@ fn your_answer_before_the_limit_cancels_the_give_up() {
     assert_eq!(permission_cmds(&fx), [(7, Some("yes".into()))]);
     let fx = fire_dog(&mut st, t + LIMIT);
     assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    // Well past the limit, still no second answer, and the row keeps yours.
+    let fx = fire_dog(&mut st, t + 3 * LIMIT);
+    assert!(permission_cmds(&fx).is_empty(), "{fx:?}");
+    assert!(st.central().asking.is_empty());
     let rows = permission_rows(&st);
+    assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state.as_deref(), Some("allow_once"));
     let body: Value = serde_json::from_str(&rows[0].body).unwrap();
     assert_eq!(body.get("by"), None);
@@ -2905,4 +2910,79 @@ fn a_refused_give_up_is_tried_again_later() {
 
     let fx = fire_dog(&mut st, until + 60 * SEC);
     assert_eq!(permission_cmds(&fx), [(7, Some("no".into()))]);
+}
+
+/// The lines `fx` logs, by level and message.
+fn logged(fx: &[Effect]) -> Vec<(moa_core::effect::LogLevel, String)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Log(l) => Some((l.level, l.message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_give_up_logs_what_it_did() {
+    use moa_core::effect::LogLevel;
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    let id = permission_rows(&st)[0].id;
+    let lines: Vec<_> = logged(&fx)
+        .into_iter()
+        .filter(|(_, m)| m.contains("permission request"))
+        .collect();
+    assert_eq!(
+        lines,
+        [(
+            LogLevel::Info,
+            format!("moa took no answer to permission request {id} as a no")
+        )]
+    );
+
+    // One that offers no no is cancelled, and the line says cancelled.
+    let (mut st, t) = wake_turn("");
+    ask_with(&mut st, t, 8, &[("yes", PermKind::AllowOnce)]);
+    let fx = fire_dog(&mut st, t + LIMIT);
+    let id = permission_rows(&st)[0].id;
+    let lines: Vec<_> = logged(&fx)
+        .into_iter()
+        .filter(|(_, m)| m.contains("permission request"))
+        .collect();
+    assert_eq!(
+        lines,
+        [(
+            LogLevel::Info,
+            format!("moa cancelled permission request {id}: no answer, and it offers no no")
+        )]
+    );
+}
+
+#[test]
+fn a_refused_give_up_warns_once_and_never_says_answered() {
+    use moa_core::effect::LogLevel;
+    let (mut st, t) = wake_turn("");
+    ask_at(&mut st, t, 7);
+    let until = t + 3 * LIMIT;
+    let refuse = RefuseWrites {
+        until: UtcMs(until),
+        reason: "the disk is full".into(),
+    };
+    reload_at(&mut st, t + 2 * 60 * SEC, Some(refuse));
+    let mut said = Vec::new();
+    // Each retry, 30 s apart, while writes stay refused.
+    let mut at_ms = t + LIMIT;
+    for _ in 0..4 {
+        let fx = fire_dog(&mut st, at_ms);
+        said.extend(
+            logged(&fx)
+                .into_iter()
+                .filter(|(_, m)| m.contains("permission request")),
+        );
+        at_ms += 30 * SEC;
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, LogLevel::Warn);
+    assert!(said[0].1.contains("couldn't answer"), "{said:?}");
 }

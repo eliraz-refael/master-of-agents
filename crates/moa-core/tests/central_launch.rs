@@ -100,6 +100,20 @@ fn the_spec_runs_the_built_in_adapter_with_the_specs_env() {
     assert_eq!(spec.allowed, allowed(&folders));
 }
 
+/// A brain with no folders: the spec's list is the built-in rules alone, in the settings too.
+#[test]
+fn a_brain_with_no_folders_allows_only_the_built_in_rules() {
+    let b = TypicalBrain::new();
+    let text = toml("~/.claude-acct-a", "")
+        .replace("folders = [\"~/private\", \"~/my code\"]", "folders = []");
+    let st = state(&b, &text, deps(&b));
+    let (_, spec) = spec(&st).unwrap();
+    assert_eq!(spec.allowed, allowed(&[]));
+    assert_eq!(spec.allowed.len(), 7);
+    assert!(spec.allowed.iter().all(|r| !r.starts_with("Read(")));
+    assert_eq!(spec.settings, settings(&[]));
+}
+
 #[test]
 fn a_store_outside_the_root_gets_the_agent_its_real_home() {
     let b = TypicalBrain::new();

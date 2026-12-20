@@ -124,8 +124,8 @@ pub(super) fn update(state: &mut State, now: &Now, thread: &str, update: Update)
 
 /// moa's agent asks before it goes on. In the turn under way the request waits for your
 /// answer: a `permission` row, `pending`, and an entry in [`Moa::asking`]; nothing is sent
-/// until you answer, or, in a turn you didn't start, until [`give_up`] answers no. One that offers nothing y, a or n could pick is cancelled at once, its
-/// row `cancelled`. Any other request (another thread, no turn, or a run that has exited)
+/// until you answer, or, in a turn you didn't start, until [`give_up`] answers no. One that
+/// offers nothing y, a or n could pick is cancelled at once, its row `cancelled`. Any other request (another thread, no turn, or a run that has exited)
 /// is cancelled at once, with no row.
 pub(super) fn permission(
     state: &mut State,
@@ -195,6 +195,7 @@ pub(super) fn permission(
         options,
         since,
         due,
+        warned: false,
     };
     state.central.asking.insert(row.id, asking);
     record(state, tx, vec![row])
@@ -274,47 +275,48 @@ pub(super) fn give_up(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
             continue;
         };
         let no = chosen(&asked.options, PermAnswer::No).cloned();
-        let more = match no {
-            Some(option) => match settle(state, now, id, &option, true) {
-                Ok(more) => more,
-                Err(_) => {
-                    let retry = UtcMs(now.wall.0.saturating_add(RETRY_MS));
-                    if let Some(a) = state.central.asking.get_mut(&id) {
-                        a.due = Some(retry);
-                    }
-                    vec![warn(format!(
-                        "moa couldn't answer permission request {id}; it tries again"
-                    ))]
-                }
-            },
-            None => cancel_one(state, now, id),
+        let Some(option) = no else {
+            fold_in(fx, cancel_one(state, now, id));
+            fx.push(log(
+                LogLevel::Info,
+                format!("moa cancelled permission request {id}: no answer, and it offers no no"),
+            ));
+            continue;
         };
-        fold_in(fx, more);
-        fx.push(log(
-            LogLevel::Info,
-            format!("moa took no answer to permission request {id} as a no"),
-        ));
+        match settle(state, now, id, &option, true) {
+            Ok(more) => {
+                fold_in(fx, more);
+                fx.push(log(
+                    LogLevel::Info,
+                    format!("moa took no answer to permission request {id} as a no"),
+                ));
+            }
+            Err(_) => {
+                let retry = UtcMs(now.wall.0.saturating_add(RETRY_MS));
+                let Some(a) = state.central.asking.get_mut(&id) else {
+                    continue;
+                };
+                a.due = Some(retry);
+                // Said once per request, not at every try.
+                if !std::mem::replace(&mut a.warned, true) {
+                    fx.push(warn(format!(
+                        "moa couldn't answer permission request {id}; it tries again"
+                    )));
+                }
+            }
+        }
     }
 }
 
 /// Request `id`, which offers no no, is cancelled: its row says so, and moa's agent hears it
 /// cancelled, as one cancelled when nobody can answer it.
 fn cancel_one(state: &mut State, now: &Now, id: i64) -> Vec<Effect> {
-    let moa = &mut state.central;
-    let (Some(asked), Some(row)) = (moa.asking.remove(&id), asked_row(moa, id)) else {
-        return Vec::new();
+    let (rows, cmds) = forsake(&mut state.central, &[id], true);
+    let mut fx = match rows.is_empty() {
+        true => Vec::new(),
+        false => record(state, Tx::new(now), rows),
     };
-    let row = FeedEntry {
-        state: Some("cancelled".into()),
-        ..row.clone()
-    };
-    let cmd = AcpCmd::Permission {
-        generation: moa.generation,
-        req: asked.req,
-        choice: None,
-    };
-    let mut fx = record(state, Tx::new(now), vec![row]);
-    fx.push(Effect::Acp(cmd));
+    fx.extend(cmds.into_iter().map(Effect::Acp));
     fx
 }
 
@@ -330,22 +332,32 @@ pub(super) fn unanswered(state: &mut State, now: &Now) -> Vec<Effect> {
     fx
 }
 
-/// Takes every request that waits: their rows as `cancelled`, and, when moa's agent is
-/// there to hear it (`told`), each answered cancelled.
+/// Takes every request that waits: see [`forsake`].
 fn forsaken(moa: &mut Moa, told: bool) -> (Vec<FeedEntry>, Vec<AcpCmd>) {
-    let asking = std::mem::take(&mut moa.asking);
-    let rows = asking
-        .keys()
-        .filter_map(|&id| asked_row(moa, id))
+    let ids: Vec<i64> = moa.asking.keys().copied().collect();
+    forsake(moa, &ids, told)
+}
+
+/// Takes the requests `ids` that wait: their rows (those the turn has written) as
+/// `cancelled`, and, when moa's agent is there to hear it (`told`), each answered cancelled,
+/// whether or not its row is found.
+fn forsake(moa: &mut Moa, ids: &[i64], told: bool) -> (Vec<FeedEntry>, Vec<AcpCmd>) {
+    let taken: Vec<(i64, Asking)> = ids
+        .iter()
+        .filter_map(|id| moa.asking.remove(id).map(|a| (*id, a)))
+        .collect();
+    let rows = taken
+        .iter()
+        .filter_map(|(id, _)| asked_row(moa, *id))
         .map(|row| FeedEntry {
             state: Some("cancelled".into()),
             ..row.clone()
         })
         .collect();
     let cmds = match told {
-        true => asking
-            .into_values()
-            .map(|a| AcpCmd::Permission {
+        true => taken
+            .into_iter()
+            .map(|(_, a)| AcpCmd::Permission {
                 generation: moa.generation,
                 req: a.req,
                 choice: None,
@@ -694,5 +706,36 @@ mod tests {
             ended(&mut st, &now, 1, Ok(StopReason::EndTurn));
             assert_eq!(unread(&st), u32::from(counts), "{counts}");
         }
+    }
+
+    /// A request whose row the turn doesn't hold is still cancelled to moa's agent, and
+    /// leaves `asking`: the agent must not wait on it for ever.
+    #[test]
+    fn a_cancel_without_a_row_still_tells_the_agent() {
+        let (mut st, now) = said_hello(true);
+        st.central.generation = 4;
+        st.central.asking.insert(
+            99,
+            Asking {
+                req: 7,
+                options: Vec::new(),
+                since: now.wall,
+                due: Some(now.wall),
+                warned: false,
+            },
+        );
+        let mut fx = Vec::new();
+        give_up(&mut st, &now, &mut fx);
+        let sent: Vec<_> = fx.iter().filter(|e| matches!(e, Effect::Acp(_))).collect();
+        assert_eq!(sent.len(), 1, "{fx:?}");
+        assert!(matches!(
+            sent[0],
+            Effect::Acp(AcpCmd::Permission {
+                generation: 4,
+                req: 7,
+                choice: None
+            })
+        ));
+        assert!(st.central.asking.is_empty());
     }
 }
