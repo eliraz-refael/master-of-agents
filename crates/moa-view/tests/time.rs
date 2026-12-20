@@ -13,6 +13,7 @@ use moa_view::data::Data;
 use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::Panel;
+use moa_view::views::Face;
 use serde_json::{Value, json};
 
 const SECOND: i64 = 1_000;
@@ -107,9 +108,15 @@ fn text_changes_at_exact_deadlines() {
 
     // The plan's date changes at local midnight, if nothing changes sooner.
     let midnight = start_of_next_day(ctx.today, &ctx.tz);
-    let screen = Panel::new(View::Plan).screen(&d, &ctx, size);
+    let mut big = Panel::new(View::Plan);
+    big.ui_mut().face = Face::Big;
+    let screen = big.screen(&d, &ctx, size);
     let wake = screen.wake_at.expect("the plan wakes");
     assert!(wake <= midnight, "{wake:?} after {midnight:?}");
+
+    // The day face keeps every line's change at the next midnight, so the panel wakes then.
+    let screen = Panel::new(View::Plan).screen(&d, &ctx, size);
+    assert_eq!(screen.wake_at, Some(midnight));
 
     // A row 1 s old in the picture's strip: its flash ends 3 s from now.
     let at = ago(SECOND);

@@ -80,7 +80,8 @@ pub fn group_of(item: &Item, data: &Data) -> Option<Group> {
         | Item::Term { .. }
         | Item::Moa
         | Item::Conversation(_)
-        | Item::Repo(_) => None,
+        | Item::Repo(_)
+        | Item::Day => None,
     }
 }
 

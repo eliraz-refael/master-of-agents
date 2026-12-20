@@ -191,11 +191,9 @@ fn the_tabs_rows_keep_their_views_keys() {
     assert!(!plan.contains("x close"), "{plan}");
     t.key(Key::Char('2'));
     let today = hint(&mut t);
-    assert!(today.contains("y/n suggestion"), "{today}");
-    // Its waiting and working sessions take `a` and `x`.
-    assert!(
-        today.contains("a archive") && today.contains("x close"),
-        "{today}"
+    assert_eq!(
+        today,
+        "1-6/tab · ⏎ go · d done · o off today · p plan · n/N new · q quit"
     );
     t.key(Key::Char('3'));
     let projects = hint(&mut t);

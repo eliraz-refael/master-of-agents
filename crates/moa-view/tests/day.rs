@@ -320,6 +320,34 @@ fn a_request_still_out_can_be_closed_with_esc() {
 }
 
 #[test]
+fn a_reconnect_frees_a_waiting_popup() {
+    let mut t = T::new();
+    assert!(t.sent().is_some());
+    // Waiting: only Esc does anything.
+    assert_eq!(t.footer(), CLOSE_ONLY);
+    assert!(t.key(Key::Enter).is_empty());
+    // The link drops and comes back: no reply will come, and the popup takes keys again.
+    t.panel.forget_replies();
+    assert_eq!(t.footer(), DRAFT_HINT);
+    assert!(t.sent().is_some());
+}
+
+#[test]
+fn a_reply_to_slash_plan_leaves_the_popup_open() {
+    let mut t = T::none(DayState::NoDraft);
+    assert_eq!(
+        t.key(Key::Enter),
+        vec![Out::Send(Op::ConsoleCommand {
+            line: "/plan".into()
+        })]
+    );
+    // Asking moa is not the request that closes the popup: its `Ok` leaves it open.
+    assert_eq!(t.ok(), None);
+    assert_eq!(t.footer(), ASK_HINT);
+    assert_eq!(t.body(), ["moa hasn't drafted today's plan yet."]);
+}
+
+#[test]
 fn a_refusal_stays_open_says_why_and_takes_the_row_as_it_is() {
     let mut t = T::new();
     t.press('2');

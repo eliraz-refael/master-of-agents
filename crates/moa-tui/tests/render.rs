@@ -14,6 +14,7 @@ use moa_view::geometry::Size;
 use moa_view::keys::Key;
 use moa_view::panel::{Mark, Mouse, Panel, Screen};
 use moa_view::text;
+use moa_view::views::Face;
 use moa_view::views::plan::Group;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -105,6 +106,8 @@ impl T {
     fn open(mut self, id: i64) -> T {
         let group = Group::Project(ProjectId(id));
         self.panel.ui_mut().plan_open.insert(group);
+        // The big picture is the plan panel's second face.
+        self.panel.ui_mut().face = Face::Big;
         self
     }
 

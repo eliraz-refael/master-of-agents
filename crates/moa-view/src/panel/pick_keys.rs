@@ -93,7 +93,8 @@ impl Panel {
             | Item::NoProject
             | Item::Suggestion(_)
             | Item::Moa
-            | Item::Repo(_) => {
+            | Item::Repo(_)
+            | Item::Day => {
                 return Vec::new();
             }
         };

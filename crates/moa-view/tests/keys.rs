@@ -60,14 +60,14 @@ fn every_spec_key_has_an_action() {
     has_all(View::Picture, Some(View::Plan), "d x n N a s");
     for (view, tab) in [
         (View::Status, None),
-        (View::Today, None),
         (View::Projects, None),
         (View::Picture, Some(View::Status)),
     ] {
         has_all(view, tab, "a x n N");
     }
     has_all(View::Projects, None, "n N");
-    has_all(View::Today, None, "y n");
+    has_all(View::Today, None, "d o p n N Tab");
+    has_all(View::Plan, None, "Tab");
     for tab in TABS {
         has_all(
             View::Picture,
@@ -117,22 +117,65 @@ fn the_picture_has_its_own_tab_keys_and_q() {
     assert_eq!(p(Key::Char('q')), [Action::Quit]);
     for view in TABS {
         assert_eq!(actions(view, None, Key::Char('q')), [], "{view}: q");
-        assert_eq!(actions(view, None, Key::Tab), [], "{view}: Tab");
+        let face = matches!(view, View::Plan | View::Today);
+        let tab: &[Action] = if face { &[Action::Face] } else { &[] };
+        assert_eq!(actions(view, None, Key::Tab), tab, "{view}: Tab");
     }
 }
 
 #[test]
-fn n_is_no_on_a_suggestion_and_new_elsewhere() {
-    let n = Key::Char('n');
+fn the_day_faces_keys_and_n_is_new_elsewhere() {
+    let key = Key::Char;
+    let day = [
+        ('d', Action::Done),
+        ('o', Action::OffToday),
+        ('p', Action::DayPopup),
+        ('n', Action::NewSession),
+        ('N', Action::ChooseAccount),
+    ];
+    for (c, action) in day {
+        assert_eq!(actions(View::Today, None, key(c)), [action], "{c}");
+        assert_eq!(
+            actions(View::Picture, Some(View::Today), key(c)),
+            [action],
+            "{c}"
+        );
+        // The plan panel on its day face reads the today view's keys.
+        assert_eq!(
+            actions(View::Plan, Some(View::Today), key(c)),
+            [action],
+            "{c}"
+        );
+    }
+    // Its old keys went.
+    for c in ['y', 'x', 'a'] {
+        assert_eq!(actions(View::Today, None, key(c)), [], "{c}");
+    }
+    // Tab flips the face; in the picture it is the next tab.
+    assert_eq!(actions(View::Plan, None, Key::Tab), [Action::Face]);
     assert_eq!(
-        actions(View::Today, None, n),
-        [Action::No, Action::NewSession]
+        actions(View::Plan, Some(View::Plan), Key::Tab),
+        [Action::Face]
     );
     assert_eq!(
-        actions(View::Picture, Some(View::Today), n),
-        [Action::No, Action::NewSession]
+        actions(View::Plan, Some(View::Today), Key::Tab),
+        [Action::Face]
     );
-    assert_eq!(actions(View::Today, None, Key::Char('y')), [Action::Yes]);
+    assert_eq!(actions(View::Today, None, Key::Tab), [Action::Face]);
+    assert_eq!(
+        actions(View::Picture, Some(View::Today), Key::Tab),
+        [Action::NextTab]
+    );
+    // The big picture keeps its own keys.
+    assert_eq!(
+        actions(View::Plan, Some(View::Plan), key('d')),
+        [Action::Done]
+    );
+    assert_eq!(
+        actions(View::Plan, Some(View::Plan), key('x')),
+        [Action::Drop]
+    );
+    let n = key('n');
     assert_eq!(actions(View::Tree, None, n), [Action::NewSession]);
     assert_eq!(actions(View::Status, None, n), [Action::NewSession]);
     assert_eq!(
@@ -217,7 +260,7 @@ fn hints_are_the_spikes() {
     );
     assert_eq!(
         hint(View::Plan, false),
-        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new"
+        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new · tab today"
     );
     // Session rows take `a`, `x`, `n` and `N` in the status, today and projects views (V21).
     assert_eq!(
@@ -226,7 +269,7 @@ fn hints_are_the_spikes() {
     );
     assert_eq!(
         hint(View::Today, false),
-        "j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new"
+        "⏎ go · d done · o off today · p plan · n/N new · tab big picture"
     );
     assert_eq!(
         hint(View::Projects, false),

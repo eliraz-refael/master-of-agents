@@ -60,6 +60,7 @@ pub struct Shown<'a> {
     pub kept: Option<&'a Accepted>,
     /// A plan is accepted (with a draft waiting, that draft is a change to it).
     pub accepted: bool,
+    /// A draft waits as a change to the accepted plan.
     pub change: bool,
 }
 

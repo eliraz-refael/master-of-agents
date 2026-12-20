@@ -61,6 +61,12 @@ pub enum Action {
     Shelve,
     Yes,
     No,
+    /// `Tab` in the plan and today panels: flips between the day and the big picture.
+    Face,
+    /// The day face's `o`: takes the selected task off today.
+    OffToday,
+    /// The day face's `p`: opens the day's plan in the popup.
+    DayPopup,
 }
 
 /// Keys that move through a list, the same in every view; Ctrl-c quits (V15), though
@@ -97,9 +103,9 @@ fn picture(key: Key) -> &'static [Action] {
 
 /// The keys on a view's rows: the tree's own (V7), the plan's groups and tasks, and elsewhere
 /// `a` and `x` on a session row, `n` and `N` on a row with a project (V21); `w` in the tree
-/// and the projects view. The plan's `x` only drops; where suggestions are listed, `n` is No
-/// first. In the picture its own keys come first, so there the plan's arrows, `h` and `l`
-/// switch tabs.
+/// and the projects view. The plan's `x` only drops. The today view is the plan panel's day
+/// face: its lines take `d`, `o`, `p`, `n` and `N`, and `Tab` flips the face. In the picture
+/// its own keys come first, so there the plan's arrows, `h` and `l` switch tabs.
 fn rows(view: View, key: Key) -> &'static [Action] {
     match (view, key) {
         (View::Tree, Key::Char('n')) => &[Action::NewSession],
@@ -117,13 +123,16 @@ fn rows(view: View, key: Key) -> &'static [Action] {
         (View::Plan, Key::Right | Key::Char('l')) => &[Action::Expand],
         (View::Plan, Key::Left | Key::Char('h')) => &[Action::Collapse],
         (View::Plan, Key::Char('s')) => &[Action::Shelve],
-        (View::Today, Key::Char('y')) => &[Action::Yes],
-        (View::Today, Key::Char('n')) => &[Action::No, Action::NewSession],
-        (View::Status | View::Projects | View::Today, Key::Char('x')) => &[Action::Close],
-        (View::Plan | View::Status | View::Projects | View::Today, Key::Char('a')) => {
-            &[Action::Archive]
+        // The day face's keys; the big picture's are the plan's above.
+        (View::Plan | View::Today, Key::Tab) => &[Action::Face],
+        (View::Today, Key::Char('d')) => &[Action::Done],
+        (View::Today, Key::Char('o')) => &[Action::OffToday],
+        (View::Today, Key::Char('p')) => &[Action::DayPopup],
+        (View::Status | View::Projects, Key::Char('x')) => &[Action::Close],
+        (View::Plan | View::Status | View::Projects, Key::Char('a')) => &[Action::Archive],
+        (View::Plan | View::Status | View::Projects | View::Today, Key::Char('n')) => {
+            &[Action::NewSession]
         }
-        (View::Plan | View::Status | View::Projects, Key::Char('n')) => &[Action::NewSession],
         (View::Plan | View::Status | View::Projects | View::Today, Key::Char('N')) => {
             &[Action::ChooseAccount]
         }
@@ -139,15 +148,16 @@ fn rows(view: View, key: Key) -> &'static [Action] {
 }
 
 /// What `key` may mean in `view`, in order: the panel takes the first that applies to the
-/// selected item (V7, V21). `tab` is the tab the picture shows (`None` for every other
-/// view): its rows follow that tab's keys, beside the picture's own tab keys and `q`.
+/// selected item (V7, V21). `tab` is the view the body draws when it isn't the panel's own,
+/// the picture's tab or the plan panel's face: its rows follow that view's keys, and the
+/// picture's own tab keys and `q` come first in the picture.
 pub fn actions(view: View, tab: Option<View>, key: Key) -> &'static [Action] {
     let moving = moving(key);
     if !moving.is_empty() {
         return moving;
     }
     if view != View::Picture {
-        return rows(view, key);
+        return rows(tab.unwrap_or(view), key);
     }
     match picture(key) {
         [] => tab
@@ -171,9 +181,11 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
     match view {
         View::Tree if adopted_selected => concat!(tree_hint!(), " · R restart under moa"),
         View::Tree => tree_hint!(),
-        View::Plan => "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new",
+        View::Plan => {
+            "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new · tab today"
+        }
         View::Status => "⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find",
-        View::Today => "j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new",
+        View::Today => "⏎ go · d done · o off today · p plan · n/N new · tab big picture",
         View::Projects => {
             "⏎ expand · a archive · x close · n new session · w worktree · N choose account"
         }
@@ -199,9 +211,7 @@ pub fn picture_hint(tab: View, adopted_selected: bool) -> &'static str {
         View::Plan => {
             "1-6/tab · ⏎ open · s shelve · d done · x drop · a archive · n/N new · q quit"
         }
-        View::Today => {
-            "1-6/tab · j/k · ⏎ jump · y/n suggestion · a archive · x close · n/N new · q quit"
-        }
+        View::Today => "1-6/tab · ⏎ go · d done · o off today · p plan · n/N new · q quit",
         View::Projects => "1-6/tab · j/k · ⏎ expand/jump · a archive · x close · n/N new · q quit",
         View::Activity => "1-6/tab · j/k scroll · q quit",
         View::Picture

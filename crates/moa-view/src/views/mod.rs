@@ -27,6 +27,14 @@ pub mod today;
 pub mod tree;
 pub mod worktree;
 
+/// Which face the plan panel (and the today panel) shows: the day, or the big picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Face {
+    #[default]
+    Day,
+    Big,
+}
+
 /// What a view keeps in the panel rather than in the brain: the projects opened in the
 /// projects view, the groups opened in the big picture (kept while the panel runs, not
 /// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
@@ -38,6 +46,8 @@ pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
     pub plan_open: BTreeSet<plan::Group>,
     pub tab: usize,
+    /// The face of a `plan` or `today` panel; `Tab` flips it.
+    pub face: Face,
     pub query: String,
     pub spot: Option<SessionId>,
     pub worktree: worktree::Form,

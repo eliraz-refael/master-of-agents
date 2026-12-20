@@ -141,6 +141,8 @@ pub enum Item {
     Conversation(String),
     /// A repository the new-worktree popup's walk found, by its folder.
     Repo(String),
+    /// The day face's state lines: where today's plan stands. Enter acts on it.
+    Day,
 }
 
 impl Item {
@@ -157,6 +159,7 @@ impl Item {
             Item::Moa => "moa",
             Item::Conversation(_) => "conversation",
             Item::Repo(_) => "repo",
+            Item::Day => "day",
         }
     }
 }
