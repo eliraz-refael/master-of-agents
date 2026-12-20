@@ -185,7 +185,8 @@ pub fn hint(view: View, adopted_selected: bool) -> &'static str {
         View::Terms => "↵ jump · x close · r name · n note · t timeout · esc close",
         View::Help => "j/k scroll · q close",
         View::Worktree => "↵ create · tab project · esc cancel",
-        View::Console | View::EmptySlot | View::Setup => "",
+        // The day popup's footer is its form's ([`crate::views::day::hint`]).
+        View::Console | View::EmptySlot | View::Setup | View::Day => "",
     }
 }
 
@@ -210,6 +211,7 @@ pub fn picture_hint(tab: View, adopted_selected: bool) -> &'static str {
         | View::EmptySlot
         | View::Help
         | View::Setup
-        | View::Worktree => hint(View::Picture, adopted_selected),
+        | View::Worktree
+        | View::Day => hint(View::Picture, adopted_selected),
     }
 }

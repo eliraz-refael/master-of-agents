@@ -27,7 +27,7 @@ pub struct PanelArgs {
     #[arg(long)]
     brain: Option<String>,
     /// Draw in a popup and end when it closes: the picker, help, terminals, the new-worktree
-    /// form or the console (moa's inbox), as Ctrl-a's popups do.
+    /// form, the day's plan or the console (moa's inbox), as Ctrl-a's popups do.
     #[arg(long)]
     once: bool,
     /// The new-worktree form's project, by its id; without one, the project of this folder.
@@ -42,10 +42,10 @@ pub struct PickArgs {
     brain: Option<String>,
 }
 
-/// What `--once` says to a view other than the picker, help, terminals, the new-worktree form
-/// and the console.
+/// What `--once` says to a view other than the picker, help, terminals, the new-worktree form,
+/// the day's plan and the console.
 const ONCE_VIEWS: &str = "moa panel: --once works only for the picker, help, terminals, the \
-                          new-worktree form and the console (moa's inbox)";
+                          new-worktree form, the day's plan and the console (moa's inbox)";
 
 fn parse_view(word: &str) -> Result<View, String> {
     word.parse()
@@ -155,14 +155,19 @@ mod tests {
 
     use super::{once_view, placed_by_moa};
 
-    /// `--once` takes the picker, help, terminals, the new-worktree form and the console
-    /// (moa's inbox), and no other view; refusing one says so.
+    /// `--once` takes the picker, help, terminals, the new-worktree form, the day's plan and
+    /// the console (moa's inbox), and no other view; refusing one says so.
     #[test]
-    fn once_accepts_terms_the_worktree_form_and_the_console() {
+    fn once_accepts_terms_the_worktree_form_the_day_and_the_console() {
         for view in View::ALL {
             let popup = matches!(
                 view,
-                View::Picker | View::Help | View::Terms | View::Worktree | View::Console
+                View::Picker
+                    | View::Help
+                    | View::Terms
+                    | View::Worktree
+                    | View::Day
+                    | View::Console
             );
             assert_eq!(once_view(Some(*view)), popup, "{view}");
         }

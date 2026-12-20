@@ -43,6 +43,8 @@ pub enum View {
     Setup,
     // A new session in a new git worktree: the project and one name (a popup).
     Worktree,
+    // Today's plan: moa's draft to start the day with, or the plan accepted (a popup).
+    Day,
 }
 
 impl View {
@@ -61,6 +63,7 @@ impl View {
         View::Help,
         View::Setup,
         View::Worktree,
+        View::Day,
     ];
 
     /// The view's name, as the wire and `moa panel` spell it.
@@ -80,6 +83,7 @@ impl View {
             View::Help => "help",
             View::Setup => "setup",
             View::Worktree => "worktree",
+            View::Day => "day",
         }
     }
 
@@ -100,6 +104,7 @@ impl View {
             View::Terms => "⌨ terminals",
             View::Help => "keys and help",
             View::Worktree => "new worktree",
+            View::Day => "☀ today",
             View::Setup => self.word(),
         }
     }
@@ -111,16 +116,16 @@ impl View {
     }
 
     /// Whether the view opens in a tmux popup (S8): the picker, help, the terminals view and
-    /// the new-worktree form.
+    /// the new-worktree form and the day's plan.
     pub fn is_popup(self) -> bool {
         matches!(
             self,
-            View::Picker | View::Help | View::Terms | View::Worktree
+            View::Picker | View::Help | View::Terms | View::Worktree | View::Day
         )
     }
 
     /// Whether the panel draws its own frame: the spike's `FRAMED`, plus the picker, help,
-    /// setup (S11) and the new-worktree form.
+    /// setup (S11), the new-worktree form and the day's plan.
     pub fn framed(self) -> bool {
         matches!(
             self,
@@ -136,6 +141,7 @@ impl View {
                 | View::Help
                 | View::Setup
                 | View::Worktree
+                | View::Day
         )
     }
 }
@@ -170,6 +176,12 @@ pub const WORKTREE_SIZE: &str = "-w 70% -h 50%";
 /// The new-worktree popup's title.
 pub const WORKTREE_TITLE: &str = "⑂ new worktree";
 
+/// The day popup's size, as `display-popup` takes it.
+pub const DAY_SIZE: &str = "-w 70% -h 60%";
+
+/// The day popup's title.
+pub const DAY_TITLE: &str = "☀ today";
+
 /// Help's popup width, in columns: the spike's help, whose widest line it fits (S10).
 pub const HELP_WIDTH: u16 = 84;
 
@@ -197,6 +209,7 @@ pub fn popup_of(view: View) -> Option<Popup> {
             WORKTREE_TITLE,
             "the new-worktree popup",
         ),
+        View::Day => (DAY_SIZE.into(), DAY_TITLE, "the day's plan"),
         View::Help => (format!("-w {HELP_WIDTH} -h 90%"), "keys and help", "help"),
         View::Tree
         | View::Plan
@@ -437,16 +450,33 @@ fn reply(conn: ConnId, req: ReqId, result: Result<Done, OpError>) -> Effect {
 mod popup_tests {
     use super::View;
 
-    /// The views that open in a popup: exactly the picker, help, terminals and the
-    /// new-worktree form.
+    /// The views that open in a popup: exactly the picker, help, terminals, the
+    /// new-worktree form and the day's plan.
     #[test]
-    fn popups_are_the_picker_help_terminals_and_the_worktree_form() {
+    fn popups_are_the_picker_help_terminals_the_worktree_form_and_the_day() {
         for view in View::ALL {
             let popup = matches!(
                 view,
-                View::Picker | View::Help | View::Terms | View::Worktree
+                View::Picker | View::Help | View::Terms | View::Worktree | View::Day
             );
             assert_eq!(view.is_popup(), popup, "{view}");
         }
+    }
+
+    /// The day popup is framed, spelled `day`, titled `☀ today`, and opens as the plan's popup.
+    #[test]
+    fn the_day_popup_has_its_word_title_and_size() {
+        assert_eq!(View::Day.word(), "day");
+        assert_eq!("day".parse::<View>().ok(), Some(View::Day));
+        assert_eq!(View::Day.label(), "☀ today");
+        assert!(View::Day.framed());
+        let popup = super::popup_of(View::Day).expect("a popup");
+        assert_eq!(popup.size, super::DAY_SIZE);
+        assert_eq!(popup.title, super::DAY_TITLE);
+        assert_eq!(popup.what, "the day's plan");
+        assert_eq!(
+            (super::DAY_SIZE, super::DAY_TITLE),
+            ("-w 70% -h 60%", "☀ today")
+        );
     }
 }

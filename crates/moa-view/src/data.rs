@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use moa_core::caffeinate::CaffeinateView;
 use moa_core::conversations::IndexRow;
+use moa_core::day::{DayRow, ROW_KEY as DAY_KEY};
 use moa_core::live::DisplayState;
 use moa_core::model::{
     ActivityId, ActivityRow, Group, Project, ProjectId, Session, SessionId, Suggestion,
@@ -33,6 +34,7 @@ pub const TOPICS: &[Topic] = &[
     Topic::Feed,
     Topic::Conversations,
     Topic::Status,
+    Topic::Day,
 ];
 
 /// A `sessions` row: the session and what the core adds to it.
@@ -86,6 +88,8 @@ pub struct Data {
     /// The machine-wide keep-awake switch (the `status` row `caffeinate`): whether it is on
     /// and asks. An older daemon has no row: off, not asking.
     pub caffeinate: CaffeinateView,
+    /// Where today's plan stands (the `day` row keyed `today`): the day popup's.
+    pub day: Option<DayRow>,
     /// The keys of rows that didn't decode, by topic.
     unreadable: BTreeSet<(Topic, String)>,
     /// See [`Data::revision`].
@@ -197,8 +201,9 @@ impl Data {
                 self.events.clear();
             }
             Topic::Status => self.caffeinate = CaffeinateView::default(),
+            Topic::Day => self.day = None,
             // Not followed (`TOPICS`).
-            Topic::Asks | Topic::Day => {}
+            Topic::Asks => {}
         }
         self.unreadable.retain(|(t, _)| *t != topic);
         self.upsert(topic, rows);
@@ -262,6 +267,11 @@ impl Data {
                 self.caffeinate = view.unwrap_or_default();
                 read
             }
+            // The topic's one row; one that doesn't decode leaves none.
+            Topic::Day if key == DAY_KEY => {
+                self.day = serde_json::from_value(row).ok();
+                self.day.is_some()
+            }
             // The status line's (`counts`): no view draws it.
             Topic::Asks | Topic::Status | Topic::Day => true,
         }
@@ -298,6 +308,7 @@ impl Data {
                     None => {}
                 },
                 Topic::Status if key == CAFFEINATE => self.caffeinate = CaffeinateView::default(),
+                Topic::Day if key == DAY_KEY => self.day = None,
                 Topic::Asks | Topic::Status | Topic::Day => {}
             }
             self.unreadable.remove(&(topic, key.clone()));

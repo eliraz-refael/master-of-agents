@@ -2493,7 +2493,8 @@ expression: all
           "empty-slot",
           "help",
           "setup",
-          "worktree"
+          "worktree",
+          "day"
         ]
       },
       "Leaf": {

@@ -14,6 +14,7 @@ use crate::text::{self, SPIN, clean, cut, short_account};
 
 pub mod activity;
 pub mod console;
+pub mod day;
 pub mod empty_slot;
 pub mod help;
 pub mod picker;
@@ -31,7 +32,7 @@ pub mod worktree;
 /// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
 /// picker's query, as typed (the new-worktree popup's search types into it too). The session
 /// in the agent spot of the panel's window, as its own `panels` row last said: the tree marks
-/// it. And the new-worktree popup's form.
+/// it. And the new-worktree popup's form and the day popup's.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
@@ -40,6 +41,7 @@ pub struct ViewUi {
     pub query: String,
     pub spot: Option<SessionId>,
     pub worktree: worktree::Form,
+    pub day: day::Form,
 }
 
 /// The lines of `view`, `width` cells wide.
@@ -57,6 +59,7 @@ pub fn build(view: View, data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec
         View::EmptySlot => empty_slot::build(width),
         View::Help => help::build(data, ctx, width),
         View::Worktree => worktree::build(data, ctx, ui, width),
+        View::Day => day::build(data, ctx, ui, width),
         View::Console => {
             console::build(data, ctx, &console::ConsoleUi::default(), true, width).lines
         }
@@ -84,7 +87,8 @@ pub fn not_yet(view: View) -> Option<&'static str> {
         | View::Picker
         | View::Terms
         | View::Help
-        | View::Worktree => None,
+        | View::Worktree
+        | View::Day => None,
     }
 }
 

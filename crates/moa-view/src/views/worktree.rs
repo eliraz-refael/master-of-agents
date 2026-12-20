@@ -239,7 +239,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
         return list(data, ctx, form, &ui.query, width);
     }
     if let Some(answer) = &form.done {
-        return said(answer, Tone::Warn, width);
+        return said(2, answer, Tone::Warn, width);
     }
     let mut lines = preview(data, ctx, form, width);
     let last = match (form.busy, &form.said) {
@@ -251,7 +251,7 @@ pub fn build(data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec<Line> {
         if !lines.is_empty() {
             lines.push(Line::plain("", Tone::Dim));
         }
-        lines.extend(said(words, tone, width));
+        lines.extend(said(2, words, tone, width));
     }
     lines
 }
@@ -265,9 +265,10 @@ fn preview(data: &Data, ctx: &Ctx, form: &Form, width: usize) -> Vec<Line> {
     }
     let branch = match branch_name(&form.name.text) {
         Ok(branch) => branch,
-        Err(why) => return said(&why, Tone::Warn, width),
+        Err(why) => return said(2, &why, Tone::Warn, width),
     };
     let mut lines = said(
+        2,
         &format!("branch {branch}, from the main branch"),
         Tone::Dim,
         width,
@@ -275,16 +276,17 @@ fn preview(data: &Data, ctx: &Ctx, form: &Form, width: usize) -> Vec<Line> {
     if let Some(folder) = form.folder(data) {
         let dir = worktree_dir(&form.main_checkout(folder), &branch);
         let shown = tilde(&dir.display().to_string(), &ctx.home);
-        lines.extend(said(&shown, Tone::Dim, width));
+        lines.extend(said(2, &shown, Tone::Dim, width));
     }
     lines
 }
 
-/// `words` in `tone`, cleaned, wrapped to `width` cells under a two-cell indent.
-fn said(words: &str, tone: Tone, width: usize) -> Vec<Line> {
-    let lead = [Span::new("  ", tone)];
+/// `words` in `tone`, cleaned, wrapped to `width` cells under an `indent`-cell indent (the
+/// day popup's lines use it too).
+pub(crate) fn said(indent: usize, words: &str, tone: Tone, width: usize) -> Vec<Line> {
+    let lead = [Span::new(" ".repeat(indent), tone)];
     let words = [Span::new(clean(words), tone)];
-    hang(&lead, &words, width.saturating_sub(2))
+    hang(&lead, &words, width.saturating_sub(indent))
         .into_iter()
         .map(|(lead, row, broken)| {
             let mut spans = lead;
@@ -371,7 +373,7 @@ fn list(data: &Data, ctx: &Ctx, form: &Form, query: &str, width: usize) -> Vec<L
             (true, false) => LOOKING,
             (true, true) => NOTHING_FOUND,
         };
-        return said(empty, Tone::Dim, width);
+        return said(2, empty, Tone::Dim, width);
     }
     // Stable: rows of one rank keep their order.
     ranked.sort_by_key(|(n, _)| *n);

@@ -469,6 +469,19 @@ fn a_popup_registers_as_one_and_reads_its_views_topics() {
     assert_eq!(topics(View::Tree, false), TOPICS);
 }
 
+/// The day popup follows the day's row and what a line is made of: the tasks, the projects
+/// (the parked offer's name) and the sessions (a line's progress). Run on its own it follows
+/// no more, and a panel that follows every topic has the day's too.
+#[test]
+fn the_day_popup_follows_the_day_tasks_projects_and_sessions() {
+    assert_eq!(
+        topics(View::Day, true),
+        [Topic::Day, Topic::Tasks, Topic::Projects, Topic::Sessions]
+    );
+    assert_eq!(topics(View::Day, false), TOPICS);
+    assert!(TOPICS.contains(&Topic::Day));
+}
+
 /// The new-worktree popup reads only the projects and the brain, and walks for repositories
 /// once, as soon as both have come; no other view walks. The walk, in folders under /tmp,
 /// finds the repositories under the brain's folders and each project folder's repository.

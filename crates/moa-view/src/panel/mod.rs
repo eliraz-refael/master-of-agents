@@ -19,10 +19,11 @@ use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
 use crate::views::console::{Asked, ConsoleUi, ConsoleView, Palette, Window};
 use crate::views::plan::{self, Group};
-use crate::views::{self, ViewUi, picker, picture, tree, worktree};
+use crate::views::{self, ViewUi, day, picker, picture, tree, worktree};
 
 mod ask;
 mod console_keys;
+mod day_keys;
 mod pick_keys;
 mod term_keys;
 mod tree_keys;
@@ -444,11 +445,12 @@ impl Panel {
         self.picking = None;
         self.pick_tag = None;
         self.ui.worktree.busy = false;
+        self.ui.day.busy = false;
     }
 
-    /// A pick, or the new-worktree popup's request, waits for its reply.
+    /// A pick, or the new-worktree or day popup's request, waits for its reply.
     fn waiting(&self) -> bool {
-        self.picking.is_some() || self.ui.worktree.busy
+        self.picking.is_some() || self.ui.worktree.busy || self.ui.day.busy
     }
 
     /// The connection ended, or an op couldn't be sent: no reply the panel waits on will
@@ -533,6 +535,9 @@ impl Panel {
         if self.view == View::Worktree {
             self.start_form(data);
         }
+        if self.view == View::Day {
+            day::sync(&mut self.ui.day, data, ctx.today);
+        }
         let mut g = geometry(self.view, self.view.framed() && !self.popup, size);
         if self.view == View::Worktree {
             // The account line takes a row from the body; a head with no room for it leaves
@@ -604,6 +609,9 @@ impl Panel {
         }
         if self.view == View::Worktree {
             return self.form_key(k, data, ctx, body);
+        }
+        if self.view == View::Day {
+            return self.day_key(k, data, ctx);
         }
         if self.view == View::Console {
             return self.console_key(k, data, ctx, body);
@@ -752,7 +760,7 @@ impl Panel {
     pub fn quits(&self, k: Key) -> bool {
         if self.managed {
             false
-        } else if matches!(self.view, View::Picker | View::Worktree) {
+        } else if matches!(self.view, View::Picker | View::Worktree | View::Day) {
             pick_keys::closes(k)
         } else {
             keys::actions(self.view, self.tab(), k).contains(&Action::Quit)
@@ -797,6 +805,10 @@ impl Panel {
         if self.ui.worktree.busy && self.pick_tag == Some(tag) {
             self.forget_pick();
             return self.form_replied(result);
+        }
+        if self.ui.day.busy && self.pick_tag == Some(tag) {
+            self.forget_pick();
+            return self.day_replied(result);
         }
         let ok = self.show(result);
         if self.picking.is_some() && self.pick_tag == Some(tag) {
@@ -967,7 +979,7 @@ impl Panel {
             input,
             palette,
             bar,
-            footer: self.footer(data, ctx.now, g.footer.w),
+            footer: self.footer(data, ctx, g.footer.w),
             animate,
             wake_at,
             geometry: g,
@@ -994,7 +1006,8 @@ impl Panel {
 
     /// The footer: the prompt, else the question, else the message, else the count of rows
     /// that couldn't be read (V18), else the key hints.
-    fn footer(&self, data: &Data, now: UtcMs, width: u16) -> Span {
+    fn footer(&self, data: &Data, ctx: &Ctx, width: u16) -> Span {
+        let now = ctx.now;
         if let Some(prompt) = &self.prompt {
             let shown = prompt.editor.shown(usize::from(width).saturating_sub(1));
             return Span::bold(shown, Tone::Text);
@@ -1033,6 +1046,9 @@ impl Panel {
                 worktree::hint(&self.ui.worktree, data, usize::from(width)),
                 Tone::Dim,
             );
+        }
+        if self.view == View::Day {
+            return Span::new(day::hint(&self.ui.day, data, ctx.today), Tone::Dim);
         }
         let adopted = self.selected_session(data).is_some_and(|row| row.adopted);
         // The picture's hints are its shown tab's (V21).
@@ -1153,7 +1169,9 @@ impl Panel {
                     false => Vec::new(),
                 });
             }
-            Action::Activate if self.view.is_popup() && self.view != View::Help => {
+            Action::Activate
+                if self.view.is_popup() && !matches!(self.view, View::Help | View::Day) =>
+            {
                 return Some(self.pick(data));
             }
             // A big picture's group row opens or closes the group; the selection stays on it.
