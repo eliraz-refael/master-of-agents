@@ -656,14 +656,37 @@ pub(crate) fn lost_agent(state: &mut State, tx: &mut Tx, id: SessionId, also: Ve
 /// [`lost_agent`] for several sessions, in one commit.
 fn lost_agents(state: &mut State, tx: &mut Tx, lost: Vec<(SessionId, Vec<Change>)>) -> bool {
     let mut changes = Vec::new();
+    let mut failed = Vec::new();
     for (id, also) in lost {
         if let Some(session) = state.session(id).filter(|s| s.lifecycle == Lifecycle::Live) {
-            changes.push(Change::Session(asleep(session, tx.wall)));
+            let mut asleep = asleep(session, tx.wall);
+            // A resumed Codex that goes by itself before anything was heard from it never
+            // got its conversation back.
+            if codex::resuming(state, id) {
+                asleep.resume_failed = true;
+                changes.push(tx.activity_row(
+                    state,
+                    ActivityWho::Brain,
+                    codex::resume_failed_text(session),
+                    Some(("session", id.to_string())),
+                ));
+                failed.push(id);
+            }
+            changes.push(Change::Session(asleep));
         }
         changes.extend(also);
         changes.extend(asks::peer_ended(state, id, tx.wall));
     }
-    changes.is_empty() || asks::commit_holding(state, tx, changes).is_ok()
+    let saved = changes.is_empty() || asks::commit_holding(state, tx, changes).is_ok();
+    if saved {
+        for id in failed {
+            tx.after(Effect::Log(LogLine {
+                level: LogLevel::Info,
+                message: format!("the resumed Codex tab of session {id} ended before any event"),
+            }));
+        }
+    }
+    saved
 }
 
 /// The tabs a listing that rebuilt the topology no longer shows (`link_listed` and rebuilt,

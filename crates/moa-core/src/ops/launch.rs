@@ -1315,6 +1315,9 @@ pub(crate) fn resumed(
         fx.extend(reply(state, Err(e)));
         return fx;
     }
+    if matches!(checked.starts, Starts::Codex(Some(_))) {
+        codex::mark_resuming(state, id);
+    }
     // Saved: the old agent's hooks are history only from now on, however late they come, and
     // its tab goes before the new one opens (R15, R24). With no cockpit, the kill goes first
     // on the same connection. With one, the kill is the cockpit queue's vacate, and the new

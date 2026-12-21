@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
-use moa_core::effect::Input;
+use moa_core::change::Change;
+use moa_core::effect::{Effect, Input, TmuxIn};
 use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::model::{AgentKind, Conversation, Inspected, PaneAgent, Session, SessionId};
 use moa_core::op::Op;
 use moa_core::state::{Deps, State};
+use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
 
 use super::rig::*;
@@ -210,4 +212,23 @@ pub fn codex_conversation(n: u8, store: &Path, at: UtcMs) -> Conversation {
 /// A `LIST_PANES` line for pane `%n` in its own window, tagged `tag`.
 pub fn list_line(n: u32, tag: &str) -> String {
     format!("P %{n} @{n} $0 0 0 0 0 {tag} 0 ")
+}
+
+/// Tab `%pane`'s process exits: tmux's `pane-exited` hook.
+pub fn pane_exits(r: &mut Rig, pane: u32) -> Vec<Effect> {
+    let message = format!("moa:hook pane-exited %{pane}");
+    r.input(Input::Tmux(TmuxIn::Notification(Notification::Message(
+        message,
+    ))))
+}
+
+/// The texts of the activity rows `fx` saves, with who wrote each and what it points at.
+pub fn activity_rows(fx: &[Effect]) -> Vec<(String, String, Option<String>)> {
+    changes(fx)
+        .into_iter()
+        .filter_map(|c| match c {
+            Change::Activity(a) => Some((a.who.to_string(), a.text.clone(), a.ref_id.clone())),
+            _ => None,
+        })
+        .collect()
 }

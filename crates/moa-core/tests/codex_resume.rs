@@ -19,8 +19,8 @@ use moa_core::state::Deps;
 use moa_core::tmux::cmd::Cmd;
 
 use common::codex::{
-    FLAGS, MOA_EXE, add_codex, codex_agent, codex_conversation, codex_hook, inspect_pids,
-    nothing_runs, runs,
+    FLAGS, MOA_EXE, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook,
+    inspect_pids, nothing_runs, open_with, pane_exits, runs,
 };
 use common::rig::*;
 use common::*;
@@ -440,4 +440,157 @@ fn a_restart_resumes_codex_under_moa() {
         panic!("{answers:?}")
     };
     assert_eq!(done.text, "restarted s4 under moa");
+}
+
+const FAILED_RESUME: &str = "Codex stopped before the conversation came back: it may have no such conversation in acct-c's folder; start it fresh with moactl open";
+const ENDED_UNHEARD: &str = "the resumed Codex tab of session {id} ended before any event";
+
+/// The one activity row `fx` saves is moa's failed-resume sentence, tied to session D.
+fn says_failed(fx: &[Effect]) {
+    assert_eq!(
+        activity_rows(fx),
+        [(
+            "brain".to_string(),
+            FAILED_RESUME.to_string(),
+            Some(id(D).to_string())
+        )],
+        "{fx:?}"
+    );
+}
+
+/// Session D is asleep and `resume_failed` is `failed`.
+fn asleep_failed(r: &Rig, failed: bool) {
+    let s = r.session(D);
+    assert_eq!(s.lifecycle, Lifecycle::Ended);
+    assert!(s.asleep_at.is_some());
+    assert_eq!(s.resume_failed, failed);
+}
+
+/// D resumed and its tab `%9` bound.
+fn resumed_and_bound() -> Rig {
+    let mut r = ready(world(false), |_| {});
+    launched(&mut r, resume_d(), &[]);
+    bound(&r.b, &mut r.st, id(D), "%9");
+    r
+}
+
+/// A first event from D's Codex, `plus_ms` after the brain's now.
+fn heard(r: &mut Rig, seq: u32, plus_ms: i64) {
+    let hook = codex_hook(
+        &r.b,
+        id(D),
+        &conv(D),
+        seq,
+        plus_ms,
+        HookKind::SessionStarted {
+            source: StartSource::Resume,
+        },
+    );
+    let now = r.later(plus_ms);
+    handle_checked(&mut r.st, hook, now);
+}
+
+#[test]
+fn a_resumed_tab_that_ends_before_any_event_is_a_failed_resume() {
+    let mut r = resumed_and_bound();
+    let fx = pane_exits(&mut r, 9);
+    asleep_failed(&r, true);
+    says_failed(&fx);
+    assert!(
+        has_log(&fx, &ENDED_UNHEARD.replace("{id}", &id(D).to_string())),
+        "{fx:?}"
+    );
+    assert!(r.st.binding(id(D)).is_none());
+}
+
+#[test]
+fn an_exit_before_the_launch_is_answered_is_a_failed_resume_too() {
+    let mut r = ready(world(false), |_| {});
+    launched(&mut r, resume_d(), &[]);
+    // The pane exits, then tmux's answer to the new window names it.
+    let early = pane_exits(&mut r, 9);
+    assert!(activity_rows(&early).is_empty(), "{early:?}");
+    let fx = bound(&r.b, &mut r.st, id(D), "%9");
+    asleep_failed(&r, true);
+    says_failed(&fx);
+    assert!(
+        has_log(&fx, &ENDED_UNHEARD.replace("{id}", &id(D).to_string())),
+        "{fx:?}"
+    );
+}
+
+#[test]
+fn one_event_before_the_end_is_no_failure() {
+    let mut r = resumed_and_bound();
+    heard(&mut r, 1, 1_000);
+    let fx = pane_exits(&mut r, 9);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+    assert!(logs(&fx).is_empty(), "{fx:?}");
+}
+
+#[test]
+fn closing_or_sleeping_a_resumed_tab_is_no_failure() {
+    let ops = [
+        Op::SessionClose { q: tag(D) },
+        Op::SessionSleep {
+            qs: vec![tag(D)],
+            idle_ms: None,
+            dry_run: false,
+        },
+    ];
+    for op in ops {
+        let mut r = resumed_and_bound();
+        let fx = send(&r.b, &mut r.st, 2, op);
+        assert!(
+            activity_rows(&fx).iter().all(|(who, _, _)| who != "brain"),
+            "{fx:?}"
+        );
+        let fx = pane_exits(&mut r, 9);
+        assert!(!r.session(D).resume_failed);
+        assert_ne!(r.session(D).lifecycle, Lifecycle::Live);
+        assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+        assert!(logs(&fx).is_empty(), "{fx:?}");
+    }
+}
+
+#[test]
+fn a_fresh_start_that_ends_is_no_failure() {
+    // The no-conversation resume.
+    let mut w = world(false);
+    w.snap.conversations.retain(|c| c.session_id != id(D));
+    let mut r = ready(w, |_| {});
+    launched(&mut r, resume_d(), &[]);
+    bound(&r.b, &mut r.st, id(D), "%9");
+    let fx = pane_exits(&mut r, 9);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+
+    // An `open`.
+    let mut r = ready(world(false), |_| {});
+    let path = r.b.home.join("work/s9");
+    fs::create_dir_all(&path).unwrap();
+    let fx = send(&r.b, &mut r.st, 2, open_with(&path, Some("acct-c"), None));
+    let (opened, _) = the_open(&fx);
+    bound(&r.b, &mut r.st, opened, "%9");
+    let fx = pane_exits(&mut r, 9);
+    let s = r.st.session(opened).unwrap();
+    assert_eq!(s.lifecycle, Lifecycle::Ended);
+    assert!(!s.resume_failed);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+}
+
+#[test]
+fn the_next_start_clears_the_mark() {
+    let mut r = resumed_and_bound();
+    pane_exits(&mut r, 9);
+    asleep_failed(&r, true);
+    launched(&mut r, resume_d(), &[]);
+    assert!(!r.session(D).resume_failed);
+    bound(&r.b, &mut r.st, id(D), "%10");
+    heard(&mut r, 1, 1_000);
+    assert!(!r.session(D).resume_failed);
+    let fx = pane_exits(&mut r, 10);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
 }

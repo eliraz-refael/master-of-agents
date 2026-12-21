@@ -44,6 +44,28 @@ pub(crate) struct CodexMem {
     pub need_thread: Option<String>,
     /// The text of the question that is open: it is held until the user's next message.
     pub question: Option<String>,
+    /// A resume by id opened the session's tab and nothing has been heard since: if the tab
+    /// goes by itself now, Codex had no such conversation to serve.
+    pub resuming: bool,
+}
+
+/// Whether session `id`'s tab is a resume by id that nothing has been heard from.
+pub(crate) fn resuming(state: &State, id: SessionId) -> bool {
+    state.codex.get(&id).is_some_and(|m| m.resuming)
+}
+
+/// Marks session `id` as resuming by id: [`remember`] clears it with the first event, and a
+/// session put to sleep or ended drops its memory altogether.
+pub(crate) fn mark_resuming(state: &mut State, id: SessionId) {
+    state.codex.entry(id).or_default().resuming = true;
+}
+
+/// What the activity row of a resume that Codex couldn't serve says, for session `s`.
+pub(crate) fn resume_failed_text(s: &Session) -> String {
+    let name = s.account.as_deref().unwrap_or("its account");
+    format!(
+        "Codex stopped before the conversation came back: it may have no such conversation in {name}'s folder; start it fresh with moactl open"
+    )
 }
 
 /// The question session `id` holds open, if any.
@@ -143,6 +165,7 @@ pub(crate) fn remember(
     after: &Session,
 ) {
     let mem = state.codex.entry(id).or_default();
+    mem.resuming = false;
     // A compaction keeps the activity (the turn goes on), so the question and the turn it
     // rests on are kept too.
     let compacted = matches!(
