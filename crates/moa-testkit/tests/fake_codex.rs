@@ -2,8 +2,9 @@
 //! the way Codex does, from a script.
 
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use moa_testkit::{
@@ -45,7 +46,7 @@ fn hook_arg(dir: &Path, event: &str) -> [String; 2] {
 
 /// fake-codex in `dir`, with `-C <dir>`, the flags Codex gets, a hook on each of `events`
 /// and `extra` after them.
-fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Child {
+fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Owned {
     let mut cmd = Command::new(fake_codex());
     cmd.arg("-C").arg(dir).arg("--no-daemon");
     for event in events {
@@ -58,16 +59,59 @@ fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Child {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
+        .map(|child| Owned(Some(child)))
         .expect("start fake-codex")
 }
 
-/// Waits for `child` to exit on its own.
-fn finish(mut child: Child) {
+/// A fake-codex child, killed and reaped when dropped still running: a test that fails or
+/// times out leaves no process behind.
+struct Owned(Option<Child>);
+
+impl Deref for Owned {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for Owned {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Waits for `child` to exit on its own, for 10 seconds at most: the one bounded wait every
+/// test goes through. A child that didn't exit is killed when `child` drops in the panic.
+fn finish(mut child: Owned) -> Output {
     let end = Instant::now() + Duration::from_secs(10);
     while child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < end, "fake-codex didn't exit");
         std::thread::sleep(Duration::from_millis(10));
     }
+    child.0.take().unwrap().wait_with_output().unwrap()
+}
+
+/// `cmd` (a fake-codex) run to its end, with its stdout and stderr, in `dir`'s sandbox.
+fn run_within(cmd: &mut Command, dir: &Path) -> Output {
+    let child = cmd
+        .current_dir(dir)
+        .env("CODEX_HOME", dir.join("store"))
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start fake-codex");
+    finish(Owned(Some(child)))
 }
 
 /// What the hooks saw, one payload per line.
@@ -209,14 +253,7 @@ fn a_launch_prompt_fires_start_then_prompt() {
 #[test]
 fn bad_flags_and_bad_hooks_exit_non_zero() {
     let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        Command::new(fake_codex())
-            .args(args)
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| run_within(Command::new(fake_codex()).args(args), dir.path());
     let out = run(&["--frobnicate"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown flag"));
@@ -246,19 +283,13 @@ fn with_no_script_it_sends_nothing() {
         "it hangs, as idle Codex"
     );
     assert!(!dir.path().join("seen.jsonl").exists());
-    child.kill().unwrap();
-    child.wait().unwrap();
 }
 
 #[test]
 fn a_step_it_doesnt_do_yet_panics_saying_so() {
     let dir = tempfile::tempdir().unwrap();
     write_codex_script(dir.path(), &[FakeStep::Clear]);
-    let out = Command::new(fake_codex())
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = run_within(&mut Command::new(fake_codex()), dir.path());
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex doesn't do Clear"));
 }
@@ -319,7 +350,7 @@ const RESUMED: &str = "01b00000-0000-7000-8000-0000000000c9";
 
 /// `fake-codex resume <id>` in `dir` as moa starts it: no `-C`, a hook on each of `events`,
 /// and `extra` last.
-fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Child {
+fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Owned {
     let mut cmd = Command::new(fake_codex());
     cmd.args(["resume", id, "--no-daemon", "--no-alt-screen"]);
     for event in events {
@@ -334,6 +365,7 @@ fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Child 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+        .map(|child| Owned(Some(child)))
         .expect("start fake-codex")
 }
 
@@ -368,13 +400,12 @@ fn an_unknown_id_exits_1_and_fires_nothing() {
     )
     .unwrap();
     write_codex_script(dir.path(), &[prompt("go on"), FakeStep::Exit]);
-    let out = Command::new(fake_codex())
-        .args(["resume", RESUMED, "--no-daemon"])
-        .args(hook_arg(dir.path(), "SessionStart"))
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = run_within(
+        Command::new(fake_codex())
+            .args(["resume", RESUMED, "--no-daemon"])
+            .args(hook_arg(dir.path(), "SessionStart")),
+        dir.path(),
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&out.stderr)
@@ -405,12 +436,7 @@ fn resume_with_a_prompt_runs_the_prompt_in_that_conversation() {
 fn another_subcommand_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     for sub in ["fork", "exec"] {
-        let out = Command::new(fake_codex())
-            .args([sub, RESUMED])
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = run_within(Command::new(fake_codex()).args([sub, RESUMED]), dir.path());
         assert_eq!(out.status.code(), Some(2), "{sub}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown subcommand"));
     }

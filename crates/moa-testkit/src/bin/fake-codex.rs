@@ -126,9 +126,10 @@ fn is_unknown(cwd: &Path, id: &str) -> bool {
         .is_ok_and(|text| text.lines().any(|line| line.trim() == id))
 }
 
-/// Codex's flags, after an optional first `resume <id>`: `--no-daemon`, `--no-alt-screen`, `--dangerously-bypass-hook-trust`,
-/// `-C <dir>`, `-c <key>=<value>` (repeatable), and the prompt, after `--` or alone. Any
-/// other flag exits 2; a `-c hooks.<Event>` that isn't Codex's hook shape exits 3.
+/// Codex's flags, after an optional first `resume <id>`: `--no-daemon`, `--no-alt-screen`,
+/// `--dangerously-bypass-hook-trust`, `-C <dir>`, `-c <key>=<value>` (repeatable), and the
+/// prompt, after `--` or, once a flag has come, alone (a bare first word is a subcommand).
+/// Any other flag exits 2; a `-c hooks.<Event>` that isn't Codex's hook shape exits 3.
 fn parse_args(argv: &[String]) -> Args {
     let mut args = Args {
         dir: None,
