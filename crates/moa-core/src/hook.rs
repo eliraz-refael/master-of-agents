@@ -17,6 +17,10 @@ pub struct HookEnv {
     pub moa_brain: Option<String>,
     pub claude_config_dir: Option<String>,
     pub claude_session_id: Option<String>,
+    /// `CODEX_HOME`: only `moa hook codex` sets it, so a Claude line serializes exactly as
+    /// it did before Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<String>,
     pub tmux: Option<String>,
     pub tmux_pane: Option<String>,
 }

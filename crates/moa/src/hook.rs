@@ -91,6 +91,7 @@ fn hook_claude(at_ns: i64, from_spike: bool) {
         moa_brain: if from_spike { None } else { var("MOA_BRAIN") },
         claude_config_dir: var("CLAUDE_CONFIG_DIR"),
         claude_session_id: var("CLAUDE_CODE_SESSION_ID"),
+        codex_home: None,
         tmux: var("TMUX"),
         tmux_pane: var("TMUX_PANE"),
     };

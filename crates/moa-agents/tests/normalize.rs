@@ -235,6 +235,7 @@ fn env_fields_fill_the_envelope() {
         moa_brain: Some("work".into()),
         claude_config_dir: Some("/acct-a".into()),
         claude_session_id: Some("env-conv".into()),
+        codex_home: None,
         tmux: Some("/tmp/tmux-501/moa,4100,0".into()),
         tmux_pane: Some("%5".into()),
     };

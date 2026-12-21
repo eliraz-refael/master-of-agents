@@ -7,16 +7,13 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use moa_core::UtcMs;
-use moa_core::hook::{HOOK_LINE_V, HookEnvelope, HookKind, HookLine, StartSource, tmux_socket};
+use moa_core::hook::{HOOK_LINE_V, HookEnvelope, HookKind, HookLine, StartSource};
 use serde_json::Value;
+
+use crate::envelope::{envelope, text};
 
 /// How much of a transcript's end `last_assistant_text` reads.
 const TAIL_BYTES: u64 = 256 * 1024;
-
-fn text<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
-    payload.get(key)?.as_str()
-}
 
 /// What the hook means, or `None` when it never changes a session's state. `tail` reads the
 /// last assistant text of a transcript, for a `Stop` that carries no message of its own.
@@ -91,27 +88,12 @@ pub fn normalize(line: &HookLine, tail: &dyn Fn(&Path) -> Option<String>) -> Opt
         .or(line.env.claude_session_id.as_deref())?
         .to_string();
     let kind = kind_of(payload, text(payload, "hook_event_name")?, tail)?;
-    Some(HookEnvelope {
-        agent: line.agent,
-        slot: line.env.moa_session.clone(),
-        pane: line.env.tmux_pane.clone(),
-        tmux_socket: line
-            .env
-            .tmux
-            .as_deref()
-            .and_then(tmux_socket)
-            .map(str::to_string),
-        brain: line.env.moa_brain.clone(),
-        store_dir: line.env.claude_config_dir.clone(),
+    Some(envelope(
+        line,
         conversation_id,
         kind,
-        at: UtcMs(line.at_ns / 1_000_000),
-        at_ns: line.at_ns,
-        pid: line.pid,
-        seq: line.seq,
-        cwd: text(payload, "cwd").map(str::to_string),
-        transcript_path: text(payload, "transcript_path").map(str::to_string),
-    })
+        line.env.claude_config_dir.clone(),
+    ))
 }
 
 /// The last `text` item of the last assistant line, from the final 256 KiB of a transcript.
