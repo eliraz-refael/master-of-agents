@@ -172,6 +172,11 @@ fn is_own(state: &State, id: SessionId, env: &HookEnvelope) -> bool {
     if env.agent == AgentKind::Codex {
         return codex::is_codex(state, id);
     }
+    // The other way round too: a `claude` run inside a Codex tab inherits its slot, and is
+    // never the Codex session's agent, even on a start that would rotate a Claude session.
+    if codex::is_codex(state, id) {
+        return false;
+    }
     if state
         .conversation_of_agent(env.agent, &env.conversation_id)
         .is_some_and(|c| c.session_id == id)
@@ -208,9 +213,9 @@ fn as_applied<'a>(
 }
 
 /// `after` as the transition for `before`'s agent makes it.
-fn step(before: &Session, env: &HookEnvelope) -> Session {
+fn step(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) -> Session {
     match before.agent_kind {
-        AgentKind::Codex => codex::transition(before, env),
+        AgentKind::Codex => codex::transition(before, env, codex::question_of(state, id)),
         AgentKind::Claude => transition(before, env),
     }
 }
@@ -387,7 +392,7 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
             }
             EndKind::Rotating => None,
             _ if older || ended => None,
-            EndKind::Clean => Some(step(before, env)),
+            EndKind::Clean => Some(step(state, id, before, env)),
             // Heard from, as every applied event is; the rest stays as it was left (R5).
             EndKind::Unexpected => Some(Session {
                 last_seen_at: before.last_seen_at.max(Some(env.at)),
@@ -396,9 +401,9 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
         },
         _ if from_a_killed_tab(state, id, env) => None,
         _ if older => None,
-        HookKind::SessionStarted { .. } => Some(step(before, env)),
+        HookKind::SessionStarted { .. } => Some(step(state, id, before, env)),
         _ if ended => return After::Unproven,
-        _ => Some(step(before, env)),
+        _ => Some(step(state, id, before, env)),
     };
     after.map_or(After::History, |s| After::Apply(Box::new(s)))
 }

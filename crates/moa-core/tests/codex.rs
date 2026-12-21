@@ -869,3 +869,102 @@ fn a_turn_id_is_forgotten_when_the_tab_ends() {
     r.at(400, prompted(T1, "carry on"));
     assert_eq!(r.rows("turn.started"), 2);
 }
+
+#[test]
+fn a_claude_event_under_a_codex_slot_is_dropped() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    let before = r.session();
+    let rows = r.st.conversations_of(r.x).count();
+    for (seq, kind) in [(90, start(StartSource::Resume)), (91, turn_ended())] {
+        let at = UtcMs(r.b.now().wall.0 + 200);
+        let claude = envelope(&r.x.to_string(), C2, at, seq, kind);
+        let fx = go(
+            &r.b,
+            &mut r.st,
+            200,
+            Input::Hook {
+                reply: None,
+                envelope: claude,
+            },
+        );
+        assert!(changes(&fx).is_empty(), "{fx:?}");
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::Log(l) if l.message == FOREIGN)),
+            "{fx:?}"
+        );
+    }
+    assert_eq!(r.session(), before);
+    assert_eq!(r.shown(200).0, DisplayState::Working);
+    assert_eq!(r.st.conversations_of(r.x).count(), rows);
+    assert_eq!(current(&r.st, r.x).conversation_id, C1);
+}
+
+/// A question open, a permission asked and cleared by `ask` and `clear`: the question is
+/// back, through the turn's end too, until the user's next message.
+fn a_question_survives(ask: HookKind, clear: HookKind) {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, ask.clone());
+    assert_eq!(
+        r.shown(300),
+        (DisplayState::Waiting, "permission: Bash".into())
+    );
+    r.at(400, clear.clone());
+    assert_eq!(
+        r.shown(400),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+    r.at(
+        500,
+        HookKind::TurnEnded {
+            last_message: "I sent the poll.".into(),
+        },
+    );
+    assert_eq!(
+        r.shown(500),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+    assert_eq!(
+        r.session().last_turn_end_at,
+        Some(UtcMs(r.b.now().wall.0 + 500))
+    );
+    assert_eq!(r.whats(), [EventWhat::NeedsYou]);
+
+    r.at(600, prompted(T2, "blue"));
+    assert_eq!(r.session().activity, Activity::Working);
+    r.at(700, ask);
+    r.at(800, clear);
+    assert_eq!(r.shown(800).0, DisplayState::Working);
+}
+
+#[test]
+fn a_question_survives_a_permission_asked_while_it_is_open() {
+    a_question_survives(needs_permission("Bash"), HookKind::NeedsCleared);
+}
+
+#[test]
+fn a_question_survives_a_subagents_permission() {
+    a_question_survives(sub_needs(A1, "Bash"), sub_cleared(A1));
+}
+
+#[test]
+fn an_interrupt_or_a_new_conversation_forgets_the_question() {
+    let mut r = Run::bound();
+    r.at(100, needs_answer("Red or blue?"));
+    r.at(200, needs_permission("Bash"));
+    r.at(300, HookKind::TurnInterrupted);
+    assert_eq!(r.shown(300), (DisplayState::Idle, "interrupted".into()));
+    r.at(400, HookKind::NeedsCleared);
+    assert_ne!(r.session().activity, Activity::NeedsAnswer);
+
+    let mut r = Run::bound();
+    r.at(100, needs_answer("Red or blue?"));
+    r.at(200, needs_permission("Bash"));
+    let input = codex_hook(&r.b, r.x, C2, 50, 300, start(StartSource::Startup));
+    go(&r.b, &mut r.st, 300, input);
+    r.at(400, HookKind::NeedsCleared);
+    assert_ne!(r.session().activity, Activity::NeedsAnswer);
+}

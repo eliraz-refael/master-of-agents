@@ -38,6 +38,13 @@ pub(crate) struct CodexMem {
     pub turn: Option<String>,
     /// The subagent whose permission request the session waits on; none for the main thread's.
     pub need_thread: Option<String>,
+    /// The text of the question that is open: it is held until the user's next message.
+    pub question: Option<String>,
+}
+
+/// The question session `id` holds open, if any.
+pub(crate) fn question_of(state: &State, id: SessionId) -> Option<&str> {
+    state.codex.get(&id)?.question.as_deref()
 }
 
 /// Whether session `id` is a Codex session.
@@ -96,20 +103,28 @@ pub(crate) fn mapped(
 }
 
 /// [`crate::hooks::transition`] for a Codex session: a question outlives the turn that asked
-/// it, and a failed request is retried.
-pub(crate) fn transition(before: &Session, env: &HookEnvelope) -> Session {
+/// it, and a failed request is retried. `question` is the one the session holds open
+/// ([`question_of`]): when a need clears or a turn ends, the session goes back to asking it
+/// instead of working or idling. The question on show needs no memory to be held.
+pub(crate) fn transition(before: &Session, env: &HookEnvelope, question: Option<&str>) -> Session {
     let mut s = crate::hooks::transition(before, env);
-    let asking = before.activity == Activity::NeedsAnswer;
-    match &env.kind {
-        HookKind::TurnEnded { .. } | HookKind::NeedsCleared if asking => {
-            s.activity = before.activity;
-            s.activity_why = before.activity_why.clone();
-        }
-        HookKind::NeedsCleared if before.activity == Activity::Failed => {
-            s.activity = Activity::Working;
-            s.activity_why = s.last_prompt.clone();
-        }
-        _ => {}
+    if matches!(env.kind, HookKind::NeedsCleared) && before.activity == Activity::Failed {
+        s.activity = Activity::Working;
+        s.activity_why = s.last_prompt.clone();
+    }
+    let on_show = (before.activity == Activity::NeedsAnswer)
+        .then(|| before.activity_why.clone())
+        .flatten();
+    let held = on_show.or_else(|| question.map(str::to_string));
+    if let Some(why) = held
+        && matches!(
+            env.kind,
+            HookKind::TurnEnded { .. } | HookKind::NeedsCleared
+        )
+        && matches!(s.activity, Activity::Working | Activity::Idle)
+    {
+        s.activity = Activity::NeedsAnswer;
+        s.activity_why = Some(why);
     }
     s
 }
@@ -133,7 +148,16 @@ pub(crate) fn remember(
         }
         _ => {}
     }
+    if matches!(original, HookKind::Prompted { .. })
+        || matches!(
+            applied,
+            HookKind::TurnInterrupted | HookKind::SessionStarted { .. }
+        )
+    {
+        mem.question = None;
+    }
     match applied {
+        HookKind::NeedsAnswer { what } => mem.question = Some(what.clone()),
         HookKind::TurnEnded { .. }
         | HookKind::TurnInterrupted
         | HookKind::SessionStarted { .. } => mem.turn = None,
@@ -155,7 +179,8 @@ pub(crate) fn remember(
 /// need clearing, which isn't a turn finishing either; or a tab back to not started yet.
 pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
     let codex = after.agent_kind == AgentKind::Codex;
-    let interrupted = after.activity == Activity::Idle
+    let interrupted = before.lifecycle == Lifecycle::Live
+        && after.activity == Activity::Idle
         && after.activity_why.as_deref() == Some(INTERRUPTED)
         && after.last_turn_end_at == before.last_turn_end_at;
     let trusted = shows_trust_need(before)
@@ -278,6 +303,26 @@ mod tests {
         let live = Session {
             lifecycle: Lifecycle::Live,
             ..not_started
+        };
+        assert_eq!(event_of(Some(&ended), &live), Some(EventWhat::Started));
+        assert!(!tells_nothing(&ended, &live));
+    }
+
+    #[test]
+    fn a_session_coming_back_live_interrupted_is_still_announced() {
+        let interrupted = Session {
+            agent_kind: AgentKind::Codex,
+            activity: Activity::Idle,
+            activity_why: Some(INTERRUPTED.into()),
+            ..session()
+        };
+        let ended = Session {
+            lifecycle: Lifecycle::Ended,
+            ..interrupted.clone()
+        };
+        let live = Session {
+            lifecycle: Lifecycle::Live,
+            ..interrupted
         };
         assert_eq!(event_of(Some(&ended), &live), Some(EventWhat::Started));
         assert!(!tells_nothing(&ended, &live));
