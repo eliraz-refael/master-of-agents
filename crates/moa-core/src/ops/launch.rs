@@ -460,7 +460,7 @@ pub(crate) fn account_of(
     state: &State,
     conv: &Conversation,
 ) -> Result<(AccountName, AccountConfig), OpError> {
-    let store = state.store_of(conv.store_dir.as_deref());
+    let store = state.store_of_kind(conv.agent_kind, conv.store_dir.as_deref());
     state
         .account_of_store(&store)
         .and_then(|name| {

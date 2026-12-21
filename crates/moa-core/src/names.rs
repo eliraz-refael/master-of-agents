@@ -4,7 +4,9 @@
 use std::cmp::Reverse;
 
 use crate::live::spike_state;
-use crate::model::{Activity, Ask, AskStatus, AskTarget, Lifecycle, Location, Session, SessionId};
+use crate::model::{
+    Activity, AgentKind, Ask, AskStatus, AskTarget, Lifecycle, Location, Session, SessionId,
+};
 use crate::op::OpError;
 use crate::state::State;
 use crate::text::{cut, one_line};
@@ -198,9 +200,13 @@ impl State {
     /// claim fails its stale ones first). The one definition of free.
     pub(crate) fn is_free_once(&self, id: SessionId, going: impl Fn(&Ask) -> bool) -> bool {
         self.is_live(id)
-            && self
-                .session(id)
-                .is_some_and(|s| matches!(s.activity, Activity::Idle | Activity::Failed))
+            // Never free for a Codex session yet: an ask or a send waits in line, and drops
+            // as to a busy peer. Slice 3's paste rule (only after a turn has ended) takes
+            // its place.
+            && self.session(id).is_some_and(|s| {
+                matches!(s.activity, Activity::Idle | Activity::Failed)
+                    && s.agent_kind != AgentKind::Codex
+            })
             && !self.asks_mem.unheard.contains(&id)
             && !self.asks_mem.typed.iter().any(|t| t.to == id)
             && self.in_flight_to(id).all(going)

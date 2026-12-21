@@ -16,7 +16,7 @@ use crate::caffeinate::Caffeinate;
 use crate::central::Moa;
 use crate::change::Change;
 use crate::cockpit::run::CockpitRun;
-use crate::config::{AccountName, BrainName, Config, caller_store};
+use crate::config::{AccountName, BrainName, Config, agent_store};
 use crate::effect::RefuseWrites;
 use crate::layout::{self, Layouts};
 use crate::model::*;
@@ -706,7 +706,13 @@ impl State {
     /// The agent store a `CLAUDE_CONFIG_DIR` value names, canonical: no value (or an empty
     /// one) is `<home>/.claude`, Claude's own default (R32).
     pub fn store_of(&self, dir: Option<&str>) -> PathBuf {
-        let store = caller_store(dir.map(OsStr::new), &self.deps.home);
+        self.store_of_kind(AgentKind::Claude, dir)
+    }
+
+    /// [`State::store_of`] for an agent of `kind`: no value is the kind's own default
+    /// (`<home>/.claude` or `<home>/.codex`).
+    pub fn store_of_kind(&self, kind: AgentKind, dir: Option<&str>) -> PathBuf {
+        let store = agent_store(kind, dir.map(OsStr::new), &self.deps.home);
         (self.deps.canonical)(&store)
     }
 

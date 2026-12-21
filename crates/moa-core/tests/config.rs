@@ -752,3 +752,24 @@ fn bad_moa_settings_say_so() {
     assert!(typo.starts_with("moa.toml line "), "{typo}");
     assert!(typo.contains("wake_setle_seconds"), "{typo}");
 }
+
+#[test]
+fn the_default_store_is_per_kind() {
+    use moa_core::config::{agent_store, caller_store};
+    use moa_core::model::AgentKind::{Claude, Codex};
+    use std::ffi::OsStr;
+    use std::path::Path;
+    let home = Path::new("/h");
+    assert_eq!(agent_store(Codex, None, home), Path::new("/h/.codex"));
+    assert_eq!(
+        agent_store(Codex, Some(OsStr::new("")), home),
+        Path::new("/h/.codex")
+    );
+    assert_eq!(
+        agent_store(Codex, Some(OsStr::new("/x")), home),
+        Path::new("/x")
+    );
+    for dir in [None, Some(OsStr::new("")), Some(OsStr::new("/x"))] {
+        assert_eq!(caller_store(dir, home), agent_store(Claude, dir, home));
+    }
+}

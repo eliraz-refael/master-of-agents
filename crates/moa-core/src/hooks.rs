@@ -9,13 +9,14 @@ use serde_json::json;
 use crate::asks;
 use crate::central::reports;
 use crate::change::Change;
+use crate::codex;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel, LogLine};
 use crate::hook::{HookEnvelope, HookKind, StartSource};
 use crate::live::{asks as ends_asking, cut_middle};
 use crate::model::{
-    Activity, ActivityWho, Conversation, Event, EventId, EventKind, Lifecycle, Location, Session,
-    SessionId,
+    Activity, ActivityWho, AgentKind, Conversation, Event, EventId, EventKind, Lifecycle, Location,
+    Session, SessionId,
 };
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::peers::peers_note;
@@ -69,9 +70,11 @@ pub(crate) fn run(
     if let Some((conn, req)) = reply {
         // Only a start has anything to say: the peers note, to an agent moa launched, which
         // names its session in `MOA_SESSION`.
+        // Codex's own note is a later slice's.
         let note = match env.kind {
             HookKind::SessionStarted { .. } => resolve(state, env)
                 .ok()
+                .filter(|id| !codex::is_codex(state, *id))
                 .and_then(|id| peers_note(slot_of(env) == Some(id))),
             _ => None,
         };
@@ -163,6 +166,11 @@ fn slot_of(env: &HookEnvelope) -> Option<SessionId> {
 /// been heard from the session since `open` made it: every applied event moves its
 /// `last_seen_at`.
 fn is_own(state: &State, id: SessionId, env: &HookEnvelope) -> bool {
+    // `MOA_SESSION` is trusted for Codex: any event of a Codex agent under a Codex
+    // session's slot is the session's, and under a Claude session's slot it is not.
+    if env.agent == AgentKind::Codex {
+        return codex::is_codex(state, id);
+    }
     if state
         .conversation_of_agent(env.agent, &env.conversation_id)
         .is_some_and(|c| c.session_id == id)
@@ -332,6 +340,9 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
         .any(|(i, l)| i == id && l.kind == LaunchKind::Restart);
     let after = match &env.kind {
         _ if not_its_agent => None,
+        // Codex ends a conversation a moment after `/new` starts the next, so an end says
+        // nothing of the tab: history only. The tab's own end is its pane's exit.
+        HookKind::SessionEnded { .. } if before.agent_kind == AgentKind::Codex => None,
         HookKind::SessionEnded { .. } if restarting || from_an_old_tab(state, id, env) => None,
         HookKind::SessionEnded { reason } => match end_kind(reason) {
             EndKind::Clean if ended && before.asleep_at.is_some() => {
@@ -387,6 +398,13 @@ fn applied_changes(
     }
     if let HookKind::SessionStarted { source } = &env.kind {
         changes.push(Change::Conversation(rotated(state, id, env, *source)));
+    } else if codex::binds(state, id, env) {
+        changes.push(Change::Conversation(rotated(
+            state,
+            id,
+            env,
+            StartSource::Startup,
+        )));
     }
     changes.extend(reports::resolved(state, after));
     changes.extend(reports::queued(state, tx, after, env));
@@ -473,7 +491,7 @@ fn rotated(state: &State, id: SessionId, env: &HookEnvelope, source: StartSource
     // No variable is Claude's own default store, which moa launches without one (R11, R32).
     let store_dir = Some(
         state
-            .store_of(env.store_dir.as_deref())
+            .store_of_kind(env.agent, env.store_dir.as_deref())
             .display()
             .to_string(),
     );
