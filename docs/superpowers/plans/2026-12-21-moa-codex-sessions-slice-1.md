@@ -12,7 +12,7 @@
 
 **Tech Stack:** Rust, serde JSON, `toml` (now also in `moa-agents` and `moa-testkit`), `shell-words`, clap, nextest, insta; real-tmux e2e in `crates/moa/tests` with a new `fake-codex` stand-in beside `fake-claude`.
 
-**Spec:** `docs/superpowers/specs/2026-12-20-moa-codex-sessions-design.md`. This plan builds Build order step 1. Sections 1 to 4, 8 and 9 bind it, as do the calls list, "Decided by the user" and "Known limits". The experiment it cites as S1 to S17 is `.superpowers/research/codex-spike-findings-2026-12-21.md`. Slices 2 to 4 are left out: resume, reconcile, tab recognition, adopt, the upgrade notice, the peers note, the paste rules, the rules file, and the conversation index. Where slice 1 leaves a seam for them, the task says so.
+**Spec:** `docs/superpowers/specs/2026-12-20-moa-codex-sessions-design.md`. This plan builds Build order step 1. Sections 1 to 4, 8 and 9 bind it, as do the calls list, "Decided by the user" and "Known limits". The experiment it cites as S1 to S17 is `docs/superpowers/research/8-codex-spike.md`. Slices 2 to 4 are left out: resume, reconcile, tab recognition, adopt, the upgrade notice, the peers note, the paste rules, the rules file, and the conversation index. Where slice 1 leaves a seam for them, the task says so.
 
 ## Global Constraints
 
