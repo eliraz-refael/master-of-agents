@@ -2,14 +2,13 @@
 //! the way Codex does, from a script.
 
 use std::fs;
-use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, fake_codex, wait_for,
-    write_codex_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, Owned, ended_within,
+    fake_codex, wait_for, write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -59,45 +58,14 @@ fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Owned {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .map(|child| Owned(Some(child)))
+        .map(Owned::from)
         .expect("start fake-codex")
 }
 
-/// A fake-codex child, killed and reaped when dropped still running: a test that fails or
-/// times out leaves no process behind.
-struct Owned(Option<Child>);
-
-impl Deref for Owned {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        self.0.as_ref().unwrap()
-    }
-}
-
-impl DerefMut for Owned {
-    fn deref_mut(&mut self) -> &mut Child {
-        self.0.as_mut().unwrap()
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 /// Waits for `child` to exit on its own, for 10 seconds at most: the one bounded wait every
-/// test goes through. A child that didn't exit is killed when `child` drops in the panic.
-fn finish(mut child: Owned) -> Output {
-    let end = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < end, "fake-codex didn't exit");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    child.0.take().unwrap().wait_with_output().unwrap()
+/// test goes through.
+fn finish(child: Owned) -> Output {
+    ended_within(child, Duration::from_secs(10))
 }
 
 /// `cmd` (a fake-codex) run to its end, with its stdout and stderr, in `dir`'s sandbox.
@@ -111,7 +79,7 @@ fn run_within(cmd: &mut Command, dir: &Path) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start fake-codex");
-    finish(Owned(Some(child)))
+    finish(Owned::from(child))
 }
 
 /// What the hooks saw, one payload per line.
@@ -365,7 +333,7 @@ fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Owned 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|child| Owned(Some(child)))
+        .map(Owned::from)
         .expect("start fake-codex")
 }
 

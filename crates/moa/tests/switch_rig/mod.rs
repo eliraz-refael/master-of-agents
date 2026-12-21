@@ -19,12 +19,13 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use moa_testkit::brain::TYPICAL_TZ;
-use moa_testkit::{Scenario, SpikeFixture, TempBrain, wait_for};
+pub use moa_testkit::{Owned, ended_within};
+use moa_testkit::{Scenario, SpikeFixture, TempBrain};
 use rusqlite::Connection;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -551,52 +552,6 @@ pub fn escape_stubs(dir: &Path, log: &Path, names: &[&str]) {
     }
 }
 
-/// A child the rig spawned, killed and waited for when it is dropped still running: a test
-/// that panics or times out (a switch paused in its import, a `moactl` waiting out a start)
-/// leaves no process behind. The daemons a switch starts are the `TempBrain`'s to stop.
-pub struct Owned(Option<Child>);
-
-impl Owned {
-    pub fn spawn(cmd: &mut Command) -> Owned {
-        Owned(Some(cmd.spawn().unwrap()))
-    }
-
-    /// The child, no longer owned: the caller waits for it.
-    fn into_child(mut self) -> Child {
-        self.0.take().unwrap()
-    }
-}
-
-impl From<Child> for Owned {
-    fn from(child: Child) -> Owned {
-        Owned(Some(child))
-    }
-}
-
-impl std::ops::Deref for Owned {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        self.0.as_ref().unwrap()
-    }
-}
-
-impl std::ops::DerefMut for Owned {
-    fn deref_mut(&mut self) -> &mut Child {
-        self.0.as_mut().unwrap()
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-        }
-    }
-}
-
 /// `child` run to its end, or killed when it hasn't ended within the limit.
 pub fn ended(child: impl Into<Owned>) -> Output {
     ended_within(child, LIMIT)
@@ -605,18 +560,6 @@ pub fn ended(child: impl Into<Owned>) -> Output {
 /// How long a run that starts moa's daemons and waits out their starts may take on a loaded
 /// runner: it ends as soon as it is done, so this only lengthens a failure.
 pub const LOADED: Duration = Duration::from_secs(60);
-
-/// [`ended`], with its own deadline.
-pub fn ended_within(child: impl Into<Owned>, limit: Duration) -> Output {
-    let mut child = child.into();
-    let done = wait_for(limit, || child.try_wait().unwrap());
-    if done.is_none() {
-        let _ = child.kill();
-        let o = child.into_child().wait_with_output().unwrap();
-        panic!("still running after {limit:?}: {}{}", out(&o), err(&o));
-    }
-    child.into_child().wait_with_output().unwrap()
-}
 
 /// How many switches' folders `switch/` holds (beside its `current`).
 pub fn stamp_dirs(switch: &Path) -> usize {
