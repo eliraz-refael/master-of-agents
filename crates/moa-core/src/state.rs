@@ -205,6 +205,9 @@ pub struct Deps {
     pub new_uuid: fn(UtcMs) -> uuid::Uuid,
     /// The Claude Code plugin sessions are started with, as an absolute path.
     pub session_plugin: PathBuf,
+    /// The flags every Codex session is started with (`moa_agents::codex::launch_flags`): the
+    /// tracking hooks on the command line.
+    pub codex_flags: Vec<String>,
     /// The agent a pane runs, from its process (and children) and its start command
     /// (the daemon reads them in-process), or that none does, or that the reads failed.
     /// Called only where a pane is checked, never per event.
@@ -288,6 +291,7 @@ impl Default for Deps {
             home: PathBuf::new(),
             new_uuid: sequential_uuid,
             session_plugin: PathBuf::new(),
+            codex_flags: Vec::new(),
             inspect: |_, _| Inspected::Gone,
             process_name: |_| None,
             transcript: |_, _| TranscriptCheck::Present(PathBuf::new()),

@@ -152,7 +152,7 @@ fn a_subagents_events_are_marked_and_never_move_the_turn() {
 }
 
 #[test]
-fn a_subagents_tool_events() {
+fn a_subagents_tool_events_clear_or_ask() {
     assert_eq!(
         kind_of(from_subagent("post_tool_use_bash")),
         Some(HookKind::SubagentCleared { thread: s(B1) })
@@ -237,6 +237,11 @@ fn a_failed_request_without_error_text_says_so() {
     assert_eq!(failed(Value::Null), said("the model request failed"));
     assert_eq!(failed(json!({"message": "x"})), said("x"));
     assert_eq!(failed(json!({})), said("the model request failed"));
+    assert_eq!(failed(json!("")), said("the model request failed"));
+    assert_eq!(
+        failed(json!({"message": ""})),
+        said("the model request failed")
+    );
 }
 
 #[test]

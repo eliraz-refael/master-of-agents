@@ -389,6 +389,7 @@ async fn bring_up(
             home: paths.home().to_path_buf(),
             new_uuid: moa_store::new_uuid,
             session_plugin,
+            codex_flags: moa_agents::codex::launch_flags(exe),
             inspect: crate::inspect::inspect_pane,
             process_name: moa_platform::proc::name,
             transcript: moa_agents::claude::find_transcript,

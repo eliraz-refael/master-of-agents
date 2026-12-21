@@ -14,12 +14,13 @@ pub const REVIEWER_MODEL: &str = "codex-auto-review";
 pub const QUESTION_TOOL: &str = "request_user_input_async";
 
 /// What a failed model request says when it says nothing: `error` is a string, or an object
-/// with a `message`.
+/// with a `message`; an empty one says nothing.
 fn failure(payload: &Value) -> String {
     let error = payload.get("error");
     error
         .and_then(Value::as_str)
-        .or_else(|| error?.get("message")?.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| error?.get("message")?.as_str().filter(|s| !s.is_empty()))
         .unwrap_or("the model request failed")
         .to_string()
 }

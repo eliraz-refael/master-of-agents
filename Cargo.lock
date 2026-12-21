@@ -1329,9 +1329,11 @@ dependencies = [
  "moa-testkit",
  "serde",
  "serde_json",
+ "shell-words",
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]
