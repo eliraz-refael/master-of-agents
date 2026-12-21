@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::codex::{TRUST_NEED, TRUST_POLL_MS};
+use moa_core::config::Config;
 use moa_core::effect::{Effect, Input, TimerKey, TmuxIn, TmuxToken, handle_checked};
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
-use moa_core::model::{Activity, SessionId, Trust};
+use moa_core::model::{Activity, Lifecycle, SessionId, Trust};
 use moa_core::state::{Deps, EventWhat, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
@@ -151,15 +152,26 @@ fn a_trusted_folder_or_an_unreadable_config_reads_not_started_yet() {
 #[test]
 fn the_root_is_the_main_checkout_for_a_worktree() {
     says(Trust::Trusted);
-    let in_lantern = |d: &mut Deps| d.is_dir = |p| p.ends_with("private/lantern/.git");
+    // A recognisable spelling, so the root is shown to go through `Deps::canonical`.
+    fn spelled(p: &Path) -> PathBuf {
+        PathBuf::from(format!("/spelled{}", p.display()))
+    }
+    let in_lantern = |d: &mut Deps| {
+        d.is_dir = |p| p.ends_with("private/lantern/.git");
+        d.canonical = spelled;
+    };
     let worktree = |b: &TypicalBrain| lantern(b).join(".claude/worktrees/x");
     let (b, mut st, id) = opened_in("acct-c", worktree, in_lantern);
     bind(&b, &mut st, id);
-    assert_eq!(asked(), Some(lantern(&b)));
+    assert_eq!(asked(), Some(spelled(&lantern(&b))));
 
-    let (b, mut st, id) = opened_in("acct-c", worktree, |d| d.is_dir = |_| false);
+    let outside = |d: &mut Deps| {
+        d.is_dir = |_| false;
+        d.canonical = spelled;
+    };
+    let (b, mut st, id) = opened_in("acct-c", worktree, outside);
     bind(&b, &mut st, id);
-    assert_eq!(asked(), Some(worktree(&b)));
+    assert_eq!(asked(), Some(spelled(&worktree(&b))));
 }
 
 #[test]
@@ -199,6 +211,25 @@ fn an_input_that_isnt_the_timer_reads_nothing_and_keeps_the_timer() {
     assert_eq!(asked(), None);
     assert!(timers(&fx, TimerKey::Trust).is_empty(), "{fx:?}");
     assert!(is(shown(&b, &st, id), WAITING));
+}
+
+#[test]
+fn a_need_whose_account_is_gone_clears_when_the_timer_fires() {
+    let (b, mut st, id, _) = bound(Trust::NoEntry);
+    let without = common::codex::TOML.replace(
+        "[accounts.acct-c]\nkind = \"codex\"\nstore = \"~/.codex-c\"\nlauncher = \"/opt/codex\"\n",
+        "",
+    );
+    let config = Config::from_file_text(Some(&without), &b.home, |p| p.to_path_buf()).unwrap();
+    handle_checked(&mut st, Input::Config(Ok(config)), b.now());
+    assert!(is(shown(&b, &st, id), WAITING));
+    let fx = fires(&b, &mut st, TRUST_POLL_MS);
+    assert!(is(shown(&b, &st, id), NOT_STARTED));
+    assert_eq!(finished(&st), 0);
+    assert!(
+        matches!(timers(&fx, TimerKey::Trust)[..], [Effect::CancelTimer(_)]),
+        "{fx:?}"
+    );
 }
 
 fn started() -> HookKind {
@@ -243,7 +274,7 @@ fn the_tabs_end_leaves_it_asleep() {
     let gone = Notification::Message("moa:hook pane-exited %7".into());
     let fx = feed(&b, &mut st, TmuxIn::Notification(gone));
     let s = st.session(id).unwrap();
-    assert_eq!(s.lifecycle, moa_core::model::Lifecycle::Ended);
+    assert_eq!(s.lifecycle, Lifecycle::Ended);
     assert!(s.asleep_at.is_some());
     assert!(
         matches!(timers(&fx, TimerKey::Trust)[..], [Effect::CancelTimer(_)]),

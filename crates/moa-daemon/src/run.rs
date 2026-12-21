@@ -247,14 +247,14 @@ fn undeleted(p: PathBuf) -> PathBuf {
     }
 }
 
-/// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
-/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one.
-/// A real home's panel needs nothing: the switch flag that let the daemon in lets it in (L8).
 /// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
 fn codex_trust(store: &Path, root: &Path) -> Trust {
     moa_agents::codex::trust(store, root, moa_platform::canonical)
 }
 
+/// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
+/// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one.
+/// A real home's panel needs nothing: the switch flag that let the daemon in lets it in (L8).
 fn panel_launch(paths: &Paths, exe: &Path) -> PanelLaunch {
     let env = if paths.is_sandboxed() {
         vec![("MOA_ROOT".to_string(), paths.home().display().to_string())]

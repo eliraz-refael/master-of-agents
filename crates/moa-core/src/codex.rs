@@ -163,8 +163,9 @@ pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
             after.activity,
             Activity::NeedsPermission | Activity::NeedsAnswer
         );
-    let not_started =
-        after.activity == Activity::Idle && after.activity_why.as_deref() == Some(NOT_STARTED);
+    let not_started = before.lifecycle == Lifecycle::Live
+        && after.activity == Activity::Idle
+        && after.activity_why.as_deref() == Some(NOT_STARTED);
     codex && (interrupted || trusted || not_started)
 }
 
@@ -235,7 +236,8 @@ fn clear_trusted(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     let changes: Vec<Change> = state
         .sessions()
         .filter(|s| shows_trust_need(s))
-        .filter(|s| read_trust(state, s).is_some_and(|t| t != Trust::NoEntry))
+        // An account that is gone, or a session with no folder, can't be read: as `Unknown`.
+        .filter(|s| read_trust(state, s) != Some(Trust::NoEntry))
         .map(|s| {
             Change::Session(Session {
                 activity: Activity::Idle,
@@ -251,5 +253,33 @@ fn clear_trusted(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     // A refused write leaves the need showing, and the timer reads again.
     if tx.commit(state, changes).is_ok() {
         fold_in(fx, post_commit(state, tx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::event_of;
+    use crate::live::tests::session;
+    use crate::state::EventWhat;
+
+    #[test]
+    fn a_session_coming_back_live_not_started_is_still_announced() {
+        let not_started = Session {
+            agent_kind: AgentKind::Codex,
+            activity: Activity::Idle,
+            activity_why: Some(NOT_STARTED.into()),
+            ..session()
+        };
+        let ended = Session {
+            lifecycle: Lifecycle::Ended,
+            ..not_started.clone()
+        };
+        let live = Session {
+            lifecycle: Lifecycle::Live,
+            ..not_started
+        };
+        assert_eq!(event_of(Some(&ended), &live), Some(EventWhat::Started));
+        assert!(!tells_nothing(&ended, &live));
     }
 }
