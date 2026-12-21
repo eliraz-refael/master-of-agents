@@ -490,6 +490,66 @@ fn the_menu_has_the_worktree_entry() {
     }
 }
 
+/// The day key's command, as a key runs it: the day popup, 70% by 60%, guarded as the
+/// others are.
+const DAY_KEY: &str = "if -F '#{@moa_ctl}' { display-popup -EE -w 70% -h 60% -d /r \
+                       -T \"#[fg=#88c0d0 bold] ☀ today \" -e MOA_BRAIN=default \
+                       -e MOA_NO_AUTOSTART=1 -e MOA_ROOT=/r \
+                       /opt/moa/bin/moa panel day --once --brain default } \
+                       { display-message -d 4000 \"moa isn't running: run moa\" }";
+
+/// `y` opens the day popup, in either form.
+#[test]
+fn ctrl_a_y_opens_the_day_popup() {
+    for form in [Form::Popup, Form::Tab] {
+        let text = conf_with("default", &ui(form));
+        let line = bind_line(&text, "y");
+        assert!(
+            line.starts_with("if -F '#{@moa_ctl}' { display-popup -EE"),
+            "{line}"
+        );
+        assert!(line.contains("-w 70% -h 60%"), "{line}");
+        assert!(line.contains("☀ today"), "{line}");
+        assert!(line.contains("panel day --once"), "{line}");
+        assert_eq!(line, DAY_KEY, "{form:?}");
+    }
+}
+
+/// The tall menu has `Today's plan…` on `y`, right after `Plan panel`; the short one (24
+/// rows) leaves it out. Each is in the three bindings.
+#[test]
+fn the_tall_menu_has_the_day_entry_and_the_short_one_doesnt() {
+    for form in [Form::Popup, Form::Tab] {
+        let text = conf_with("default", &ui(form));
+        let items: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix("\"Today's plan…\" "))
+            .collect();
+        assert_eq!(items.len(), 3, "{form:?}: {items:?}");
+        assert_eq!(
+            items[0].trim_end_matches(" \\"),
+            format!("{} {}", quote("y"), quote(DAY_KEY))
+        );
+        // The short menu is the first of each binding's two: its labels hold neither.
+        let labels: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once('"'))
+            .map(|(label, _)| label)
+            .collect();
+        let after: Vec<&str> = labels
+            .windows(2)
+            .filter(|w| w[0] == "Plan panel")
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(after.len(), 6, "{form:?}: {after:?}");
+        assert_eq!(
+            after.iter().filter(|l| **l == "Today's plan…").count(),
+            3,
+            "{form:?}: {after:?}"
+        );
+    }
+}
+
 /// S10 on this tmux: help's popup opens from the key and from the menu on a terminal
 /// narrower than 84 columns, exactly 84, and wider; a popup wider than the terminal would
 /// be refused, and never run moa. It is the terminal's width under 84 columns and 84
@@ -1009,17 +1069,18 @@ fn open_menu(term: &Terminal, open: &[u8]) {
     term.mark();
     term.press(open);
     assert!(
-        term.wait_for_text("Big picture", Duration::from_secs(5)),
+        term.wait_for_text("Plan panel", Duration::from_secs(5)),
         "the menu never showed; the terminal showed: {}",
         term.tail(600)
     );
 }
 
 /// The menu fits the terminal, down to 80×24. tmux 3.4 never opens a menu taller than the
-/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (27
+/// terminal and 3.8 draws the status line over its end, so below the tall menu's height (28
 /// rows) and the status line's (2) the short one opens, without the separators, the note on
-/// moving between splits, `Terminals…`, moa's inbox and the picker's other form (`s`). At each height
-/// its last item is drawn, and `Leave moa` is in it: the way out is always in the menu.
+/// moving between splits, `Terminals…`, moa's inbox, the day's plan and the picker's other
+/// form (`s`). At each height its last item is drawn, and `Leave moa` is in it: the way out is
+/// always in the menu.
 #[test]
 fn the_menu_fits_a_small_terminal() {
     for (rows, tall) in [
@@ -1027,9 +1088,10 @@ fn the_menu_fits_a_small_terminal() {
         (26, false),
         (27, false),
         (28, false),
-        (29, true),
+        (29, false),
         (30, true),
         (31, true),
+        (32, true),
     ] {
         let sb = Sandbox::start().unwrap();
         load(&sb);

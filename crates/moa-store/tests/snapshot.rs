@@ -229,6 +229,41 @@ fn workspace(id: i64) -> Workspace {
     }
 }
 
+fn plan_draft() -> Draft {
+    Draft {
+        lines: vec![
+            PlanLine {
+                task: TaskId(1),
+                reason: "due on Friday".into(),
+            },
+            PlanLine {
+                task: TaskId(2),
+                reason: "quiet for a week".into(),
+            },
+        ],
+        spares: vec![PlanLine {
+            task: TaskId(3),
+            reason: "small and open".into(),
+        }],
+        offer: Some(Offer {
+            task: TaskId(4),
+            step: "list the open pages".into(),
+        }),
+        at: UtcMs(80),
+    }
+}
+
+fn day_plan() -> DayPlan {
+    DayPlan {
+        day: date(2026, 12, 18),
+        status: PlanStatus::Draft,
+        draft: Some(plan_draft()),
+        accepted: None,
+        created_at: UtcMs(81),
+        updated_at: UtcMs(82),
+    }
+}
+
 fn spike_pane() -> SpikePane {
     SpikePane {
         session_id: sid(1),
@@ -344,6 +379,7 @@ fn one_of_each() -> Vec<Change> {
         Change::Nag(nag()),
         Change::Report(report(1, ReportKind::TurnEnded)),
         Change::Terminal(terminal(1)),
+        Change::DayPlan(day_plan()),
         Change::Meta {
             key: "k".into(),
             value: Some("v".into()),
@@ -994,6 +1030,106 @@ fn an_unknown_created_by_loads_as_you_with_a_note() {
     );
     assert_eq!((*table, key.as_str()), ("workspaces", "#3"));
     assert!(reason.contains("created_by"), "{reason}");
+}
+
+/// A day's plan comes back as written: a draft, an accepted plan with a change waiting, and a
+/// "no plan today" with no draft.
+#[test]
+fn a_day_plan_round_trips() {
+    let mut rig = empty();
+    let accepted = DayPlan {
+        day: date(2026, 12, 19),
+        status: PlanStatus::Accepted,
+        draft: Some(plan_draft()),
+        accepted: Some(Accepted {
+            drafted: plan_draft(),
+            lines: vec![TaskId(2), TaskId(1)],
+            offer_added: true,
+            step: Some(TaskId(9)),
+            at: UtcMs(90),
+        }),
+        created_at: UtcMs(83),
+        updated_at: UtcMs(91),
+    };
+    let none = DayPlan {
+        day: date(2026, 12, 20),
+        status: PlanStatus::NoneToday,
+        draft: None,
+        accepted: None,
+        created_at: UtcMs(84),
+        updated_at: UtcMs(85),
+    };
+    rig.store
+        .apply(&[
+            Change::DayPlan(none.clone()),
+            Change::DayPlan(accepted.clone()),
+            Change::DayPlan(day_plan()),
+        ])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.day_plans, vec![day_plan(), accepted, none]);
+    assert!(s.unknown.is_empty(), "{:?}", s.unknown);
+}
+
+#[test]
+fn an_unknown_plan_status_loads_as_draft_with_a_note() {
+    let mut rig = empty();
+    rig.store.apply(&[Change::DayPlan(day_plan())]).unwrap();
+    rig.store
+        .conn()
+        .execute("UPDATE day_plans SET status = 'maybe'", [])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.day_plans[0].status, PlanStatus::Draft);
+    assert_eq!(s.unknown.len(), 1, "{:?}", s.unknown);
+    let LoadNote { table, key, reason } = &s.unknown[0];
+    assert_eq!((*table, key.as_str()), ("day_plans", "2026-12-18"));
+    assert_eq!(*reason, "status isn't a known one; loaded as draft");
+}
+
+#[test]
+fn a_draft_that_isnt_json_loads_as_none_with_a_note() {
+    let mut rig = empty();
+    rig.store.apply(&[Change::DayPlan(day_plan())]).unwrap();
+    rig.store
+        .conn()
+        .execute(
+            "UPDATE day_plans SET draft = 'not json', accepted = '{\"lines\":3}'",
+            [],
+        )
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert_eq!(s.day_plans[0].draft, None);
+    assert_eq!(s.day_plans[0].accepted, None);
+    let reasons: Vec<_> = s.unknown.iter().map(|n| (n.table, n.reason)).collect();
+    assert_eq!(
+        reasons,
+        [
+            ("day_plans", "draft isn't a draft; loaded as none"),
+            (
+                "day_plans",
+                "accepted isn't an accepted plan; loaded as none"
+            )
+        ]
+    );
+}
+
+#[test]
+fn a_day_plan_with_a_bad_day_is_skipped_with_a_note() {
+    let mut rig = empty();
+    rig.store.apply(&[Change::DayPlan(day_plan())]).unwrap();
+    rig.store
+        .conn()
+        .execute("UPDATE day_plans SET day = '2026-12-18 09:00'", [])
+        .unwrap();
+    let s = rig.store.load_snapshot().unwrap();
+    assert!(s.day_plans.is_empty());
+    let got: Vec<_> = s
+        .unknown
+        .iter()
+        .map(|n| (n.table, n.key.as_str()))
+        .collect();
+    assert_eq!(got, [("day_plans", "2026-12-18 09:00")]);
 }
 
 #[test]

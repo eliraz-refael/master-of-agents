@@ -119,6 +119,7 @@ pub const RESERVED_BRAIN_NAMES: &[&str] = &[
     "task",
     "suggest",
     "suggestion",
+    "plan",
     "brief",
     "attention",
     "open",

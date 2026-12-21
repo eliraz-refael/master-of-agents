@@ -3,9 +3,9 @@
 
 use crate::layout::CURRENT_KEY;
 use crate::model::{
-    ActivityRow, Ask, Conversation, Event, FeedEntry, Group, MoaThread, Nag, Note, PaneBinding,
-    Project, Report, Session, SessionId, SpikePane, Suggestion, Task, TaskEvent, TaskId, Terminal,
-    Workspace,
+    ActivityRow, Ask, Conversation, DayPlan, Event, FeedEntry, Group, MoaThread, Nag, Note,
+    PaneBinding, Project, Report, Session, SessionId, SpikePane, Suggestion, Task, TaskEvent,
+    TaskId, Terminal, Workspace,
 };
 use crate::publish::{BAR_KEY_PREFIX, MOA_KEY_PREFIX, Topic};
 
@@ -29,6 +29,7 @@ pub enum Change {
     Report(Report),
     Terminal(Terminal),
     Workspace(Workspace),
+    DayPlan(DayPlan),
     /// A `task_history` row: append-only, like events.
     TaskEvent(TaskEvent),
     /// Replaces the whole set of tasks `task_id` blocks; an empty list clears it.
@@ -80,6 +81,7 @@ impl Change {
             Change::Ask(_) => &[Topic::Asks],
             Change::Group(_) | Change::DeleteGroup(_) => &[Topic::Groups],
             Change::Terminal(_) => &[Topic::Terms],
+            Change::DayPlan(_) => &[Topic::Day],
             // A thread change moves the `state` row's thread.
             Change::Thread(_) | Change::Feed(_) => &[Topic::Feed],
             // The `state` row counts the reports waiting.
@@ -110,8 +112,8 @@ impl Change {
     /// `(table, key)` of the row this edits. `.0` is always the SQL table name. Keys: `#<id>` for
     /// integer ids; the moa id for sessions and their panes; the path for groups; the thread id
     /// for `moa_threads`; `<agent_kind>/<conversation_id>` for conversations (the table's primary
-    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags; `#<task_id>` for a task's
-    /// whole `task_blocks` set. `None` for `Meta`.
+    /// key, kind as its SQL text); `#<task_id>/<due>/<day>` for nags; the day for a day plan;
+    /// `#<task_id>` for a task's whole `task_blocks` set. `None` for `Meta`.
     pub fn row(&self) -> Option<(&'static str, String)> {
         Some(match self {
             Change::Project(r) => ("projects", format!("#{}", r.id)),
@@ -135,6 +137,7 @@ impl Change {
             Change::Report(r) => ("reports", format!("#{}", r.id)),
             Change::Terminal(r) => ("terminals", format!("#{}", r.id)),
             Change::Workspace(r) => ("workspaces", format!("#{}", r.id)),
+            Change::DayPlan(r) => ("day_plans", r.day.to_string()),
             Change::TaskEvent(r) => ("task_history", format!("#{}", r.id)),
             Change::Blocks { task_id, .. } => ("task_blocks", format!("#{task_id}")),
             Change::Meta { .. } => return None,

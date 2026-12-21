@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use moa_core::model::{SuggestionAction, TaskId};
-use moa_core::op::{Answer, ChoiceSpec, NoParams, Op, TaskAdd, TaskSet};
+use moa_core::op::{Answer, ChoiceSpec, NoParams, OfferSpec, Op, PlanLineSpec, TaskAdd, TaskSet};
 use moa_proto::cli::{Moactl, VERB_NAMES, VerbCtx, parse_action, parse_command};
 
 fn ctx() -> VerbCtx {
@@ -367,6 +367,7 @@ const EACH_VERB: &[&[&str]] = &[
     &["find", "q"],
     &["set", "x"],
     &["archive", "x"],
+    &["plan", "show"],
     &["bar"],
     &["group", "add", "A"],
     &["note", "x"],
@@ -1486,4 +1487,62 @@ fn worktree_new_parses() {
     assert_eq!(err(&["worktree", "new", "moa"]), usage);
     assert_eq!(err(&["worktree", "new"]), usage);
     assert_eq!(err(&["worktree", "new", "moa", "a", "b"]), usage);
+}
+
+const PLAN_USAGE: &str =
+    "moactl plan draft [--line ID:REASON]… [--spare ID:REASON]… [--offer ID:STEP] | plan show";
+
+#[test]
+fn plan_draft_parses() {
+    let spec = |task, reason: &str| PlanLineSpec {
+        task,
+        reason: reason.into(),
+    };
+    assert_eq!(
+        op(&[
+            "plan",
+            "draft",
+            "--line",
+            "12:Harbor site is waiting on you",
+            "--line",
+            "#7:a: b",
+            "--spare",
+            "4:due Friday",
+            "--offer",
+            "9:pick the domain",
+        ]),
+        Op::PlanDraft {
+            lines: vec![spec(12, "Harbor site is waiting on you"), spec(7, "a: b")],
+            spares: vec![spec(4, "due Friday")],
+            offer: Some(OfferSpec {
+                task: 9,
+                step: "pick the domain".into(),
+            }),
+        }
+    );
+    assert_eq!(
+        op(&["plan", "draft"]),
+        Op::PlanDraft {
+            lines: vec![],
+            spares: vec![],
+            offer: None,
+        }
+    );
+}
+
+#[test]
+fn plan_show_parses() {
+    assert_eq!(op(&["plan", "show"]), Op::PlanShow(NoParams));
+}
+
+#[test]
+fn plan_draft_refuses_bad_forms() {
+    assert_eq!(err(&["plan", "draft", "--line", "12"]), PLAN_USAGE);
+    assert_eq!(err(&["plan", "draft", "--line", "x:y"]), PLAN_USAGE);
+    assert_eq!(err(&["plan", "draft", "--spare", ":y"]), PLAN_USAGE);
+    assert_eq!(err(&["plan", "show", "--line", "1:x"]), PLAN_USAGE);
+    assert_eq!(
+        err(&["plan", "draft", "--offer", "1:a", "--offer", "2:b"]),
+        "a plan has at most one parked offer"
+    );
 }

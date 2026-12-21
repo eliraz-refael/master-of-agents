@@ -5,7 +5,9 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head*]Ctrl-a keys
 [head]  c      [text]go to the console panel
 [head]  t      [text]the sessions tree: every session, by group
-[head]  p      [text]the big picture: what every session is doing
+[head]  p      [text]the plan panel: today's plan, and the big picture behind Tab
+[head]  y      [text]today's plan in a popup: start the day with one key, swap a line, add
+[text]         [text]one parked thing
 [head]  g      [text]the agent spot: the session open in the cockpit
 [head]  /      [text]find a session: type part of its name, Enter jumps
 [head]  s      [text]find a session in a full tab: type part of its name, Enter jumps
@@ -62,14 +64,13 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head]  ▤ sessions: [text]⏎/click open · n new · w worktree · + group · m move · r rename ·
 [text]              [text]D del group · a archive · x close
 [head]  ◷ big picture: [text]⏎/click open · ←→ fold · s shelve · d done · x drop · a archive
-[text]                 [text]· n/N new
+[text]                 [text]· n/N new · tab today
 [head]  ◉ status: [text]⏎/click jump · j/k · a archive · x close · n/N new · Ctrl-a / find
-[head]  ☀ today: [text]j/k · ⏎ open · y/n suggestion · a archive · x close · n/N new
+[head]  ☀ today: [text]⏎ go · d done · o off today · p plan · n/N new · tab big picture
 [head]  ▦ projects: [text]⏎ expand · a archive · x close · n new session · w worktree · N
 [text]              [text]choose account
 [head]  ≡ activity: [text]j/k scroll
-[head]  ◫ picture: [text]1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · y/n
-[text]             [text]suggestion · q quit
+[head]  ◫ picture: [text]1-6/tab · j/k · ⏎ open · n/N new · a archive · x close · q quit
 [dim]
 [head*]Layouts
 [head]  ▸ 1 cockpit: [text]tree · console · plan

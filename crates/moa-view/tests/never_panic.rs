@@ -7,11 +7,13 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use moa_core::UtcMs;
 use moa_core::config::Form;
+use moa_core::day::{DayRow, DayState};
 use moa_core::live::DisplayState;
 use moa_core::model::{
-    Activity, ActivityId, ActivityRow, ActivityWho, AgentKind, Choice, Group, Lifecycle, Location,
-    Priority, Project, ProjectId, ProjectStatus, Session, SessionId, Suggestion, SuggestionAction,
-    SuggestionId, SuggestionStatus, Task, TaskId, TaskStatus, Who,
+    Accepted, Activity, ActivityId, ActivityRow, ActivityWho, AgentKind, Choice, DayPlan, Draft,
+    Group, Lifecycle, Location, Offer, PlanLine, PlanStatus, Priority, Project, ProjectId,
+    ProjectStatus, Session, SessionId, Suggestion, SuggestionAction, SuggestionId,
+    SuggestionStatus, Task, TaskId, TaskStatus, Who,
 };
 use moa_core::op::Done;
 use moa_core::panel::View;
@@ -451,6 +453,97 @@ fn data() -> impl Strategy<Value = Data> {
         )
 }
 
+/// A task id in the data's range, some of them not in it.
+fn task_id() -> impl Strategy<Value = TaskId> {
+    (1i64..=12).prop_map(TaskId)
+}
+
+fn plan_line() -> impl Strategy<Value = PlanLine> {
+    (task_id(), text()).prop_map(|(task, reason)| PlanLine { task, reason })
+}
+
+/// A draft of 0 to 5 lines and spares, and an offer on any of the tasks.
+fn draft() -> impl Strategy<Value = Draft> {
+    (
+        vec(plan_line(), 0..=5),
+        vec(plan_line(), 0..=5),
+        option::of((task_id(), text()).prop_map(|(task, step)| Offer { task, step })),
+        at(),
+    )
+        .prop_map(|(lines, spares, offer, at)| Draft {
+            lines,
+            spares,
+            offer,
+            at,
+        })
+}
+
+/// A `day` row of any state, with any plan (not caring that they agree), as a reconnect or a
+/// bug might leave them. The flag is whether its day is the context's today.
+fn day_row() -> impl Strategy<Value = (bool, DayRow)> {
+    let plan = (
+        date(),
+        select(vec![
+            PlanStatus::Draft,
+            PlanStatus::Accepted,
+            PlanStatus::NoneToday,
+        ]),
+        option::of(draft()),
+        option::of(
+            (
+                draft(),
+                vec(task_id(), 0..=5),
+                any::<bool>(),
+                option::of(task_id()),
+                at(),
+            )
+                .prop_map(|(drafted, lines, offer_added, step, at)| Accepted {
+                    drafted,
+                    lines,
+                    offer_added,
+                    step,
+                    at,
+                }),
+        ),
+        at(),
+        at(),
+    )
+        .prop_map(
+            |(day, status, draft, accepted, created_at, updated_at)| DayPlan {
+                day,
+                status,
+                draft,
+                accepted,
+                created_at,
+                updated_at,
+            },
+        );
+    (
+        prop_oneof![4 => Just(true), 1 => Just(false)],
+        date(),
+        select(vec![
+            DayState::Drafting,
+            DayState::Ready,
+            DayState::Accepted,
+            DayState::NoneToday,
+            DayState::NoDraft,
+        ]),
+        any::<bool>(),
+        option::of(plan),
+    )
+        .prop_map(|(today, day, state, change, plan)| {
+            (
+                today,
+                DayRow {
+                    day,
+                    state,
+                    change,
+                    plan,
+                },
+            )
+        })
+}
+
 fn yes(_: &Path) -> bool {
     true
 }
@@ -505,7 +598,7 @@ fn key() -> impl Strategy<Value = Key> {
             Key::Ctrl('u'),
             Key::Ctrl('w'),
         ]),
-        6 => select("jkgGnN+mrDaxRdyqt123456hl /~ ".chars().collect::<Vec<_>>()).prop_map(Key::Char),
+        6 => select("jkgGnN+mrDaxRdyqt123456hlop /~ ".chars().collect::<Vec<_>>()).prop_map(Key::Char),
         1 => any::<char>().prop_map(Key::Char),
         1 => any::<char>().prop_map(Key::Ctrl),
     ]
@@ -1036,11 +1129,21 @@ proptest! {
     #[test]
     fn views_never_panic_or_leak_control_characters(
         data in data(),
+        day in option::of(day_row()),
         ctx in ctx(),
         size in (0u16..250, 0u16..60).prop_map(|(w, h)| Size { w, h }),
         inputs in vec(input(), 20),
         accounts in vec(text(), 0..5),
     ) {
+        // The `day` row: its day is the context's four times in five.
+        let mut data = data;
+        data.day = day.map(|(today, mut row)| {
+            if today {
+                row.day = ctx.today;
+            }
+            row
+        });
+        data.touch();
         for &view in View::ALL {
             let mut panel = Panel::new(view);
             if view == View::Worktree {

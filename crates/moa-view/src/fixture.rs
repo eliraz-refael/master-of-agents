@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
 use moa_core::UtcMs;
-use moa_core::model::SessionId;
+use moa_core::day::{DayRow, DayState};
+use moa_core::model::{Accepted, DayPlan, Draft, Offer, PlanLine, PlanStatus, SessionId, TaskId};
 use moa_core::publish::Topic;
 use serde_json::{Value, json};
 
@@ -518,6 +519,119 @@ pub fn lantern() -> (Data, Ctx) {
 
     let ctx = Ctx::at(now, tz(), 3, PathBuf::from("/h"), |_| true);
     (data, ctx)
+}
+
+/// A `day` row for `ctx.today`, its plan holding `draft` and `accepted`.
+fn day_row(
+    data: &mut Data,
+    ctx: &Ctx,
+    state: DayState,
+    status: PlanStatus,
+    draft: Option<Draft>,
+    accepted: Option<Accepted>,
+) {
+    data.day = Some(DayRow {
+        day: ctx.today,
+        state,
+        change: false,
+        plan: Some(DayPlan {
+            day: ctx.today,
+            status,
+            draft,
+            accepted,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+        }),
+    });
+    data.touch();
+}
+
+/// Today's draft, ready for the day popup: lines 1, 4 and 2 with their reasons, spares 6 and
+/// 3, and task 5 (Order copies, in Kite) offered with its first step, drafted at `ctx.now`.
+pub fn drafted(data: &mut Data, ctx: &Ctx) {
+    let line = |task: i64, reason: &str| PlanLine {
+        task: TaskId(task),
+        reason: reason.to_string(),
+    };
+    let draft = Draft {
+        lines: vec![
+            line(1, "it loops on login"),
+            line(4, "the printer needs it"),
+            line(2, "the agent is on it"),
+        ],
+        spares: vec![
+            line(6, "it has waited a while"),
+            line(3, "the review may be back"),
+        ],
+        offer: Some(Offer {
+            task: TaskId(5),
+            step: "ask for the print quote".to_string(),
+        }),
+        at: ctx.now,
+    };
+    day_row(
+        data,
+        ctx,
+        DayState::Ready,
+        PlanStatus::Draft,
+        Some(draft),
+        None,
+    );
+}
+
+/// [`drafted`], accepted with lines 1 and 2 and the offer: its step is task 9 (`ask for the
+/// print quote`, under task 5, in Kite). Tasks 1 and 2 are marked today, and task 1 is linked
+/// to session 1 (`Fix login`, waiting).
+pub fn accepted(data: &mut Data, ctx: &Ctx) {
+    drafted(data, ctx);
+    let mut row = data.day.take().expect("drafted made a row");
+    let plan = row.plan.as_mut().expect("with a plan");
+    plan.status = PlanStatus::Accepted;
+    plan.accepted = Some(Accepted {
+        drafted: plan.draft.take().expect("a draft"),
+        lines: vec![TaskId(1), TaskId(2)],
+        offer_added: true,
+        step: Some(TaskId(9)),
+        at: ctx.now,
+    });
+    row.state = DayState::Accepted;
+    data.day = Some(row);
+    let today = json!(ctx.today);
+    let (lantern, kite) = (Some(1), Some(2));
+    let step = T {
+        status: "todo",
+        ..t(kite, "ask for the print quote", Some("you"), None)
+    };
+    let rows = vec![
+        task_row(
+            1,
+            &T {
+                priority: Some("p0"),
+                ..t(
+                    lantern,
+                    "Fix the login loop",
+                    Some("you"),
+                    Some(date(2026, 11, 12)),
+                )
+            },
+            &[("today", today.clone()), ("session_id", json!(session(1)))],
+        ),
+        task_row(
+            2,
+            &T {
+                status: "active",
+                ..t(
+                    lantern,
+                    "Write the README",
+                    Some("agent"),
+                    Some(date(2026, 11, 13)),
+                )
+            },
+            &[("today", today.clone()), ("session_id", json!(session(2)))],
+        ),
+        task_row(9, &step, &[("today", today), ("parent_id", json!(5))]),
+    ];
+    data.upsert(Topic::Tasks, rows);
 }
 
 /// Four terminals for the terminals view, as the daemon publishes them, as of the fixture's

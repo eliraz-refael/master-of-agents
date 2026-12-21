@@ -13,7 +13,10 @@ use moa_core::caffeinate::Hand;
 use moa_core::console;
 use moa_core::layout::{LEAVES, Leaf};
 use moa_core::model::{ACTION_VERBS, SuggestionAction, TaskId};
-use moa_core::op::{ADOPT_USAGE, Answer, ChoiceSpec, NoParams, Op, SLEEP_USAGE, TaskAdd, TaskSet};
+use moa_core::op::{
+    ADOPT_USAGE, Answer, ChoiceSpec, NoParams, OfferSpec, Op, PlanLineSpec, SLEEP_USAGE, TaskAdd,
+    TaskSet,
+};
 use moa_core::terminals::parse_after;
 use moa_core::tmux::ids::PaneId;
 
@@ -79,6 +82,12 @@ pub enum TaskOp {
     Set,
     Ls,
     Skip,
+    Show,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum PlanOp {
+    Draft,
     Show,
 }
 
@@ -258,6 +267,20 @@ pub enum Verb {
         #[arg(skip)]
         order: Vec<Part>,
     },
+    /// moa's agent drafts today's plan, or anyone shows where the day stands.
+    #[command(override_usage = PLAN_USAGE)]
+    Plan {
+        op: PlanOp,
+        /// `ID:REASON`, up to 3 lines of the day.
+        #[arg(long = "line", value_name = "ID:REASON")]
+        lines: Vec<String>,
+        /// `ID:REASON`, up to 3 to swap in.
+        #[arg(long = "spare", value_name = "ID:REASON")]
+        spares: Vec<String>,
+        /// `ID:STEP`, one parked offer.
+        #[arg(long = "offer", value_name = "ID:STEP")]
+        offers: Vec<String>,
+    },
     /// Answer a suggestion: yes, later or no, or answer ID CHOICE on a card with choices.
     #[command(override_usage = SUGGESTION_USAGE)]
     Suggestion {
@@ -398,6 +421,7 @@ pub const VERB_NAMES: &[&str] = &[
     "task",
     "suggest",
     "suggestion",
+    "plan",
     "brief",
     "attention",
     "open",
@@ -464,6 +488,8 @@ const PROJECT_SET_USAGE: &str =
     "moactl project set NAME [--status paused|active|done] [--look DATE] [--hint TEXT]";
 const PROJECT_RENAME_USAGE: &str = "moactl project rename OLD NEW [--path PATH]";
 
+const PLAN_USAGE: &str =
+    "moactl plan draft [--line ID:REASON]… [--spare ID:REASON]… [--offer ID:STEP] | plan show";
 const SUGGESTION_USAGE: &str =
     "moactl suggestion yes|later|no [ID] | suggestion answer ID CHOICE | suggestion ls";
 const SUGGESTION_ANSWER_USAGE: &str = "moactl suggestion answer ID CHOICE";
@@ -552,6 +578,7 @@ impl Verb {
             Verb::Task { .. } => "task",
             Verb::Suggest { .. } => "suggest",
             Verb::Suggestion { .. } => "suggestion",
+            Verb::Plan { .. } => "plan",
             Verb::Brief => "brief",
             Verb::Attention => "attention",
             Verb::Open { .. } => "open",
@@ -796,6 +823,32 @@ impl Verb {
                 },
                 (SuggestionOp::Ls, None) => Op::SuggestionLs(NoParams),
             },
+            Verb::Plan {
+                op,
+                lines,
+                spares,
+                offers,
+            } => match op {
+                PlanOp::Show if lines.is_empty() && spares.is_empty() && offers.is_empty() => {
+                    Op::PlanShow(NoParams)
+                }
+                PlanOp::Show => return usage(PLAN_USAGE),
+                PlanOp::Draft => {
+                    let specs = |raw: &[String]| -> Result<Vec<(i64, String)>, VerbError> {
+                        raw.iter().map(|r| id_text(r)).collect()
+                    };
+                    let line = |(task, reason)| PlanLineSpec { task, reason };
+                    let mut offers = specs(offers)?;
+                    if offers.len() > 1 {
+                        return usage("a plan has at most one parked offer");
+                    }
+                    Op::PlanDraft {
+                        lines: specs(lines)?.into_iter().map(line).collect(),
+                        spares: specs(spares)?.into_iter().map(line).collect(),
+                        offer: offers.pop().map(|(task, step)| OfferSpec { task, step }),
+                    }
+                }
+            },
             Verb::Open {
                 path,
                 account,
@@ -987,6 +1040,17 @@ impl Verb {
             // Listed one by one, so a new verb can't become "not yet" by default.
             Verb::Setup { .. } | Verb::ImportHerdr => return Err(VerbError::NotYet(self.name())),
         })
+    }
+}
+
+/// `ID:TEXT`, split at the first `:`; the id may start with `#`.
+fn id_text(raw: &str) -> Result<(i64, String), VerbError> {
+    let Some((id, text)) = raw.split_once(':') else {
+        return usage(PLAN_USAGE);
+    };
+    match id.trim().trim_start_matches('#').parse() {
+        Ok(id) => Ok((id, text.to_string())),
+        Err(_) => usage(PLAN_USAGE),
     }
 }
 

@@ -203,6 +203,8 @@ pub struct Moa {
     /// once that day has passed: the next day waits for the user again. Kept in memory: `meta`
     /// `moa.briefed` says which day was opened.
     pub brief_due: Option<Date>,
+    /// The prompt that drafts today's plan: the day's opening, or `plan.ask`'s. Kept in memory.
+    pub drafting: Option<u64>,
     /// When the last automatic prompt, a brief's, a wake-up's or a yes's, failed to reach
     /// moa's agent:
     /// every automatic source waits a gap after it, rather than starting moa's agent, a thread
@@ -1135,6 +1137,7 @@ fn prompt(state: &mut State, now: &Now, p: Pending, open: Open) -> Vec<Effect> {
     }
     if carried.opens {
         moa.brief_due = None;
+        moa.drafting = Some(p.prompt);
     }
     moa.failed_at = None;
     moa.phase = Phase::Thinking;

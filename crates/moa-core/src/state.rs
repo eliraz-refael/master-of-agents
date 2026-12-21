@@ -121,6 +121,8 @@ pub struct Snapshot {
     pub terminals: Vec<Terminal>,
     /// Every `workspaces` row, by id.
     pub workspaces: Vec<Workspace>,
+    /// Every `day_plans` row, by day.
+    pub day_plans: Vec<DayPlan>,
     pub activity_tail: Vec<ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows, oldest first.
     pub feed_tail: Vec<FeedEntry>,
@@ -401,6 +403,8 @@ pub struct State {
     pub(crate) terminals: BTreeMap<TermId, Terminal>,
     /// The worktrees moa created.
     pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
+    /// Every day plan, by day.
+    pub(crate) day_plans: BTreeMap<Date, DayPlan>,
     pub(crate) activity: BTreeMap<ActivityId, ActivityRow>,
     /// The newest [`FEED_SHOWN`] feed rows by id.
     pub(crate) feed_tail: BTreeMap<i64, FeedEntry>,
@@ -538,6 +542,7 @@ impl State {
             reports: BTreeMap::new(),
             terminals: BTreeMap::new(),
             workspaces: BTreeMap::new(),
+            day_plans: BTreeMap::new(),
             activity: BTreeMap::new(),
             feed_tail: BTreeMap::new(),
             feed_keys: BTreeMap::new(),
@@ -741,6 +746,11 @@ impl State {
         self.reports
             .values()
             .find(|r| r.session_id == id && r.kind == kind)
+    }
+
+    /// The plan for `day`, if there is a row for it.
+    pub fn day_plan(&self, day: Date) -> Option<&DayPlan> {
+        self.day_plans.get(&day)
     }
 
     /// The worktrees moa created, by id.
@@ -1063,6 +1073,7 @@ impl State {
         self.reports = by(snap.reports, |r| r.id);
         self.terminals = by(snap.terminals, |r| r.id);
         self.workspaces = by(snap.workspaces, |r| r.id);
+        self.day_plans = by(snap.day_plans, |r| r.day);
         self.activity = by(snap.activity_tail, |r| r.id);
         self.trim_activity();
         self.feed_tail = by(snap.feed_tail, |r| r.id);
@@ -1198,6 +1209,9 @@ impl State {
                 } else {
                     self.terminals.insert(r.id, r.clone());
                 }
+            }
+            Change::DayPlan(r) => {
+                self.day_plans.insert(r.day, r.clone());
             }
             Change::Workspace(r) => {
                 Self::bump(&mut self.next_ids.workspace, r.id.0);

@@ -5,8 +5,9 @@
 use std::fmt::Write as _;
 
 use moa_core::UtcMs;
+use moa_core::day::DayState;
 use moa_core::model::{Project, ProjectId, ProjectStatus, SessionId, TaskStatus};
-use moa_core::op::{Answer, Done, Op, TaskSet};
+use moa_core::op::{Done, Op, TaskSet};
 use moa_core::panel::View;
 
 use crate::ctx::Ctx;
@@ -19,10 +20,11 @@ use crate::list::{ListState, WHEEL};
 use crate::text::{self, clean};
 use crate::views::console::{Asked, ConsoleUi, ConsoleView, Palette, Window};
 use crate::views::plan::{self, Group};
-use crate::views::{self, ViewUi, picker, picture, tree, worktree};
+use crate::views::{self, Face, ViewUi, day, picker, picture, today, tree, worktree};
 
 mod ask;
 mod console_keys;
+mod day_keys;
 mod pick_keys;
 mod term_keys;
 mod tree_keys;
@@ -282,9 +284,6 @@ const QUESTION_END: &str = "? y/N";
 /// The managed line for a footer too narrow for [`MANAGED`] (31 columns).
 const MANAGED_SHORT: &str = "moa's layout · Ctrl-a r repairs";
 
-/// What `y` on a choice card says in the today view (coach 3): its choices are the console's.
-pub const CHOICES_IN_CONSOLE: &str = "this card has choices: answer it in the console";
-
 /// How long a broadcast event stays in the footer, in milliseconds.
 pub const EVENT_SHOWN_MS: i64 = 8_000;
 
@@ -444,11 +443,12 @@ impl Panel {
         self.picking = None;
         self.pick_tag = None;
         self.ui.worktree.busy = false;
+        self.ui.day.busy = false;
     }
 
-    /// A pick, or the new-worktree popup's request, waits for its reply.
+    /// A pick, or the new-worktree or day popup's request, waits for its reply.
     fn waiting(&self) -> bool {
-        self.picking.is_some() || self.ui.worktree.busy
+        self.picking.is_some() || self.ui.worktree.busy || self.ui.day.busy
     }
 
     /// The connection ended, or an op couldn't be sent: no reply the panel waits on will
@@ -488,13 +488,18 @@ impl Panel {
         }
     }
 
-    /// The frame's title: the view's label; the console's names the brain (B9).
-    fn title(&self, data: &Data) -> String {
+    /// The frame's title: the view's label; the console's names the brain (B9); the plan
+    /// panel's day face has the day's.
+    fn title(&self, data: &Data, ctx: &Ctx) -> String {
         let label = self.view.label();
         match &data.brain {
             Some(brain) if self.view == View::Console => {
                 format!("{label} · {}", clean(&brain.name))
             }
+            _ if self.shown() == View::Today && self.view != View::Picture => {
+                today::title(data, ctx)
+            }
+            _ if self.face() == Some(View::Plan) => View::Plan.label().to_string(),
             _ => label.to_string(),
         }
     }
@@ -504,9 +509,19 @@ impl Panel {
         (self.view == View::Picture).then(|| picture::tab_view(&self.ui))
     }
 
-    /// The view whose lines the body shows: the picture's tab, else the panel's own.
+    /// The view a `plan` or `today` panel's face draws: the day (the today view) or the big
+    /// picture; `None` for every other view.
+    fn face(&self) -> Option<View> {
+        matches!(self.view, View::Plan | View::Today).then(|| match self.ui.face {
+            Face::Day => View::Today,
+            Face::Big => View::Plan,
+        })
+    }
+
+    /// The view whose lines the body shows: the picture's tab, else the plan panel's face,
+    /// else the panel's own.
     fn shown(&self) -> View {
-        self.tab().unwrap_or(self.view)
+        self.tab().or(self.face()).unwrap_or(self.view)
     }
 
     /// The selected line's item.
@@ -533,6 +548,9 @@ impl Panel {
         if self.view == View::Worktree {
             self.start_form(data);
         }
+        if self.view == View::Day {
+            day::sync(&mut self.ui.day, data, ctx.today);
+        }
         let mut g = geometry(self.view, self.view.framed() && !self.popup, size);
         if self.view == View::Worktree {
             // The account line takes a row from the body; a head with no room for it leaves
@@ -554,7 +572,7 @@ impl Panel {
             g = self.console_refresh(data, ctx, g);
             Vec::new()
         } else {
-            views::build(self.view, data, ctx, &self.ui, width)
+            views::build(self.face().unwrap_or(self.view), data, ctx, &self.ui, width)
         };
         self.list.reselect(was.as_ref(), &self.lines);
         self.list.follow(&self.lines, usize::from(g.body.h));
@@ -605,20 +623,23 @@ impl Panel {
         if self.view == View::Worktree {
             return self.form_key(k, data, ctx, body);
         }
+        if self.view == View::Day {
+            return self.day_key(k, data, ctx);
+        }
         if self.view == View::Console {
             return self.console_key(k, data, ctx, body);
         }
-        let tab = self.ui.tab;
+        let (tab, face) = (self.ui.tab, self.ui.face);
         let mut out = Vec::new();
-        // The picture's rows follow its tab's keys (V21).
-        for action in keys::actions(self.view, self.tab(), k) {
+        // The picture's rows follow its tab's keys (V21), the plan panel's its face's.
+        for action in keys::actions(self.view, self.tab().or(self.face()), k) {
             if let Some(done) = self.act(*action, data, ctx, body) {
                 out = done;
                 break;
             }
         }
-        if self.ui.tab != tab {
-            // The new tab's lines, so its first item is selected now.
+        if self.ui.tab != tab || self.ui.face != face {
+            // The new tab's or face's lines, so its first item is selected now.
             self.refresh(data, ctx, size);
         }
         out
@@ -752,10 +773,10 @@ impl Panel {
     pub fn quits(&self, k: Key) -> bool {
         if self.managed {
             false
-        } else if matches!(self.view, View::Picker | View::Worktree) {
+        } else if matches!(self.view, View::Picker | View::Worktree | View::Day) {
             pick_keys::closes(k)
         } else {
-            keys::actions(self.view, self.tab(), k).contains(&Action::Quit)
+            keys::actions(self.view, self.tab().or(self.face()), k).contains(&Action::Quit)
         }
     }
 
@@ -797,6 +818,10 @@ impl Panel {
         if self.ui.worktree.busy && self.pick_tag == Some(tag) {
             self.forget_pick();
             return self.form_replied(result);
+        }
+        if self.ui.day.busy && self.pick_tag == Some(tag) {
+            self.forget_pick();
+            return self.day_replied(result);
         }
         let ok = self.show(result);
         if self.picking.is_some() && self.pick_tag == Some(tag) {
@@ -956,7 +981,7 @@ impl Panel {
             .filter(|t| *t > ctx.now)
             .min();
         Screen {
-            title: g.framed.then(|| self.title(data)),
+            title: g.framed.then(|| self.title(data, ctx)),
             tabs,
             brand: brand.and_then(|l| l.spans.into_iter().next()),
             head,
@@ -967,7 +992,7 @@ impl Panel {
             input,
             palette,
             bar,
-            footer: self.footer(data, ctx.now, g.footer.w),
+            footer: self.footer(data, ctx, g.footer.w),
             animate,
             wake_at,
             geometry: g,
@@ -994,7 +1019,8 @@ impl Panel {
 
     /// The footer: the prompt, else the question, else the message, else the count of rows
     /// that couldn't be read (V18), else the key hints.
-    fn footer(&self, data: &Data, now: UtcMs, width: u16) -> Span {
+    fn footer(&self, data: &Data, ctx: &Ctx, width: u16) -> Span {
+        let now = ctx.now;
         if let Some(prompt) = &self.prompt {
             let shown = prompt.editor.shown(usize::from(width).saturating_sub(1));
             return Span::bold(shown, Tone::Text);
@@ -1034,11 +1060,14 @@ impl Panel {
                 Tone::Dim,
             );
         }
+        if self.view == View::Day {
+            return Span::new(day::hint(&self.ui.day, data, ctx.today), Tone::Dim);
+        }
         let adopted = self.selected_session(data).is_some_and(|row| row.adopted);
         // The picture's hints are its shown tab's (V21).
         let hint = match self.tab() {
             Some(tab) => keys::picture_hint(tab, adopted),
-            None => keys::hint(self.view, adopted),
+            None => keys::hint(self.shown(), adopted),
         };
         Span::new(hint, Tone::Dim)
     }
@@ -1058,7 +1087,7 @@ impl Panel {
             }
             Item::Conversation(id) => Some(data.conversations.get(id)?.folder.clone()),
             Item::Repo(folder) => Some(folder.clone()),
-            Item::Group(_) | Item::NoProject | Item::Suggestion(_) | Item::Moa => None,
+            Item::Group(_) | Item::NoProject | Item::Moa | Item::Day => None,
         }
     }
 
@@ -1078,11 +1107,11 @@ impl Panel {
             Item::Project(id) => Some(*id),
             Item::NoProject => None,
             Item::Group(_)
-            | Item::Suggestion(_)
             | Item::Term { .. }
             | Item::Moa
             | Item::Conversation(_)
-            | Item::Repo(_) => return None,
+            | Item::Repo(_)
+            | Item::Day => return None,
         };
         Some(id.and_then(|id| data.projects.get(&id)))
     }
@@ -1153,7 +1182,9 @@ impl Panel {
                     false => Vec::new(),
                 });
             }
-            Action::Activate if self.view.is_popup() && self.view != View::Help => {
+            Action::Activate
+                if self.view.is_popup() && !matches!(self.view, View::Help | View::Day) =>
+            {
                 return Some(self.pick(data));
             }
             // A big picture's group row opens or closes the group; the selection stays on it.
@@ -1181,10 +1212,26 @@ impl Panel {
                             collapsed: !folded,
                         })])
                     }
+                    // The day face goes to the task's session, else its project's.
+                    Item::Task(id) if self.shown() == View::Today => {
+                        let task = data.tasks.get(&id)?;
+                        match today::session_for(data, task) {
+                            Some(s) => Some(vec![Out::Send(Op::SessionFocus { q: s.to_string() })]),
+                            None => Some(self.say(&today::no_session(data, task))),
+                        }
+                    }
                     Item::Task(id) => match data.tasks.get(&id)?.session_id {
                         Some(s) => Some(vec![Out::Send(Op::SessionFocus { q: s.to_string() })]),
                         None => Some(self.say("no session linked to this task")),
                     },
+                    // The state line asks moa for a plan, or opens the day's popup.
+                    Item::Day => Some(match day::state_of(data, ctx.today) {
+                        DayState::NoDraft => vec![Out::Send(Op::ConsoleCommand {
+                            line: "/plan".to_string(),
+                        })],
+                        DayState::Drafting => Vec::new(),
+                        _ => vec![day_popup()],
+                    }),
                     // Opens or closes the project's rows; the selection stays on it (V8).
                     Item::Project(id) => {
                         if !self.ui.expanded.remove(&id) {
@@ -1195,9 +1242,7 @@ impl Panel {
                     Item::Moa => Some(vec![Out::Inbox]),
                     // Brought back by its id, as the picker's pick does.
                     Item::Conversation(id) => Some(vec![Out::Send(Op::SessionFocus { q: id })]),
-                    Item::NoProject | Item::Suggestion(_) | Item::Term { .. } | Item::Repo(_) => {
-                        None
-                    }
+                    Item::NoProject | Item::Term { .. } | Item::Repo(_) => None,
                 };
             }
             Action::Close | Action::Rename | Action::Note | Action::Timeout
@@ -1247,16 +1292,43 @@ impl Panel {
                 let Item::Task(id) = selected? else {
                     return None;
                 };
-                let status = if action == Action::Done {
-                    TaskStatus::Done
-                } else {
-                    TaskStatus::Dropped
+                // On the day face a done task is a todo again.
+                let reopens = self.shown() == View::Today
+                    && data
+                        .tasks
+                        .get(&id)
+                        .is_some_and(|t| t.status == TaskStatus::Done);
+                let status = match action {
+                    Action::Drop => TaskStatus::Dropped,
+                    _ if reopens => TaskStatus::Todo,
+                    _ => TaskStatus::Done,
                 };
                 return Some(vec![Out::Send(Op::TaskSet(TaskSet {
                     id: id.0,
                     status: Some(status.as_str().to_string()),
                     ..TaskSet::default()
                 }))]);
+            }
+            Action::OffToday => {
+                let Item::Task(id) = selected? else {
+                    return None;
+                };
+                return Some(vec![Out::Send(Op::TaskSet(TaskSet {
+                    id: id.0,
+                    not_today: true,
+                    ..TaskSet::default()
+                }))]);
+            }
+            Action::DayPopup => return Some(vec![day_popup()]),
+            // `Tab` flips the plan panel between the day and the big picture, from the top.
+            Action::Face => {
+                self.face()?;
+                self.ui.face = match self.ui.face {
+                    Face::Day => Face::Big,
+                    Face::Big => Face::Day,
+                };
+                self.list = ListState::default();
+                self.hover = None;
             }
             // The big picture's keys act on the selected row's group: a project's, or the
             // tasks' with none.
@@ -1277,36 +1349,6 @@ impl Panel {
                     }
                     _ => return Some(self.shelve(group, data)),
                 }
-            }
-            // `y` and `n` answer a suggestion; on any other row `n` is a new session. A card
-            // with choices (coach 3) is answered in the console: here `n` is its not now, and
-            // `y` says where to choose.
-            Action::Yes | Action::No => {
-                let Item::Suggestion(id) = selected? else {
-                    return None;
-                };
-                let choices = data
-                    .suggestions
-                    .get(&id)
-                    .is_some_and(|s| !s.choices.is_empty());
-                if choices && action == Action::Yes {
-                    return Some(self.say(CHOICES_IN_CONSOLE));
-                }
-                if choices {
-                    return Some(vec![Out::Send(Op::SuggestionChoose {
-                        id: id.0,
-                        choice: "n".into(),
-                    })]);
-                }
-                let answer = if action == Action::Yes {
-                    Answer::Yes
-                } else {
-                    Answer::No
-                };
-                return Some(vec![Out::Send(Op::SuggestionAnswer {
-                    id: Some(id.0),
-                    answer,
-                })]);
             }
             Action::NextTab | Action::PrevTab | Action::Tab(_) => {
                 if self.view != View::Picture {
@@ -1331,6 +1373,14 @@ impl Panel {
         }
         // A move through the list: nothing to send.
         Some(Vec::new())
+    }
+}
+
+/// The day's popup, over the tab you're on.
+fn day_popup() -> Out {
+    Out::Popup {
+        view: View::Day,
+        project: None,
     }
 }
 

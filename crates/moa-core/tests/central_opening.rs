@@ -31,7 +31,8 @@ use moa_testkit::brain::TypicalBrain;
 /// D10's opening, as moa's agent is told it.
 const OPENING: &str = "(moa · the user is here for the first time today, not typed by the user)\n\
                        Open the day: brief the user as a thread's first message does (see \
-                       \"How to talk\" in your instructions).";
+                       \"How to talk\" in your instructions), and draft today's plan (see \
+                       \"The day's plan\").";
 
 const GAP: &str = "\n\n---\n\n";
 

@@ -76,11 +76,11 @@ pub fn group_of(item: &Item, data: &Data) -> Option<Group> {
         Item::Task(id) => Some(group_by_id(data.tasks.get(id)?.project_id, data)),
         Item::Session(id) => Some(session_group(data.sessions.get(id)?, data)),
         Item::Group(_)
-        | Item::Suggestion(_)
         | Item::Term { .. }
         | Item::Moa
         | Item::Conversation(_)
-        | Item::Repo(_) => None,
+        | Item::Repo(_)
+        | Item::Day => None,
     }
 }
 

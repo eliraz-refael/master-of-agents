@@ -11,6 +11,7 @@ pub mod config_reload;
 pub mod console;
 pub mod conversations;
 mod core;
+pub mod day;
 pub mod due;
 pub mod effect;
 pub mod folders;

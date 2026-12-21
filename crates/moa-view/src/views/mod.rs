@@ -14,6 +14,7 @@ use crate::text::{self, SPIN, clean, cut, short_account};
 
 pub mod activity;
 pub mod console;
+pub mod day;
 pub mod empty_slot;
 pub mod help;
 pub mod picker;
@@ -26,20 +27,31 @@ pub mod today;
 pub mod tree;
 pub mod worktree;
 
+/// Which face the plan panel (and the today panel) shows: the day, or the big picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Face {
+    #[default]
+    Day,
+    Big,
+}
+
 /// What a view keeps in the panel rather than in the brain: the projects opened in the
 /// projects view, the groups opened in the big picture (kept while the panel runs, not
 /// across a restart), the tab the picture shows (an index into [`picture::TABS`]), and the
 /// picker's query, as typed (the new-worktree popup's search types into it too). The session
 /// in the agent spot of the panel's window, as its own `panels` row last said: the tree marks
-/// it. And the new-worktree popup's form.
+/// it. And the new-worktree popup's form and the day popup's.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ViewUi {
     pub expanded: BTreeSet<ProjectId>,
     pub plan_open: BTreeSet<plan::Group>,
     pub tab: usize,
+    /// The face of a `plan` or `today` panel; `Tab` flips it.
+    pub face: Face,
     pub query: String,
     pub spot: Option<SessionId>,
     pub worktree: worktree::Form,
+    pub day: day::Form,
 }
 
 /// The lines of `view`, `width` cells wide.
@@ -57,6 +69,7 @@ pub fn build(view: View, data: &Data, ctx: &Ctx, ui: &ViewUi, width: u16) -> Vec
         View::EmptySlot => empty_slot::build(width),
         View::Help => help::build(data, ctx, width),
         View::Worktree => worktree::build(data, ctx, ui, width),
+        View::Day => day::build(data, ctx, ui, width),
         View::Console => {
             console::build(data, ctx, &console::ConsoleUi::default(), true, width).lines
         }
@@ -84,7 +97,8 @@ pub fn not_yet(view: View) -> Option<&'static str> {
         | View::Picker
         | View::Terms
         | View::Help
-        | View::Worktree => None,
+        | View::Worktree
+        | View::Day => None,
     }
 }
 

@@ -168,8 +168,8 @@ fn the_backup_timer_backs_up_and_re_arms() {
         at(ts("2026-11-16T05:00:00Z")),
     );
     assert_eq!(
-        fx,
-        vec![
+        fx[..2],
+        [
             Effect::Backup {
                 day: date(2026, 11, 16)
             },
@@ -178,6 +178,14 @@ fn the_backup_timer_backs_up_and_re_arms() {
                 at: ts("2026-11-17T05:00:00Z")
             }
         ]
+    );
+    // The new day's `day` row, and nothing else.
+    let published = models(&fx);
+    assert_eq!(fx.len(), 3, "{fx:?}");
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0].topics[&Topic::Day]["today"]["day"],
+        "2026-11-16"
     );
 }
 
@@ -521,6 +529,28 @@ fn op_methods_match_the_variants() {
             choice: "help me buy it".into(),
         },
         Op::SuggestionLs(NoParams),
+        Op::PlanDraft {
+            lines: vec![moa_core::op::PlanLineSpec {
+                task: 1,
+                reason: "due".into(),
+            }],
+            spares: vec![],
+            offer: Some(moa_core::op::OfferSpec {
+                task: 2,
+                step: "pick it".into(),
+            }),
+        },
+        Op::PlanShow(NoParams),
+        Op::PlanAccept {
+            day: "2026-12-20".into(),
+            seen: 5,
+            lines: vec![1, 3],
+            offer: true,
+        },
+        Op::PlanNone {
+            day: "2026-12-20".into(),
+        },
+        Op::PlanAsk(NoParams),
         Op::TmuxEnsure {
             tmux: Some("/usr/bin/tmux".into()),
         },
@@ -669,6 +699,10 @@ const WRITES: &[&str] = &[
     "suggest",
     "suggestion.answer",
     "suggestion.choose",
+    "plan.draft",
+    "plan.accept",
+    "plan.none",
+    "plan.ask",
     "layout.set",
     "layout.apply",
     "console.prompt",
@@ -728,6 +762,8 @@ fn ops_without_params_take_missing_null_or_empty_params() {
         ("brief", Op::Brief(NoParams)),
         ("attention", Op::Attention(NoParams)),
         ("suggestion.ls", Op::SuggestionLs(NoParams)),
+        ("plan.show", Op::PlanShow(NoParams)),
+        ("plan.ask", Op::PlanAsk(NoParams)),
         ("layout.list", Op::LayoutList(NoParams)),
         ("ui.close", Op::UiClose(NoParams)),
     ] {

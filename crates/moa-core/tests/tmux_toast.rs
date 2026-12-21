@@ -14,15 +14,16 @@ use moa_core::config::{BrainName, Config};
 use moa_core::effect::{Down, Effect, Input, TimerKey, TmuxIn, TmuxToken, handle_checked};
 use moa_core::hook::HookKind;
 use moa_core::model::{
-    Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, PaneBinding,
-    Session, SessionId, Suggestion, SuggestionId, SuggestionStatus,
+    Activity, AgentKind, Conversation, ConversationReason, DayPlan, Draft, Lifecycle, Location,
+    PaneBinding, PlanLine, PlanStatus, Session, SessionId, Suggestion, SuggestionId,
+    SuggestionStatus, TaskId,
 };
-use moa_core::op::{ConnId, Op, ReqId};
+use moa_core::op::{ConnId, Op, PlanLineSpec, ReqId};
 use moa_core::panel::View;
 use moa_core::state::{CallerInfo, Snapshot, State};
 use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::{ClientName, Generation};
-use moa_core::tmux::toast::toast_line;
+use moa_core::tmux::toast::{DAY_KEY, INBOX_KEY, toast_line, toast_line_with};
 use moa_core::{Now, UtcMs};
 use moa_testkit::brain::TypicalBrain;
 
@@ -789,4 +790,151 @@ fn a_client_with_a_bad_width_still_gets_its_toast() {
             toast_line("Kite is waiting on you", 80)
         )]
     );
+}
+
+// ---------- the day's plan ----------
+
+/// A user attached to the typical brain's moa with `plans` saved and the day opened.
+fn day_world(plans: Vec<DayPlan>) -> (TypicalBrain, State) {
+    let b = TypicalBrain::new();
+    let mut snap = b.snapshot();
+    snap.tasks = common::world::five_due(b.now().local_day);
+    snap.day_plans = plans;
+    let mut st = common::central::moa_from(&b, "acct-a", snap);
+    common::link_up(&b, &mut st);
+    common::feed(&b, &mut st, lists(AWAY, USER));
+    (b, st)
+}
+
+/// `op` from moa's agent, `ms` after the brain's now.
+fn from_moa(b: &TypicalBrain, st: &mut State, ms: i64, op: Op) -> Vec<Effect> {
+    let input = Input::Client {
+        conn: ConnId(1),
+        req: ReqId(ms as u64),
+        caller: CallerInfo {
+            moa_session: Some("moa".into()),
+            ..CallerInfo::default()
+        },
+        op,
+    };
+    handle_checked(st, input, b_later(b, ms))
+}
+
+/// moa drafts a plan of task 1, `ms` after the brain's now.
+fn draft_at(b: &TypicalBrain, st: &mut State, ms: i64) -> Vec<Effect> {
+    let op = Op::PlanDraft {
+        lines: vec![PlanLineSpec {
+            task: 1,
+            reason: "due".into(),
+        }],
+        spares: vec![],
+        offer: None,
+    };
+    from_moa(b, st, ms, op)
+}
+
+/// The toast fires `ms` after the brain's now.
+fn fire_at(b: &TypicalBrain, st: &mut State, ms: i64) -> Vec<Effect> {
+    handle_checked(st, Input::Timer(TimerKey::Toast), b_later(b, ms))
+}
+
+fn day_shown(headline: &str, key: &str) -> String {
+    format!(
+        "display-message -c /dev/ttys001 -d 10000 '{}'",
+        toast_line_with(headline, key, 120)
+    )
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+
+#[test]
+fn a_ready_draft_toasts_once_naming_the_day_key() {
+    let (b, mut st) = day_world(vec![]);
+    let fx = draft_at(&b, &mut st, 1_000);
+    assert_eq!(toast_timers(&fx), [b_later(&b, 2_000).wall]);
+    let fx = fire_at(&b, &mut st, 2_000);
+    assert_eq!(toasts(&fx), [day_shown("moa drafted your day", DAY_KEY)]);
+    assert!(day_shown("moa drafted your day", DAY_KEY).contains("Ctrl-a y"));
+
+    // A second draft that day doesn't toast.
+    let fx = draft_at(&b, &mut st, 10_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire_at(&b, &mut st, 11_000)).is_empty());
+
+    // The next day's does.
+    let fx = draft_at(&b, &mut st, DAY_MS + 1_000);
+    assert_eq!(toast_timers(&fx), [b_later(&b, DAY_MS + 2_000).wall]);
+    let fx = fire_at(&b, &mut st, DAY_MS + 2_000);
+    assert_eq!(toasts(&fx), [day_shown("moa drafted your day", DAY_KEY)]);
+}
+
+#[test]
+fn a_draft_ready_at_the_start_doesnt_toast() {
+    let today = TypicalBrain::new().now().local_day;
+    let ready = DayPlan {
+        day: today,
+        status: PlanStatus::Draft,
+        draft: Some(Draft {
+            lines: vec![PlanLine {
+                task: TaskId(1),
+                reason: "due".into(),
+            }],
+            spares: vec![],
+            offer: None,
+            at: UtcMs(5),
+        }),
+        accepted: None,
+        created_at: UtcMs(1),
+        updated_at: UtcMs(2),
+    };
+    let (b, mut st) = day_world(vec![ready]);
+    assert!(toasts(&fire_at(&b, &mut st, 1_000)).is_empty());
+    // The same day's later draft doesn't toast either: the day was told at the start.
+    let fx = draft_at(&b, &mut st, 2_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+}
+
+#[test]
+fn a_day_toast_merged_with_another_names_the_inbox() {
+    let (b, mut st) = day_world(vec![]);
+    draft_at(&b, &mut st, 1_000);
+    let card = Op::Suggest {
+        text: "Ship v2 today?".into(),
+        actions: vec![],
+        task: None,
+        choices: vec![],
+    };
+    from_moa(&b, &mut st, 1_300, card);
+    let fx = fire_at(&b, &mut st, 2_000);
+    assert_eq!(toasts(&fx), [day_shown("2 things need you", INBOX_KEY)]);
+    assert!(day_shown("2 things need you", INBOX_KEY).contains("Ctrl-a i"));
+}
+
+/// The tmux lists `t` arrive `ms` after the brain's now.
+fn lists_at(b: &TypicalBrain, st: &mut State, ms: i64, t: TmuxIn) -> Vec<Effect> {
+    handle_checked(st, Input::Tmux(t), b_later(b, ms))
+}
+
+#[test]
+fn a_draft_ready_with_nobody_attached_toasts_when_someone_attaches() {
+    let (b, mut st) = day_world(vec![]);
+    // The user's terminal goes away: only moa's own control client is left.
+    lists_at(&b, &mut st, 500, lists(AWAY, CONTROL_ONLY));
+    let fx = draft_at(&b, &mut st, 1_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire_at(&b, &mut st, 2_000)).is_empty());
+
+    // Someone attaches: the draft is told now, once.
+    let fx = lists_at(&b, &mut st, 3_000, lists(AWAY, USER));
+    assert_eq!(toast_timers(&fx), [b_later(&b, 4_000).wall]);
+    let fx = fire_at(&b, &mut st, 4_000);
+    assert_eq!(toasts(&fx), [day_shown("moa drafted your day", DAY_KEY)]);
+    assert!(toasts(&fire_at(&b, &mut st, 5_000)).is_empty());
+    let fx = lists_at(&b, &mut st, 6_000, lists(AWAY, USER));
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+
+    // Still once a day: another draft the same day doesn't toast again.
+    let fx = draft_at(&b, &mut st, 10_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire_at(&b, &mut st, 11_000)).is_empty());
 }

@@ -19,7 +19,7 @@ use moa_view::line::{Item, Line, Span, Tone, debug_lines};
 use moa_view::panel::{Out, Panel};
 use moa_view::text;
 use moa_view::views::plan::Group;
-use moa_view::views::{self, ViewUi};
+use moa_view::views::{self, Face, ViewUi};
 
 /// The plan as it opens: every project collapsed.
 fn plan(data: &Data, ctx: &Ctx, width: u16) -> Vec<Line> {
@@ -867,11 +867,10 @@ impl T {
     /// A plan panel as it opens, every group collapsed, with `item` selected.
     fn closed(item: Item) -> T {
         let (data, ctx) = lantern();
-        let mut t = T {
-            panel: Panel::new(View::Plan),
-            data,
-            ctx,
-        };
+        let mut panel = Panel::new(View::Plan);
+        // The big picture is the second face of the plan panel.
+        panel.ui_mut().face = Face::Big;
+        let mut t = T { panel, data, ctx };
         t.pick(&item);
         t
     }
@@ -1174,7 +1173,7 @@ fn the_hint_shows_the_new_keys() {
     let mut t = T::closed(Item::Project(ProjectId(1)));
     assert_eq!(
         t.footer(),
-        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new"
+        "⏎/click open · ←→ fold · s shelve · d done · x drop · a archive · n/N new · tab today"
     );
     // The picture's plan tab: its arrows switch tabs, so they aren't named.
     let (data, ctx) = lantern();

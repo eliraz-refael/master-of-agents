@@ -249,6 +249,38 @@ pub enum Op {
     SuggestionChoose { id: i64, choice: String },
     #[serde(rename = "suggestion.ls")]
     SuggestionLs(NoParams),
+    /// moa's draft of today's plan: up to 3 lines, up to 3 spares, and a parked offer. It
+    /// replaces the day's earlier draft.
+    #[serde(rename = "plan.draft")]
+    PlanDraft {
+        #[serde(default)]
+        lines: Vec<PlanLineSpec>,
+        #[serde(default)]
+        spares: Vec<PlanLineSpec>,
+        #[serde(default)]
+        offer: Option<OfferSpec>,
+    },
+    /// Where today's plan stands, and what is on it.
+    #[serde(rename = "plan.show")]
+    PlanShow(NoParams),
+    /// The user starts the day: the chosen lines (of `seen`, the draft the popup showed, and
+    /// its spares) are marked for today, and the parked offer's first step added when `offer`.
+    /// `day` is `YYYY-MM-DD`.
+    #[serde(rename = "plan.accept")]
+    PlanAccept {
+        day: String,
+        seen: i64,
+        #[serde(default)]
+        lines: Vec<i64>,
+        #[serde(default)]
+        offer: bool,
+    },
+    /// The user says no plan today.
+    #[serde(rename = "plan.none")]
+    PlanNone { day: String },
+    /// The user asks moa for today's plan: `/plan`.
+    #[serde(rename = "plan.ask")]
+    PlanAsk(NoParams),
     /// The front door's handshake: answers `{"running": bool}` once moa's terminal server is
     /// linked and has its `moa` session, or when there is no server. `tmux` is the
     /// absolute path of the tmux program the front door found.
@@ -456,6 +488,22 @@ pub struct ChoiceSpec {
     pub actions: Vec<String>,
 }
 
+/// One line or spare of a plan, as `plan.draft` is given it: a task and why.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlanLineSpec {
+    pub task: i64,
+    pub reason: String,
+}
+
+/// A plan's parked offer, as `plan.draft` is given it: a task and its first step.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OfferSpec {
+    pub task: i64,
+    pub step: String,
+}
+
 /// How a suggestion is answered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -657,6 +705,11 @@ impl Op {
         "suggestion.answer",
         "suggestion.choose",
         "suggestion.ls",
+        "plan.draft",
+        "plan.show",
+        "plan.accept",
+        "plan.none",
+        "plan.ask",
         "tmux.ensure",
         "ui.panel",
         "ui.here",
@@ -718,6 +771,10 @@ impl Op {
             | Op::Suggest { .. }
             | Op::SuggestionAnswer { .. }
             | Op::SuggestionChoose { .. }
+            | Op::PlanDraft { .. }
+            | Op::PlanAccept { .. }
+            | Op::PlanNone { .. }
+            | Op::PlanAsk(_)
             | Op::LayoutSet { .. }
             | Op::LayoutApply { .. }
             | Op::ConsolePrompt { .. }
@@ -746,6 +803,7 @@ impl Op {
             | Op::Brief(_)
             | Op::Attention(_)
             | Op::SuggestionLs(_)
+            | Op::PlanShow(_)
             | Op::TmuxEnsure { .. }
             | Op::WorktreeAccounts { .. }
             | Op::TermOpen { .. }
@@ -810,6 +868,11 @@ impl Op {
             Op::SuggestionAnswer { .. } => "suggestion.answer",
             Op::SuggestionChoose { .. } => "suggestion.choose",
             Op::SuggestionLs(_) => "suggestion.ls",
+            Op::PlanDraft { .. } => "plan.draft",
+            Op::PlanShow(_) => "plan.show",
+            Op::PlanAccept { .. } => "plan.accept",
+            Op::PlanNone { .. } => "plan.none",
+            Op::PlanAsk(_) => "plan.ask",
             Op::TmuxEnsure { .. } => "tmux.ensure",
             Op::UiPanel { .. } => "ui.panel",
             Op::UiHere { .. } => "ui.here",

@@ -99,8 +99,15 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
             .publish_changed(Topic::Terms)
             .map(|m| Effect::Publish(Publish::Model(m))),
     );
-    // So is each panel's `spot`, the session in its window's agent spot: a listing, a swap's
-    // `Ok` or a tag moves it. The panels hear of it when it moved.
+    // Where today's plan stands moves with a record, the turn that opens the day, or
+    // midnight (the backup timer fires at each day's start).
+    fx.extend(
+        state
+            .publish_changed(Topic::Day)
+            .map(|m| Effect::Publish(Publish::Model(m))),
+    );
+    // Each panel's `spot` is the topology's too, the session in its window's agent spot: a
+    // listing, a swap's `Ok` or a tag moves it. The panels hear of it when it moved.
     fx.extend(panel::publish_panels(state));
     // Session events are kept in memory only: whatever this input committed, the views hear
     // of the new ones.
@@ -760,6 +767,16 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             text,
             Some(Waiter { conn, req, wait }),
         ),
+        // The user asks moa for today's plan: a prompt as their own.
+        Input::Client {
+            conn,
+            req,
+            caller,
+            op: Op::PlanAsk(_),
+        } => {
+            let caller = state.caller(&caller);
+            ops::day::ask(state, now, conn, req, &caller)
+        }
         Input::Client {
             conn,
             req,
@@ -1293,6 +1310,7 @@ pub(crate) fn unknown_message(state: &State, table: &str, key: &str) -> String {
         "asks" => "ask",
         "moa_threads" => "thread",
         "nags" => "nag",
+        "day_plans" => "day plan",
         "reports" => "session report",
         "terminals" => "terminal",
         "workspaces" => "worktree",

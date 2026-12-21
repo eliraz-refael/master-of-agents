@@ -1,0 +1,11 @@
+---
+source: crates/moa-view/tests/day_face.rs
+expression: "debug_lines(&build(&data, &ctx, 80))"
+---
+[warn]▸ [text]Fix the login loop  ‹task›
+[dim]  Fix login · needs you  ‹more›
+[text]◦ [text]Write the README  ‹task›
+[dim]  Rust scaffold · working  ‹more›
+[text]◦ [text]ask for the print quote  ‹task›
+[dim]  Kite  ‹more›
+[dim]parked 4

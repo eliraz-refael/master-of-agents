@@ -368,11 +368,22 @@ fn a_constitution_file_replaces_the_embedded_one() {
 
 #[test]
 fn the_embedded_constitution_is_short_and_anonymous() {
-    assert!(CONSTITUTION.len() <= 12_288, "{} bytes", CONSTITUTION.len());
+    assert!(CONSTITUTION.len() <= 13_312, "{} bytes", CONSTITUTION.len());
     for word in ["/Users/", "/home/", "@", ".claude-"] {
         assert!(!CONSTITUTION.contains(word), "it holds {word}");
     }
     assert!(CONSTITUTION.starts_with("# You are moa"));
+}
+
+/// The day's plan has its section, and the old one-suggestion way of setting today is gone.
+#[test]
+fn the_constitution_drafts_the_day() {
+    assert!(CONSTITUTION.contains("## The day's plan"));
+    assert!(CONSTITUTION.contains("moactl plan draft"));
+    assert!(!CONSTITUTION.contains("1 to 3"));
+    assert!(!CONSTITUTION.contains("task set 12 --today"));
+    assert!(CONSTITUTION.contains("- Today's plan: see \"The day's plan\"."));
+    assert!(CONSTITUTION.contains("then draft the day's plan unless today's is set"));
 }
 
 /// moa is told it can find a past conversation and bring it back.
@@ -386,7 +397,7 @@ fn the_constitution_names_the_conversations_verb() {
 /// with them, within its cap.
 #[test]
 fn the_constitution_leaves_out_what_the_user_sees() {
-    assert!(CONSTITUTION.len() < 12_288, "{} bytes", CONSTITUTION.len());
+    assert!(CONSTITUTION.len() < 13_312, "{} bytes", CONSTITUTION.len());
     assert!(CONSTITUTION.contains("leave them out"));
     // Not "that's all there is": the due list's lines are more.
     let words = CONSTITUTION

@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use moa_core::model::PlanStatus;
 use moa_store::{SCHEMA_VERSION, Store, StoreError, migrations};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use sha2::{Digest, Sha256};
@@ -43,6 +44,7 @@ fn new_db_is_at_the_current_version_with_every_table() {
             "activity",
             "asks",
             "conversations",
+            "day_plans",
             "events",
             "feed",
             "groups",
@@ -293,7 +295,7 @@ fn a_v2_db(path: &Path) {
 }
 
 #[test]
-fn a_v2_database_opens_as_v4_with_plain_suggestions() {
+fn a_v2_database_opens_as_v5_with_plain_suggestions() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("moa.db");
     let backups = dir.path().join("backups");
@@ -309,8 +311,8 @@ fn a_v2_database_opens_as_v4_with_plain_suggestions() {
     }
 
     let store = Store::open(&db, &backups).unwrap();
-    assert_eq!(SCHEMA_VERSION, 4);
-    assert_eq!(user_version(&store), 4);
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(user_version(&store), 5);
     let snap = store.load_snapshot().unwrap();
     assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
     assert_eq!(snap.suggestions.len(), 2);
@@ -325,7 +327,7 @@ fn a_v2_database_opens_as_v4_with_plain_suggestions() {
         &snap.suggestions[0].actions[..]
     );
 
-    let backup = backups.join("pre-v4.db");
+    let backup = backups.join("pre-v5.db");
     let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -343,7 +345,7 @@ fn a_v3_db(path: &Path) {
 }
 
 #[test]
-fn a_version_3_db_gains_workspaces() {
+fn a_version_3_db_gains_workspaces_and_opens_as_v5() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("moa.db");
     let backups = dir.path().join("backups");
@@ -357,8 +359,8 @@ fn a_version_3_db_gains_workspaces() {
     }
 
     let store = Store::open(&db, &backups).unwrap();
-    assert_eq!(SCHEMA_VERSION, 4);
-    assert_eq!(user_version(&store), 4);
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(user_version(&store), 5);
     let snap = store.load_snapshot().unwrap();
     assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
     assert_eq!(snap.projects.len(), 1);
@@ -381,12 +383,54 @@ fn a_version_3_db_gains_workspaces() {
         1
     );
 
-    let backup = backups.join("pre-v4.db");
+    let backup = backups.join("pre-v5.db");
     let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 3);
+}
+
+/// A brain at version 4, as worktree records left it.
+fn a_v4_db(path: &Path) {
+    a_v3_db(path);
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(include_str!("../src/sql/0004_workspaces.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 4).unwrap();
+}
+
+#[test]
+fn a_version_4_db_gains_day_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("moa.db");
+    let backups = dir.path().join("backups");
+    a_v4_db(&db);
+
+    let store = Store::open(&db, &backups).unwrap();
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(user_version(&store), 5);
+    let snap = store.load_snapshot().unwrap();
+    assert!(snap.unknown.is_empty(), "{:?}", snap.unknown);
+    assert!(snap.day_plans.is_empty());
+
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO day_plans (day, status, created_at, updated_at)
+               VALUES ('2026-12-18', 'none_today', 7, 8);",
+        )
+        .unwrap();
+    let snap = store.load_snapshot().unwrap();
+    assert_eq!(snap.day_plans.len(), 1);
+    assert_eq!(snap.day_plans[0].status, PlanStatus::NoneToday);
+
+    let backup = backups.join("pre-v5.db");
+    let version: i64 = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
 }
 
 #[test]

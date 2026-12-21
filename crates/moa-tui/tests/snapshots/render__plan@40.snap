@@ -2,19 +2,19 @@
 source: crates/moa-tui/tests/render.rs
 expression: screen_text(&buf)
 ---
-╭─ ◷ big picture ──────────────────────╮
-│ Fri 13 Nov · ✓ 1 done today          │
-│                                      │
-│ ! Lan… ⠸ 2 on you · 1 agent · 1 wait…│
-│ ▸ Kite           2 on you · 1 waiting│
-│ ▸ -                1 waiting         │
-│                                      │
-│ no open tasks: Harbor                │
+╭─ ☀ today · Fri 13 Nov ───────────────╮
+│ no plan yet                          │
+│ ⏎ asks moa for one                   │
+│ ◦ Fix the login loop                 │
+│   Lantern                            │
+│ parked 6                             │
 │                                      │
 │                                      │
 │                                      │
 │                                      │
 │                                      │
 │                                      │
-│ ⏎/click open · ←→ fold · s shelve · d│
+│                                      │
+│                                      │
+│ ⏎ go · d done · o off today · p plan │
 ╰──────────────────────────────────────╯

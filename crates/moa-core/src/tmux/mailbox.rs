@@ -103,7 +103,7 @@ impl KeyAction {
         match self {
             KeyAction::Console => "Console",
             KeyAction::Tree => "Sessions tree",
-            KeyAction::Plan => "Big picture",
+            KeyAction::Plan => "Plan panel",
             KeyAction::Agent => "Agent spot",
             KeyAction::Find => "Find a session…",
             KeyAction::New => "New session…",

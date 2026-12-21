@@ -159,9 +159,9 @@ pub fn title(data: &Data, item: &Item) -> Option<String> {
         | Item::Task(_)
         | Item::Project(_)
         | Item::NoProject
-        | Item::Suggestion(_)
         | Item::Moa
-        | Item::Repo(_) => None,
+        | Item::Repo(_)
+        | Item::Day => None,
     }
 }
 

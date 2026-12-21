@@ -270,7 +270,7 @@ fn the_first_attach_builds_the_cockpit() {
 
     r.shows(&tree.id, &["▤ sessions"]);
     r.shows(&console.id, &["◆ moa"]);
-    r.shows(&plan.id, &["◷ big picture"]);
+    r.shows(&plan.id, &["☀ today"]);
 
     // The login shell has a tab of its own, and still runs.
     let shell: Vec<PaneRow> = panes_of(&r.tb, "=moa")
@@ -437,7 +437,7 @@ fn focus_swaps_and_the_old_agent_goes_home() {
 fn repair_brings_a_killed_panel_back() {
     let r = rig();
     let plan = r.cockpit_pane("plan");
-    r.shows(&plan.id, &["◷ big picture"]);
+    r.shows(&plan.id, &["☀ today"]);
 
     let killed = Command::new("kill")
         .args(["-9", &plan.pid.to_string()])
@@ -482,7 +482,7 @@ fn repair_brings_a_killed_panel_back() {
     r.says("repaired: 1 panel restarted");
     let back = wait_for(SHOWS, || {
         let p = r.cockpit_pane("plan");
-        (!p.dead && screen_of(&r.tb, &p.id).contains("◷ big picture")).then_some(p)
+        (!p.dead && screen_of(&r.tb, &p.id).contains("☀ today")).then_some(p)
     });
     let back = back.unwrap_or_else(|| panic!("{}", tab_shows(&r.tb, &plan.id)));
     assert_eq!(
@@ -504,7 +504,7 @@ fn frame_colours_follow_focus() {
         assert_eq!(option("window-active-style"), format!("fg={LIT}"), "{p:?}");
     }
     r.shows(&tree.id, &["▤ sessions"]);
-    r.shows(&plan.id, &["◷ big picture"]);
+    r.shows(&plan.id, &["☀ today"]);
 
     // The focused panel's frame is lit on the terminal, and the other one's dim.
     for (on, off) in [(&tree, &plan), (&plan, &tree)] {

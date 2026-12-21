@@ -5,13 +5,13 @@ expression: "debug_screen(&panel.screen(&data, &ctx, SIZE))"
   [head*]Ctrl-a keys
   [head]  c      [text]go to the console panel
   [head]  t      [text]the sessions tree: every session, by group
-  [head]  p      [text]the big picture: what every session is doing
+  [head]  p      [text]the plan panel: today's plan, and the big picture behind Tab
+  [head]  y      [text]today's plan in a popup: start the day with one key, swap a line,
+  [text]         [text]add one parked thing
   [head]  g      [text]the agent spot: the session open in the cockpit
   [head]  /      [text]find a session: type part of its name, Enter jumps
   [head]  s      [text]find a session in a full tab: type part of its name, Enter jumps
   [head]  n      [text]start a new session
   [head]  w      [text]a new session in a new worktree of a project: pick the project, type
   [text]         [text]one name
-  [head]  $      [text]a plain terminal in a new tab (for a dev server…), in the folder of
-  [text]         [text]the agent or session you're on; `exit` closes it
 footer: [dim]j/k scroll · q close

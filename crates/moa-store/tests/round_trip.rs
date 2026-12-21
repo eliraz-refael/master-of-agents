@@ -12,7 +12,8 @@ use moa_agents::claude::find_transcript;
 use moa_core::UtcMs;
 use moa_core::change::Change;
 use moa_core::model::{
-    CreatedBy, HistoryKind, OpenedBy, TaskEvent, TermId, Terminal, Workspace, WorkspaceId,
+    CreatedBy, DayPlan, HistoryKind, OpenedBy, PlanStatus, TaskEvent, TermId, Terminal, Workspace,
+    WorkspaceId,
 };
 use moa_store::Store;
 use moa_store::accounts::AccountMap;
@@ -294,6 +295,34 @@ fn terminals_are_not_exported() {
         .map(|n| (n.level, n.key.as_str(), n.reason))
         .collect();
     assert_eq!(notes, [(Level::Info, "all", "terminals are not exported")]);
+    // The rest of the brain still comes back whole.
+    let excluded =
+        common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);
+    assert_eq!(excluded, 0);
+}
+
+/// The spike has no day plans: they stay behind, and the report says so once.
+#[test]
+fn day_plans_are_not_exported() {
+    let mut rig = typical();
+    rig.store
+        .apply(&[Change::DayPlan(DayPlan {
+            day: jiff::civil::date(2026, 12, 18),
+            status: PlanStatus::NoneToday,
+            draft: None,
+            accepted: None,
+            created_at: NOW,
+            updated_at: NOW,
+        })])
+        .unwrap();
+    let report = rig.export().unwrap();
+    let notes: Vec<_> = report
+        .notes
+        .iter()
+        .filter(|n| n.table == "day_plans")
+        .map(|n| (n.level, n.key.as_str(), n.reason))
+        .collect();
+    assert_eq!(notes, [(Level::Info, "all", "day plans are not exported")]);
     // The rest of the brain still comes back whole.
     let excluded =
         common::assert_round_trip_with(&rig.spike, &rig.out, &rig.notes, &TimeMode::Text, None);

@@ -1,7 +1,8 @@
 //! The console's `/commands`: the list `/help` shows (and the palette and the buttons read),
 //! and what a typed line runs. One grammar with `moactl`: a command that runs a verb is
 //! parsed by the same parser as a suggestion's actions (`Deps.parse_command`), and none of
-//! them is a turn of moa's.
+//! them is a turn of moa's but `/plan`, which asks moa's agent for today's plan as your own
+//! prompt.
 
 use std::path::Path;
 
@@ -37,6 +38,7 @@ const fn shown(name: &'static str, help: &'static str) -> Command {
 pub const COMMANDS: &[Command] = &[
     shown("attention", "what needs you, ranked"),
     shown("brief", "the morning brief"),
+    shown("plan", "moa drafts today's plan"),
     shown("ls", "list sessions (--all for the ended ones too)"),
     shown("open", "PATH: open a folder in a new agent session"),
     shown("resume", "SESSION: resume a session"),
@@ -156,11 +158,13 @@ fn parse_with(line: &str, cwd: Option<&Path>, deps: &Deps, button: bool) -> Resu
         return Err(unknown(&name));
     }
     match name.as_str() {
-        "help" | "new" | "stop" if !args.is_empty() => {
+        "help" | "new" | "stop" | "plan" if !args.is_empty() => {
             Err(format!("/{name} takes nothing after it"))
         }
         "help" => Ok(Parsed::Help),
         "new" => Ok(Parsed::Run(Op::ConsoleNew(NoParams))),
+        // moa's agent is prompted as you, and drafts the day.
+        "plan" => Ok(Parsed::Run(Op::PlanAsk(NoParams))),
         // `console.cancel`, as Esc in the cockpit's console: the popup's Esc closes it.
         "stop" => Ok(Parsed::Run(Op::ConsoleCancel(NoParams))),
         // The op checks each entry, as it does for `moactl bar`.
