@@ -7,7 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep, fake_codex, wait_for, write_codex_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, fake_codex, wait_for,
+    write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -312,4 +313,105 @@ fn an_explicit_turn_id_stays_out_of_the_count() {
     let seen = seen(dir.path());
     let turns: Vec<&str> = seen.iter().filter_map(|p| p["turn_id"].as_str()).collect();
     assert_eq!(turns, [other, TURN1, other, TURN1, other, TURN2]);
+}
+
+const RESUMED: &str = "01b00000-0000-7000-8000-0000000000c9";
+
+/// `fake-codex resume <id>` in `dir` as moa starts it: no `-C`, a hook on each of `events`,
+/// and `extra` last.
+fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Child {
+    let mut cmd = Command::new(fake_codex());
+    cmd.args(["resume", id, "--no-daemon", "--no-alt-screen"]);
+    for event in events {
+        cmd.args(hook_arg(dir, event));
+    }
+    cmd.args(["-c", "tui.resume_cwd=\"session\""])
+        .args(extra)
+        .current_dir(dir)
+        .env("CODEX_HOME", dir.join("store"))
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start fake-codex")
+}
+
+#[test]
+fn a_resume_starts_on_the_given_id_with_source_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[prompt("go on"), FakeStep::Exit]);
+    finish(spawn_resume(
+        dir.path(),
+        RESUMED,
+        &["SessionStart", "UserPromptSubmit"],
+        &[],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit"]);
+    assert_eq!(seen[0]["source"], "resume");
+    assert_eq!(seen[0]["session_id"], RESUMED);
+    assert_eq!(seen[1]["session_id"], RESUMED);
+    let launch: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join(FAKE_CODEX_LAUNCH)).unwrap())
+            .unwrap();
+    assert_eq!(launch["argv"][0], "resume");
+    assert_eq!(launch["argv"][1], RESUMED);
+}
+
+#[test]
+fn an_unknown_id_exits_1_and_fires_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(FAKE_CODEX_UNKNOWN),
+        format!("other\n{RESUMED}\n"),
+    )
+    .unwrap();
+    write_codex_script(dir.path(), &[prompt("go on"), FakeStep::Exit]);
+    let out = Command::new(fake_codex())
+        .args(["resume", RESUMED, "--no-daemon"])
+        .args(hook_arg(dir.path(), "SessionStart"))
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains(&format!("ERROR: No saved session found with ID {RESUMED}."))
+    );
+    assert!(dir.path().join(FAKE_CODEX_LAUNCH).exists());
+    assert!(seen(dir.path()).is_empty());
+}
+
+#[test]
+fn resume_with_a_prompt_runs_the_prompt_in_that_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[FakeStep::Exit]);
+    finish(spawn_resume(
+        dir.path(),
+        RESUMED,
+        &["SessionStart", "UserPromptSubmit"],
+        &["--", "carry on"],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit"]);
+    assert_eq!(seen[0]["source"], "resume");
+    assert_eq!(seen[1]["prompt"], "carry on");
+    assert_eq!(seen[1]["session_id"], RESUMED);
+}
+
+#[test]
+fn another_subcommand_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    for sub in ["fork", "exec"] {
+        let out = Command::new(fake_codex())
+            .args([sub, RESUMED])
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{sub}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown subcommand"));
+    }
 }

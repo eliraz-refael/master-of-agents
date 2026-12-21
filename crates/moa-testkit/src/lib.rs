@@ -267,6 +267,9 @@ pub fn write_script(dir: &Path, steps: &[FakeStep]) {
 /// What fake-codex records about how it was launched, in its folder: one JSON line.
 pub const FAKE_CODEX_LAUNCH: &str = ".fake-codex.launch";
 
+/// The ids fake-codex's `resume` refuses as unknown, one a line, in its folder.
+pub const FAKE_CODEX_UNKNOWN: &str = ".fake-codex-unknown";
+
 /// The conversation id fake-codex uses when its folder has no `.fake-codex.id`.
 pub const FAKE_CODEX_FIRST_ID: &str = "01b00000-0000-7000-8000-000000000001";
 

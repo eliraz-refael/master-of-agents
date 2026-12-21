@@ -5,6 +5,10 @@
 //! stdin, the process's environment, killed at its `timeout`. It waits for each hook, `async`
 //! or not, before the next step, so a test's order holds. A hook's failure never fails it.
 //!
+//! `fake-codex resume <id> …` is that conversation, its `SessionStart` saying `resume`; an id
+//! listed in `<cwd>/.fake-codex-unknown` prints Codex's error and exits 1, firing nothing. Any
+//! other subcommand exits 2.
+//!
 //! Nothing fires before the first prompt. A prompt (the launch's, or a script's
 //! `UserPromptSubmit`) in a conversation that has had no `SessionStart` fires one first. A
 //! `UserPromptSubmit` starts a turn when none runs and else steers the running one; `Stop`
@@ -21,7 +25,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use moa_testkit::fake::{hang, in_temp, load_script, run_hook, wait_for_file};
-use moa_testkit::{FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep};
+use moa_testkit::{FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep};
 use serde_json::{Map, Value, json};
 
 /// One hook command of a `-c hooks.<Event>`.
@@ -38,12 +42,16 @@ struct Args {
     /// The hooks of each event.
     hooks: HashMap<String, Vec<HookSpec>>,
     prompt: Option<String>,
+    /// The id given to `resume`, when the launch is one.
+    resume: Option<String>,
 }
 
 struct Fake {
     session_id: String,
     cwd: PathBuf,
     hooks: HashMap<String, Vec<HookSpec>>,
+    /// The conversation was resumed: its `SessionStart` says so.
+    resumed: bool,
     /// A `SessionStart` has fired for this conversation.
     started: bool,
     /// The running turn's number, while one runs.
@@ -55,6 +63,7 @@ struct Fake {
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = parse_args(&argv);
+    let resumed = args.resume.is_some();
     if let Some(dir) = &args.dir
         && let Err(e) = std::env::set_current_dir(dir)
     {
@@ -62,10 +71,20 @@ fn main() {
     }
     let cwd = std::env::current_dir().expect("cwd");
     write_launch(&cwd, &argv);
+    if let Some(id) = &args.resume
+        && is_unknown(&cwd, id)
+    {
+        die(1, &format!("ERROR: No saved session found with ID {id}."));
+    }
     let mut fake = Fake {
-        session_id: folder_id(&cwd).unwrap_or_else(|| FAKE_CODEX_FIRST_ID.into()),
+        session_id: args
+            .resume
+            .clone()
+            .or_else(|| folder_id(&cwd))
+            .unwrap_or_else(|| FAKE_CODEX_FIRST_ID.into()),
         cwd,
         hooks: args.hooks,
+        resumed,
         started: false,
         turn: None,
         turns: 0,
@@ -101,7 +120,13 @@ fn one(key: &str, value: &str) -> Map<String, Value> {
     m
 }
 
-/// Codex's flags: `--no-daemon`, `--no-alt-screen`, `--dangerously-bypass-hook-trust`,
+/// Whether a test marked `id` unknown, in `<cwd>/.fake-codex-unknown`, one id a line.
+fn is_unknown(cwd: &Path, id: &str) -> bool {
+    fs::read_to_string(cwd.join(FAKE_CODEX_UNKNOWN))
+        .is_ok_and(|text| text.lines().any(|line| line.trim() == id))
+}
+
+/// Codex's flags, after an optional first `resume <id>`: `--no-daemon`, `--no-alt-screen`, `--dangerously-bypass-hook-trust`,
 /// `-C <dir>`, `-c <key>=<value>` (repeatable), and the prompt, after `--` or alone. Any
 /// other flag exits 2; a `-c hooks.<Event>` that isn't Codex's hook shape exits 3.
 fn parse_args(argv: &[String]) -> Args {
@@ -109,8 +134,19 @@ fn parse_args(argv: &[String]) -> Args {
         dir: None,
         hooks: HashMap::new(),
         prompt: None,
+        resume: None,
     };
-    let mut rest = argv.iter();
+    let mut rest = argv.iter().peekable();
+    // A subcommand is only the first argument.
+    if rest.peek().is_some_and(|a| !a.starts_with('-')) {
+        match rest.next().map(String::as_str) {
+            Some("resume") => match rest.next() {
+                Some(id) => args.resume = Some(id.clone()),
+                None => die(2, "fake-codex: resume needs an id"),
+            },
+            _ => die(2, "fake-codex: unknown subcommand"),
+        }
+    }
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--no-daemon" | "--no-alt-screen" | "--dangerously-bypass-hook-trust" => {}
@@ -206,7 +242,8 @@ impl Fake {
     /// had its `SessionStart`, and runs the event's hooks, if the launch gave it any.
     fn fire(&mut self, event: &str, fields: Map<String, Value>) {
         if event == "UserPromptSubmit" && !self.started {
-            self.fire("SessionStart", one("source", "startup"));
+            let source = if self.resumed { "resume" } else { "startup" };
+            self.fire("SessionStart", one("source", source));
         }
         if event == "SessionStart" {
             self.started = true;
