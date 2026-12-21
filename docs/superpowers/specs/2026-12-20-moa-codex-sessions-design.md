@@ -809,6 +809,17 @@ Where a Codex session is still not like a Claude one, after this design:
   brought back with `moactl resume <id>`.
 - **A quit looks like sleep.** Codex can't say whether it quit or crashed, so a `/quit`
   leaves the session asleep, not ended.
+- **A tab killed with tmux's own commands stays live until moa restarts.** moa hears of a
+  tab's end when the program in it exits. A `tmux kill-window` typed by hand ends the tab
+  with no such report, and Codex sends nothing on its way out, so the session keeps its last
+  state until the daemon next starts and reconciles (found by slice 1's end-to-end tests).
+  Every way moa itself closes a tab marks the session, and Claude is covered by the
+  SessionEnd it sends on hangup. Step 2's reconcile work should treat a bound tab that a
+  refresh no longer lists as gone.
+- **An interrupt after an unseen turn end reads "done", with the why "interrupted".** Esc
+  leaves the last turn's end time alone, so a tab the user hasn't looked at since that end
+  still shows it. A user who presses Esc is in the tab, which marks it seen, so this needs a
+  second terminal to reach.
 - **The question state has edges.** A question the user dismisses without answering shows
   until their next message. Plan mode's "Implement this plan?" has no event and shows as
   finished with a blank message. A subagent's question is unseen.
