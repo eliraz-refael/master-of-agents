@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, TmuxIn, TmuxToken, handle_checked};
+use moa_core::effect::{Effect, Input, handle_checked};
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{Activity, Lifecycle, PaneAgent, Trust};
@@ -145,19 +145,6 @@ fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
     r.listed(&lines, &[])
 }
 
-/// tmux says the launch's tab is `%9`.
-fn bound(r: &mut Rig) -> Vec<Effect> {
-    feed(
-        &r.b,
-        &mut r.st,
-        TmuxIn::Replies {
-            conn: 1,
-            token: TmuxToken::Open(id(D)),
-            results: vec![Ok(vec!["P %9 4242".into()])],
-        },
-    )
-}
-
 /// The one `new-window` in `fx`.
 fn window(fx: &[Effect]) -> &Cmd {
     let (session, cmds) = the_open(fx);
@@ -229,7 +216,7 @@ fn a_sleeping_codex_session_resumes_on_its_conversation() {
     assert_eq!(s.cwd.as_deref(), Some(folder.as_str()));
 
     // The tab comes up: the reply names the folder.
-    let fx = bound(&mut r);
+    let fx = bound(&r.b, &mut r.st, id(D), "%9");
     let answers = replies(&fx);
     let [(_, Ok(done))] = answers.as_slice() else {
         panic!("{answers:?}")
@@ -239,6 +226,27 @@ fn a_sleeping_codex_session_resumes_on_its_conversation() {
         display_state(r.session(D), r.b.now().wall),
         (DisplayState::Idle, "not started yet".to_string())
     );
+}
+
+#[test]
+fn a_resume_runs_in_the_folder_the_session_began_in() {
+    let mut w = world(false);
+    let elsewhere = w.b.home.join("work/elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let began = cwd(&w.b, D);
+    w.snap.sessions.last_mut().unwrap().cwd = Some(elsewhere.display().to_string());
+    let mut r = ready(w, |_| {});
+    let fx = launched(&mut r, resume_d(), &[]);
+    let argv = window(&fx).argv();
+    assert_eq!(
+        argv[argv.iter().position(|a| a == "-c").unwrap() + 1],
+        began
+    );
+    let saved = changes(&fx);
+    let Some(Change::Session(s)) = saved.first() else {
+        panic!("{saved:?}")
+    };
+    assert_eq!(s.cwd.as_deref(), Some(began.as_str()));
 }
 
 #[test]
@@ -280,7 +288,7 @@ fn a_codex_session_with_no_conversation_resumes_fresh() {
 fn a_resume_shows_the_trust_need() {
     let mut r = ready(world(false), |d| d.codex_trust = |_, _| Trust::NoEntry);
     launched(&mut r, resume_d(), &[]);
-    bound(&mut r);
+    bound(&r.b, &mut r.st, id(D), "%9");
     assert_eq!(
         display_state(r.session(D), r.b.now().wall),
         (DisplayState::Waiting, TRUST_NEED.to_string())
@@ -291,7 +299,7 @@ fn a_resume_shows_the_trust_need() {
 fn the_first_event_after_a_resume_is_the_same_conversation() {
     let mut r = ready(world(false), |_| {});
     launched(&mut r, resume_d(), &[]);
-    bound(&mut r);
+    bound(&r.b, &mut r.st, id(D), "%9");
     let hook = codex_hook(
         &r.b,
         id(D),
@@ -326,14 +334,14 @@ fn a_name_in_another_codex_accounts_folder_refuses() {
     let fx = launched(&mut r, resume_d(), &[]);
     assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
     // (The checks run again when the tabs are listed: each time the same.)
-    assert!(looked().iter().all(|s| s == ".codex-c"), "{:?}", looked());
+    assert_eq!(looked(), [".codex-c", ".codex-c"]);
 
     // Neither has it (Codex may be moving its layout): it launches.
     let mut r = ready(world(true), |_| {});
     found_in(&[]);
     let fx = launched(&mut r, resume_d(), &[]);
     assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
-    assert_eq!(looked()[..2], [".codex-c", ".codex-d"]);
+    assert_eq!(looked(), [".codex-c", ".codex-d", ".codex-c", ".codex-d"]);
 
     // One Codex account: nothing is listed at all, though the name is nowhere.
     let mut r = ready(world(false), |_| {});
@@ -418,14 +426,7 @@ fn a_restart_resumes_codex_under_moa() {
     let lines = [abc(&r.b), vec![adopted(4, &tag(D), &cwd(&r.b, D))]].concat();
     let fx = r.listed(&lines, &[]);
     // The old tab is killed, then the resume launches.
-    let sent: Vec<&Cmd> = fx
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let sent = sent(&fx);
     let kill = sent
         .iter()
         .position(|c| c.line() == "kill-pane -t %4")
@@ -433,7 +434,7 @@ fn a_restart_resumes_codex_under_moa() {
     let open = sent.iter().position(|c| c.name() == "new-window").unwrap();
     assert!(kill < open, "{sent:?}");
     assert_eq!(sent[open].line(), resume_line(&r.b, ""));
-    let fx = bound(&mut r);
+    let fx = bound(&r.b, &mut r.st, id(D), "%9");
     let answers = replies(&fx);
     let [(_, Ok(done))] = answers.as_slice() else {
         panic!("{answers:?}")

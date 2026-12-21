@@ -383,3 +383,27 @@ pub fn refusal(fx: &[Effect]) -> String {
         other => panic!("one refusal, got {other:?}"),
     }
 }
+
+/// Every tmux command sent, untokened or not.
+pub fn sent(fx: &[Effect]) -> Vec<&Cmd> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// tmux says the launch of session `id` opened tab `pane`.
+pub fn bound(b: &TypicalBrain, st: &mut State, id: SessionId, pane: &str) -> Vec<Effect> {
+    feed(
+        b,
+        st,
+        TmuxIn::Replies {
+            conn: 1,
+            token: TmuxToken::Open(id),
+            results: vec![Ok(vec![format!("P {pane} 4242")])],
+        },
+    )
+}

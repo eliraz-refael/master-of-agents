@@ -49,18 +49,6 @@ fn open_bg(b: &TypicalBrain, st: &mut State, req: u64) -> SessionId {
     the_open(&send(b, st, req, op)).0
 }
 
-fn bound(b: &TypicalBrain, st: &mut State, id: SessionId, pane: &str) -> Vec<Effect> {
-    feed(
-        b,
-        st,
-        TmuxIn::Replies {
-            conn: 1,
-            token: TmuxToken::Open(id),
-            results: vec![Ok(vec![format!("P {pane} 4242")])],
-        },
-    )
-}
-
 /// `focus q` as request `req` on connection `conn`.
 fn focus_from(b: &TypicalBrain, st: &mut State, conn: u64, req: u64, q: &str) -> Vec<Effect> {
     handle_checked(
