@@ -203,6 +203,10 @@ pub(crate) fn run(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
         Link::Up { conn, .. } if tmux.topology.users_attached() && ms > 0 => conn,
         _ => {
             let t = &mut tmux.toast;
+            // The day's draft nobody could be told of is still to tell, once someone can.
+            if news.iter().chain(&t.pending).any(|(_, k)| *k == DAY_KEY) {
+                t.day_told = None;
+            }
             t.pending.clear();
             t.fired = false;
             if t.armed.take().is_some() {

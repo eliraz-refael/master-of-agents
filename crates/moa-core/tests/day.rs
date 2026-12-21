@@ -20,7 +20,7 @@ use moa_core::model::HistoryKind;
 use moa_core::model::{
     Accepted, DayPlan, Draft, Offer, PlanLine, PlanStatus, ProjectId, Task, TaskId, TaskStatus,
 };
-use moa_core::op::{ConnId, Done, NoParams, OfferSpec, Op, OpError, PlanLineSpec, ReqId};
+use moa_core::op::{ConnId, Done, NoParams, OfferSpec, Op, OpError, PlanLineSpec, ReqId, TaskSet};
 use moa_core::publish::Topic;
 use moa_core::state::{CallerInfo, State};
 use moa_core::time::start_of_next_day;
@@ -1503,4 +1503,114 @@ fn a_draft_in_a_slash_plan_turn_is_a_change() {
         draft_op(&[(2, "a")], &[], None),
     );
     assert_eq!(text(&answer), "a change to today's plan is ready: 1 line");
+}
+
+// ---------- the parked thing across a change and a re-apply ----------
+
+/// Today's plan accepted with the parked offer of [`shown`] (task 4, a stalled one) at `ms`.
+fn accepted_with_the_offer(ms: i64) -> World {
+    let mut w = draft_world();
+    assert_eq!(ms, w.t(MIN));
+    accept(&mut w, ms, &[1], true).0.unwrap();
+    assert!(record(&w).accepted.unwrap().offer_added);
+    w
+}
+
+#[test]
+fn a_redraft_keeps_the_offer_the_plan_was_accepted_with() {
+    let mut w = draft_world();
+    let ms = w.t(MIN);
+    accept(&mut w, ms, &[1], true).0.unwrap();
+    w.prompt(ms + MIN, "swap line 1 for Kiln data");
+    // Task 4's new step moved it, so it hasn't stalled; the plan it was added by keeps it.
+    let (answer, fx) = ask(
+        &mut w,
+        ms + 2 * MIN,
+        moa_caller(),
+        draft_op(
+            &[(2, "Check the import")],
+            &[],
+            Some(offer(4, "pick the domain")),
+        ),
+    );
+    assert_eq!(
+        text(&answer),
+        "a change to today's plan is ready: 1 line, a parked offer"
+    );
+    let change = saved(&fx).pop().unwrap().draft.unwrap();
+    assert_eq!(change.offer.map(|o| o.task), Some(TaskId(4)));
+
+    // Another fresh offer is still held to the rules.
+    let (answer, fx) = ask(
+        &mut w,
+        ms + 3 * MIN,
+        moa_caller(),
+        draft_op(&[(2, "Check the import")], &[], Some(offer(1, "start it"))),
+    );
+    assert_eq!(
+        text(&answer),
+        "a change to today's plan is ready: 1 line; the parked offer was dropped: \
+         task #1 hasn't stalled"
+    );
+    assert_eq!(saved(&fx).pop().unwrap().draft.unwrap().offer, None);
+}
+
+#[test]
+fn reapplying_after_the_step_is_done_adds_no_second_step() {
+    let done = |w: &mut World, ms: i64, id: i64| {
+        let set = TaskSet {
+            id,
+            status: Some("done".into()),
+            ..TaskSet::default()
+        };
+        ask(w, ms, user(), Op::TaskSet(set)).0.unwrap();
+    };
+    let ms = draft_world().t(MIN);
+
+    // The parent is still open: the finished step stays the step.
+    let mut w = accepted_with_the_offer(ms);
+    let step = record(&w).accepted.unwrap().step.expect("a step");
+    done(&mut w, ms + MIN, step.0);
+    assert!(
+        w.st.tasks()
+            .any(|t| t.id == TaskId(4) && t.status.is_open())
+    );
+    let before = steps_of(&w, 4).len();
+    let (answer, _) = accept(&mut w, ms + 2 * MIN, &[1, 3], true);
+    assert_eq!(
+        text(&answer),
+        "today's plan is set: 2 lines and a parked thing"
+    );
+    assert_eq!(steps_of(&w, 4).len(), before, "no new task");
+    assert_eq!(record(&w).accepted.unwrap().step, Some(step));
+
+    // The parent closed with it: the step is kept as it is.
+    let mut w = accepted_with_the_offer(ms);
+    let step = record(&w).accepted.unwrap().step.expect("a step");
+    done(&mut w, ms + MIN, 4);
+    let (answer, _) = accept(&mut w, ms + 2 * MIN, &[1, 3], true);
+    assert_eq!(
+        text(&answer),
+        "today's plan is set: 2 lines and a parked thing"
+    );
+    assert_eq!(record(&w).accepted.unwrap().step, Some(step));
+}
+
+#[test]
+fn the_offer_taken_off_and_added_back_reuses_its_step() {
+    let ms = draft_world().t(MIN);
+    let mut w = accepted_with_the_offer(ms);
+    let step = record(&w).accepted.unwrap().step.expect("a step");
+    accept(&mut w, ms + MIN, &[1], false).0.unwrap();
+    assert_eq!(record(&w).accepted.unwrap().step, None);
+    accept(&mut w, ms + 2 * MIN, &[1], true).0.unwrap();
+
+    let own: Vec<Task> = steps_of(&w, 4)
+        .into_iter()
+        .filter(|t| t.title == "pick the domain")
+        .collect();
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(own[0].id, step);
+    assert_eq!(own[0].today, Some(w.today()));
+    assert_eq!(record(&w).accepted.unwrap().step, Some(step));
 }

@@ -189,11 +189,8 @@ fn the_opening_drafts_and_ctrl_a_y_starts_the_day() {
     ));
 
     r.panel_shows(&["☀ moa drafted your day", "⏎ or p opens it"]);
-    assert!(
-        r.term.wait_for_text("Ctrl-a y", SHOWS),
-        "the toast never showed\n{}",
-        what_happened(&r.tb, &r.term)
-    );
+    // The whole toast, as the screen draws it (the output stream has styling between words).
+    r.screen_shows(&["moa drafted your day · Ctrl-a y"]);
 
     r.popup_opens(&[
         "moa's draft:",
@@ -202,8 +199,6 @@ fn the_opening_drafts_and_ctrl_a_y_starts_the_day() {
         "Check the import",
         "it finished overnight",
     ]);
-    // What the user sees with the popup over the cockpit, for the look of it.
-    println!("{}", screen_text(&r.term));
 
     r.term.press(b"2");
     r.screen_shows(&["Try the new popup", "merged yesterday"]);

@@ -419,8 +419,10 @@ fn mark(
 }
 
 /// The offer's first step, marked for today: the one the last Enter added when it is still
-/// there, open and under the offer's task; else a new one under the task, when the task is
-/// open and in a project. A step the last Enter added and this one doesn't keep is let go.
+/// there and under the offer's task (one closed since stays the step, as it is); else an open
+/// step of the task with the offer's words (one an earlier Enter added and a later one took
+/// off); else a new one under the task, when the task is open and in a project. A step the
+/// last Enter added and this one doesn't keep is let go.
 fn parked_step(
     state: &mut State,
     tx: &mut Tx,
@@ -430,18 +432,25 @@ fn parked_step(
     old: Option<TaskId>,
     failed: &mut Vec<String>,
 ) -> Option<TaskId> {
-    let reusable = old.filter(|id| {
+    let kept = old.filter(|id| {
         state
             .tasks
             .get(id)
-            .is_some_and(|t| t.status.is_open() && t.parent_id == Some(o.task))
+            .is_some_and(|t| t.parent_id == Some(o.task))
     });
+    let reusable = kept.or_else(|| {
+        state
+            .steps_of(o.task)
+            .iter()
+            .find(|t| t.status.is_open() && t.title == o.step)
+            .map(|t| t.id)
+    });
+    if let Some(id) = old.filter(|id| Some(*id) != reusable) {
+        mark(state, tx, now, today, id, false, failed);
+    }
     if let Some(id) = reusable {
         mark(state, tx, now, today, id, true, failed);
         return Some(id);
-    }
-    if let Some(id) = old {
-        mark(state, tx, now, today, id, false, failed);
     }
     let parent = state.tasks.get(&o.task).filter(|t| t.status.is_open())?;
     let project = state.projects.get(&parent.project_id?)?.name.clone();

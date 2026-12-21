@@ -104,17 +104,19 @@ pub fn face(data: &Data, today: Date) -> Face<'_> {
     }
 }
 
-/// Makes the slots again when the row's draft is not the one they came from; the same row
-/// again (a reconnect's snapshot) changes nothing. A draft's slots are its lines; an
-/// accepted plan's are its lines, then empty ones up to the lines moa drafted. Swaps made
-/// under a draft moa replaced are dropped, and the last line says so.
+/// Makes the slots again when the row's draft is not the one they came from, or while the
+/// user has changed nothing and no request is out (so the tasks arriving after the row
+/// correct them); the same row again (a reconnect's snapshot) keeps the user's swaps. A
+/// draft's slots are its lines; an accepted plan's are its lines, then empty ones up to the
+/// lines moa drafted. Swaps made under a draft moa replaced are dropped, and the last line
+/// says so.
 pub fn sync(form: &mut Form, data: &Data, today: Date) {
     let shown = match face(data, today) {
         Face::Plan(shown) => Some(shown),
         _ => None,
     };
     let key = shown.as_ref().map(|s| (today, s.base.at));
-    if key == form.from {
+    if key == form.from && (form.changed || form.busy) {
         return;
     }
     let dropped = form.changed && key.is_some_and(|(day, _)| form.from.is_some_and(|f| f.0 == day));
@@ -125,17 +127,34 @@ pub fn sync(form: &mut Form, data: &Data, today: Date) {
         form.offer = false;
         return;
     };
+    // A line or a parked step taken off today since (the plan panel's `o`): Enter doesn't
+    // put it back.
+    let off = |id: &TaskId| {
+        (data.tasks.get(id)).is_some_and(|t| t.status.is_open() && t.today != Some(today))
+    };
     form.slots = match shown.kept {
         None => shown.base.lines.iter().map(|l| Some(l.task)).collect(),
         Some(a) => {
-            let mut slots: Vec<Option<TaskId>> = a.lines.iter().copied().map(Some).collect();
+            let mut slots: Vec<Option<TaskId>> = a
+                .lines
+                .iter()
+                .map(|id| Some(*id).filter(|id| !off(id)))
+                .collect();
             if slots.len() < shown.base.lines.len() {
                 slots.resize(shown.base.lines.len(), None);
             }
             slots
         }
     };
-    form.offer = shown.kept.is_some_and(|a| a.offer_added);
+    // A change that still offers the task the plan was accepted with keeps it added.
+    let offered = shown.base.offer.as_ref().map(|o| o.task);
+    form.offer = today_row(data, today)
+        .and_then(|r| r.plan.as_ref()?.accepted.as_ref())
+        .is_some_and(|a| {
+            a.offer_added
+                && a.drafted.offer.as_ref().map(|o| o.task) == offered
+                && !a.step.as_ref().is_some_and(off)
+        });
     if dropped {
         form.said = Some(REDRAFTED.to_string());
     }

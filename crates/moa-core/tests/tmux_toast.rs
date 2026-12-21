@@ -909,3 +909,32 @@ fn a_day_toast_merged_with_another_names_the_inbox() {
     assert_eq!(toasts(&fx), [day_shown("2 things need you", INBOX_KEY)]);
     assert!(day_shown("2 things need you", INBOX_KEY).contains("Ctrl-a i"));
 }
+
+/// The tmux lists `t` arrive `ms` after the brain's now.
+fn lists_at(b: &TypicalBrain, st: &mut State, ms: i64, t: TmuxIn) -> Vec<Effect> {
+    handle_checked(st, Input::Tmux(t), b_later(b, ms))
+}
+
+#[test]
+fn a_draft_ready_with_nobody_attached_toasts_when_someone_attaches() {
+    let (b, mut st) = day_world(vec![]);
+    // The user's terminal goes away: only moa's own control client is left.
+    lists_at(&b, &mut st, 500, lists(AWAY, CONTROL_ONLY));
+    let fx = draft_at(&b, &mut st, 1_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire_at(&b, &mut st, 2_000)).is_empty());
+
+    // Someone attaches: the draft is told now, once.
+    let fx = lists_at(&b, &mut st, 3_000, lists(AWAY, USER));
+    assert_eq!(toast_timers(&fx), [b_later(&b, 4_000).wall]);
+    let fx = fire_at(&b, &mut st, 4_000);
+    assert_eq!(toasts(&fx), [day_shown("moa drafted your day", DAY_KEY)]);
+    assert!(toasts(&fire_at(&b, &mut st, 5_000)).is_empty());
+    let fx = lists_at(&b, &mut st, 6_000, lists(AWAY, USER));
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+
+    // Still once a day: another draft the same day doesn't toast again.
+    let fx = draft_at(&b, &mut st, 10_000);
+    assert!(toast_timers(&fx).is_empty(), "{fx:?}");
+    assert!(toasts(&fire_at(&b, &mut st, 11_000)).is_empty());
+}

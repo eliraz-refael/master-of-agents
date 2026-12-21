@@ -120,8 +120,18 @@ pub(crate) fn declined_yesterday(state: &State, today: Date) -> Option<TaskId> {
     .map(|o| o.task)
 }
 
+/// Today's accepted plan added the parked offer of task `id`: its step moved the task, so it
+/// no longer counts as stalled, and a change to the plan may still carry the offer.
+fn added_today(state: &State, today: Date, id: TaskId) -> bool {
+    state
+        .day_plan(today)
+        .and_then(|p| p.accepted.as_ref())
+        .is_some_and(|a| a.offer_added && a.drafted.offer.as_ref().is_some_and(|o| o.task == id))
+}
+
 /// Why `offer` can't be kept, the first of: no first step, too long a step, a step of a
 /// task, no project, not stalled, declined yesterday. The task is there and open already.
+/// The offer today's plan was accepted with is neither unstalled nor declined.
 pub(crate) fn offer_dropped(
     state: &State,
     now: &Now,
@@ -139,6 +149,8 @@ pub(crate) fn offer_dropped(
         format!("task #{id} is a step")
     } else if task.project_id.is_none() {
         format!("task #{id} has no project")
+    } else if added_today(state, today, id) {
+        return None;
     } else if stalled::stalled_days(task, state.last_movement(task), now).is_none() {
         format!("task #{id} hasn't stalled")
     } else if declined_yesterday(state, today) == Some(id) {

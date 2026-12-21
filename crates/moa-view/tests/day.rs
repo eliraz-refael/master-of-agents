@@ -4,7 +4,7 @@
 
 use jiff::ToSpan;
 use moa_core::day::{DayRow, DayState};
-use moa_core::model::{Draft, TaskId};
+use moa_core::model::{Draft, TaskId, TaskStatus};
 use moa_core::op::{Done, Op};
 use moa_core::panel::View;
 use moa_core::publish::Topic;
@@ -706,4 +706,108 @@ fn the_reasons_line_up_in_a_column() {
     // ` 1 ` is 3 cells and the title 24.
     let cols: Vec<_> = lines[1..4].iter().map(reason_column).collect();
     assert_eq!(cols, [Some(27 + 2); 3], "{:?}", texts(&lines));
+}
+
+// ---------- a change that keeps the offer, lines taken off, and tasks that arrive late ----------
+
+/// The accepted popup's data with task `id` no longer marked for today (the plan panel's `o`).
+fn unmark(data: &mut Data, id: i64) {
+    data.tasks.get_mut(&TaskId(id)).expect("a task").today = None;
+    data.touch();
+}
+
+/// What Enter sends over the accepted plan the fixture made (its draft's moment is `now`).
+fn op_apply(t: &T, lines: &[i64], offer: bool) -> Op {
+    Op::PlanAccept {
+        day: "2026-11-13".into(),
+        seen: t.ctx.now.0,
+        lines: lines.to_vec(),
+        offer,
+    }
+}
+
+#[test]
+fn a_change_that_keeps_the_offer_starts_it_ticked() {
+    let change = |t: &mut T, offer: Option<(i64, &str)>| {
+        let at = t.ctx.now.0 + 5000;
+        t.row(|r| {
+            r.change = true;
+            let plan = r.plan.as_mut().unwrap();
+            let mut change = plan.accepted.as_ref().unwrap().drafted.clone();
+            change.at.0 = at;
+            change.lines.truncate(2);
+            change.offer = offer.map(|(task, step)| moa_core::model::Offer {
+                task: TaskId(task),
+                step: step.into(),
+            });
+            plan.draft = Some(change);
+        });
+    };
+    // The same task offered again: it stays added, with no `a`.
+    let mut t = T::accepted();
+    change(&mut t, Some((5, "ask for the print quote, again")));
+    assert_eq!(t.chip("print quote, again"), Some("a take off".to_string()));
+    assert_eq!(t.sent(), Some(op_accept(&t, &[1, 4], true)));
+
+    // Another task offered: a different thing, not added until the user says so.
+    let mut t = T::accepted();
+    change(&mut t, Some((3, "check the review")));
+    assert_eq!(t.chip("check the review"), Some("a add".to_string()));
+    assert_eq!(t.sent(), Some(op_accept(&t, &[1, 4], false)));
+
+    // No offer in the change: nothing to add.
+    let mut t = T::accepted();
+    change(&mut t, None);
+    assert_eq!(t.sent(), Some(op_accept(&t, &[1, 4], false)));
+}
+
+#[test]
+fn a_line_taken_off_today_stays_off() {
+    // Task 2 was taken off today since the plan was accepted: its slot is empty.
+    let (mut data, ctx) = lantern();
+    accepted(&mut data, &ctx);
+    unmark(&mut data, 2);
+    let mut t = T::with(data, ctx);
+    assert_eq!(t.body()[2], " 2 —");
+    assert_eq!(t.body()[1], " 1 Fix the login loop  it loops on login");
+    assert_eq!(t.sent(), Some(op_apply(&t, &[1], true)));
+
+    // A line whose task is closed still shows ticked and is still sent.
+    let (mut data, ctx) = lantern();
+    accepted(&mut data, &ctx);
+    data.tasks.get_mut(&TaskId(2)).unwrap().status = TaskStatus::Done;
+    unmark(&mut data, 2);
+    let mut t = T::with(data, ctx);
+    assert_eq!(t.body()[2], " ✓ Write the README");
+    assert_eq!(t.sent(), Some(op_apply(&t, &[1, 2], true)));
+
+    // The parked step taken off: the offer starts unticked.
+    let (mut data, ctx) = lantern();
+    accepted(&mut data, &ctx);
+    unmark(&mut data, 9);
+    let mut t = T::with(data, ctx);
+    assert_eq!(t.chip("Kite: 20 min"), Some("a add".to_string()));
+    assert_eq!(t.sent(), Some(op_apply(&t, &[1, 2], false)));
+}
+
+#[test]
+fn slots_follow_tasks_that_arrive_after_the_row() {
+    let (mut data, ctx) = lantern();
+    accepted(&mut data, &ctx);
+    let mut tasks = std::mem::take(&mut data.tasks);
+    data.touch();
+    let mut t = T::with(data, ctx);
+    // The row came first: the slots are the plan's lines, with no tasks to say otherwise.
+    assert_eq!(t.sent(), Some(op_apply(&t, &[1, 2], true)));
+    t.panel.forget_replies();
+
+    // The tasks arrive, task 2 and the parked step no longer marked today.
+    for id in [2, 9] {
+        tasks.get_mut(&TaskId(id)).unwrap().today = None;
+    }
+    t.data.tasks = tasks;
+    t.data.touch();
+    assert_eq!(t.body()[2], " 2 —");
+    assert_eq!(t.chip("Kite: 20 min"), Some("a add".to_string()));
+    assert_eq!(t.sent(), Some(op_apply(&t, &[1], false)));
 }
