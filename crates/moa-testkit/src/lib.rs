@@ -1,6 +1,7 @@
 //! Test support for moa: a throwaway tmux server in an isolated home and environment.
 
 pub mod brain;
+pub mod fake;
 mod git;
 pub mod recording;
 mod sandbox;
@@ -83,6 +84,11 @@ pub fn test_bin(name: &str) -> PathBuf {
 /// The path of the `fake-claude` binary.
 pub fn fake_claude() -> PathBuf {
     test_bin("fake-claude")
+}
+
+/// The path of the `fake-codex` binary.
+pub fn fake_codex() -> PathBuf {
+    test_bin("fake-codex")
 }
 
 /// The path of the `stub-acp` binary: a scripted stand-in for moa's agent.
@@ -256,6 +262,22 @@ pub fn write_script(dir: &Path, steps: &[FakeStep]) {
         text.push('\n');
     }
     std::fs::write(dir.join(".fake-claude.jsonl"), text).expect("write fake-claude script");
+}
+
+/// What fake-codex records about how it was launched, in its folder: one JSON line.
+pub const FAKE_CODEX_LAUNCH: &str = ".fake-codex.launch";
+
+/// The conversation id fake-codex uses when its folder has no `.fake-codex.id`.
+pub const FAKE_CODEX_FIRST_ID: &str = "01b00000-0000-7000-8000-000000000001";
+
+/// Write `steps` as `<dir>/.fake-codex.jsonl`, the script fake-codex reads from its cwd.
+pub fn write_codex_script(dir: &Path, steps: &[FakeStep]) {
+    let mut text = String::new();
+    for step in steps {
+        text.push_str(&serde_json::to_string(step).expect("step json"));
+        text.push('\n');
+    }
+    std::fs::write(dir.join(".fake-codex.jsonl"), text).expect("write fake-codex script");
 }
 
 /// Writes a fake Claude transcript, `<store>/projects/<slot>/<id>.jsonl`, one JSON line per

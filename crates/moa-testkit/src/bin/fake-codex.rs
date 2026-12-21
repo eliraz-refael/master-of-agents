@@ -1,0 +1,296 @@
+//! A stand-in for the `codex` binary, as Codex CLI 0.179.0 behaved in the recorded
+//! experiment. It takes Codex's flags, among them the hooks given on the command line as
+//! `-c hooks.<Event>=<toml>`, records how it was launched, and fires scripted hook events by
+//! running each hook command the way Codex does: `/bin/sh -c <command>`, the payload on
+//! stdin, the process's environment, killed at its `timeout`. It waits for each hook, `async`
+//! or not, before the next step, so a test's order holds. A hook's failure never fails it.
+//!
+//! Nothing fires before the first prompt. A prompt (the launch's, or a script's
+//! `UserPromptSubmit`) in a conversation that has had no `SessionStart` fires one first. A
+//! `UserPromptSubmit` starts a turn when none runs and else steers the running one; `Stop`
+//! and `Interrupt` end it; any other event carries the running turn, or a fresh one. The
+//! script is `<cwd>/.fake-codex.jsonl` (`FAKE_CODEX_SCRIPT` overrides it); with none, it
+//! fires nothing and hangs, as a Codex tab idles before its first prompt. It writes only
+//! inside the temp dir, and never reads or writes `~/.codex`.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use moa_testkit::fake::{in_temp, load_script, run_hook};
+use moa_testkit::{FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep};
+use serde_json::{Map, Value, json};
+
+/// One hook command of a `-c hooks.<Event>`.
+struct HookSpec {
+    command: String,
+    /// In seconds, as Codex reads it.
+    timeout: Option<Duration>,
+}
+
+/// What fake-codex reads from its arguments.
+struct Args {
+    /// `-C`'s folder.
+    dir: Option<PathBuf>,
+    /// The hooks of each event.
+    hooks: HashMap<String, Vec<HookSpec>>,
+    prompt: Option<String>,
+}
+
+struct Fake {
+    session_id: String,
+    cwd: PathBuf,
+    hooks: HashMap<String, Vec<HookSpec>>,
+    /// A `SessionStart` has fired for this conversation.
+    started: bool,
+    /// The running turn's number, while one runs.
+    turn: Option<u32>,
+    /// How many turns have started.
+    turns: u32,
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = parse_args(&argv);
+    if let Some(dir) = &args.dir
+        && let Err(e) = std::env::set_current_dir(dir)
+    {
+        die(2, &format!("fake-codex: bad -C: {e}"));
+    }
+    let cwd = std::env::current_dir().expect("cwd");
+    write_launch(&cwd, &argv);
+    let mut fake = Fake {
+        session_id: folder_id(&cwd).unwrap_or_else(|| FAKE_CODEX_FIRST_ID.into()),
+        cwd,
+        hooks: args.hooks,
+        started: false,
+        turn: None,
+        turns: 0,
+    };
+    if let Some(prompt) = args.prompt {
+        fake.fire("UserPromptSubmit", one("prompt", &prompt));
+    }
+    for step in load_script("FAKE_CODEX_SCRIPT", ".fake-codex.jsonl").unwrap_or_default() {
+        match step {
+            FakeStep::Hook { event, fields } => fake.fire(&event, fields),
+            FakeStep::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            FakeStep::Wait { file } => {
+                while !fake.cwd.join(&file).exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            // moa subscribes no SessionEnd, so a clean exit fires nothing.
+            FakeStep::Exit => std::process::exit(0),
+            FakeStep::Die => std::process::exit(1),
+            FakeStep::Hang => hang(),
+            FakeStep::Answer { .. } => panic!("fake-codex doesn't do Answer"),
+            FakeStep::Run { .. } => panic!("fake-codex doesn't do Run"),
+            FakeStep::Clear => panic!("fake-codex doesn't do Clear"),
+        }
+    }
+    hang()
+}
+
+fn hang() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+fn die(code: i32, message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(code)
+}
+
+fn one(key: &str, value: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert(key.into(), Value::String(value.into()));
+    m
+}
+
+/// Codex's flags: `--no-daemon`, `--no-alt-screen`, `--dangerously-bypass-hook-trust`,
+/// `-C <dir>`, `-c <key>=<value>` (repeatable), and the prompt, after `--` or alone. Any
+/// other flag exits 2; a `-c hooks.<Event>` that isn't Codex's hook shape exits 3.
+fn parse_args(argv: &[String]) -> Args {
+    let mut args = Args {
+        dir: None,
+        hooks: HashMap::new(),
+        prompt: None,
+    };
+    let mut rest = argv.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--no-daemon" | "--no-alt-screen" | "--dangerously-bypass-hook-trust" => {}
+            "-C" => match rest.next() {
+                Some(dir) => args.dir = Some(PathBuf::from(dir)),
+                None => die(2, "fake-codex: -C needs a folder"),
+            },
+            "-c" => match rest.next() {
+                Some(setting) => set(&mut args, setting),
+                None => die(2, "fake-codex: -c needs a setting"),
+            },
+            "--" => {
+                args.prompt = rest.next().cloned();
+                break;
+            }
+            _ if arg.starts_with('-') => die(2, "fake-codex: unknown flag"),
+            _ => args.prompt = Some(arg.clone()),
+        }
+    }
+    args
+}
+
+/// One `-c <key>=<value>`: a `hooks.<Event>` is read; any other key is kept and ignored.
+fn set(args: &mut Args, setting: &str) {
+    let Some((key, value)) = setting.split_once('=') else {
+        return;
+    };
+    let Some(event) = key.strip_prefix("hooks.") else {
+        return;
+    };
+    match hooks_of(value) {
+        Some(hooks) => args.hooks.entry(event.into()).or_default().extend(hooks),
+        None => die(3, &format!("fake-codex: bad -c hooks.{event}")),
+    }
+}
+
+/// The hooks in `[{hooks=[{type="command",command=<string>,…}]}]` (TOML, as `-c` takes
+/// it), or `None` when `value` isn't that.
+fn hooks_of(value: &str) -> Option<Vec<HookSpec>> {
+    let parsed: toml::Table = toml::from_str(&format!("v = {value}")).ok()?;
+    let mut hooks = Vec::new();
+    for entry in parsed.get("v")?.as_array()? {
+        for hook in entry.get("hooks")?.as_array()? {
+            if hook.get("type")?.as_str()? != "command" {
+                return None;
+            }
+            let timeout = hook.get("timeout").and_then(|t| {
+                t.as_float()
+                    .or_else(|| t.as_integer().map(|n| n as f64))
+                    .filter(|s| *s > 0.0)
+            });
+            hooks.push(HookSpec {
+                command: hook.get("command")?.as_str()?.to_string(),
+                timeout: timeout.map(Duration::from_secs_f64),
+            });
+        }
+    }
+    Some(hooks)
+}
+
+/// The launch record, `<cwd>/.fake-codex.launch`: one JSON line, written only inside the
+/// temp dir.
+fn write_launch(cwd: &Path, argv: &[String]) {
+    let path = cwd.join(FAKE_CODEX_LAUNCH);
+    if !in_temp(&path) {
+        return;
+    }
+    let var = |name| std::env::var(name).ok();
+    let line = json!({
+        "argv": argv,
+        "codex_home": var("CODEX_HOME"),
+        "moa_session": var("MOA_SESSION"),
+        "moa_brain": var("MOA_BRAIN"),
+    });
+    fs::write(path, format!("{line}\n")).expect("write the launch record");
+}
+
+/// The id in `<cwd>/.fake-codex.id`, trimmed, when there is one.
+fn folder_id(cwd: &Path) -> Option<String> {
+    let text = fs::read_to_string(cwd.join(".fake-codex.id")).ok()?;
+    Some(text.trim().to_string()).filter(|id| !id.is_empty())
+}
+
+/// `CODEX_HOME`, else `$HOME/.codex`: where Codex keeps its conversations.
+fn store() -> PathBuf {
+    match std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"),
+    }
+}
+
+impl Fake {
+    /// Fires `event` with a step's own `fields` over the usual payload, once a prompt has
+    /// had its `SessionStart`, and runs the event's hooks, if the launch gave it any.
+    fn fire(&mut self, event: &str, fields: Map<String, Value>) {
+        if event == "UserPromptSubmit" && !self.started {
+            self.fire("SessionStart", one("source", "startup"));
+        }
+        if event == "SessionStart" {
+            self.started = true;
+        }
+        let turn = self.turn_for(event);
+        let mut payload = Map::new();
+        payload.insert("session_id".into(), self.session_id.clone().into());
+        if let Some(n) = turn {
+            payload.insert("turn_id".into(), turn_id(n).into());
+        }
+        payload.insert("cwd".into(), self.cwd.to_string_lossy().into_owned().into());
+        payload.insert("hook_event_name".into(), event.into());
+        payload.insert("model".into(), "gpt-test".into());
+        payload.insert("permission_mode".into(), "default".into());
+        payload.insert(
+            "transcript_path".into(),
+            self.transcript().to_string_lossy().into_owned().into(),
+        );
+        payload.extend(fields);
+        let stdin = Value::Object(payload).to_string();
+        for hook in self.hooks.get(event).into_iter().flatten() {
+            let mut shell = Command::new("/bin/sh");
+            shell.arg("-c").arg(&hook.command);
+            let said = run_hook(shell, &stdin, &[], hook.timeout);
+            if event == "SessionStart" {
+                self.add_context(&said);
+            }
+        }
+    }
+
+    /// The turn `event` belongs to, and the turn state it leaves: a prompt starts a turn when
+    /// none runs and else steers it; `Stop` and `Interrupt` end it; any other event carries
+    /// the running turn, or starts one. `SessionStart` is in no turn.
+    fn turn_for(&mut self, event: &str) -> Option<u32> {
+        if event == "SessionStart" {
+            return None;
+        }
+        let n = match self.turn {
+            Some(n) => n,
+            None => {
+                self.turns += 1;
+                self.turns
+            }
+        };
+        self.turn = (!matches!(event, "Stop" | "Interrupt")).then_some(n);
+        Some(n)
+    }
+
+    /// Where Codex would keep this conversation's transcript; never written.
+    fn transcript(&self) -> PathBuf {
+        store().join("sessions/2026/01/01").join(format!(
+            "rollout-2026-01-01T09-00-00-{}.jsonl",
+            self.session_id
+        ))
+    }
+
+    /// What `SessionStart`'s hook printed, in `.fake-codex.context`, which a start makes even
+    /// when it said nothing.
+    fn add_context(&self, said: &[u8]) {
+        let path = self.cwd.join(".fake-codex.context");
+        if !in_temp(&path) {
+            return;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("context file");
+        file.write_all(said).expect("write context");
+    }
+}
+
+/// The id of turn `n`: `01b00000-0000-7000-8000-0000000000a<n>`.
+fn turn_id(n: u32) -> String {
+    format!("01b00000-0000-7000-8000-0000000000a{n}")
+}

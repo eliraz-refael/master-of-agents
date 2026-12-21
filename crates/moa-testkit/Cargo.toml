@@ -22,6 +22,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "io-std", "io-util", "process", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
+toml.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
@@ -29,6 +30,10 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 [[bin]]
 name = "fake-claude"
 path = "src/bin/fake-claude.rs"
+
+[[bin]]
+name = "fake-codex"
+path = "src/bin/fake-codex.rs"
 
 [[bin]]
 name = "stub-acp"
