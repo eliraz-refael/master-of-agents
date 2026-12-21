@@ -2,6 +2,7 @@
 //! the ops on tabs are tested against.
 #![allow(dead_code)]
 
+pub mod adopt;
 pub mod asks;
 pub mod central;
 pub mod codex;

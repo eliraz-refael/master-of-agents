@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::change::Change;
+use crate::codex;
 use crate::config::AccountName;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel};
@@ -225,11 +226,17 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
     let mut slept = 0usize;
     for s in state.sessions() {
         if bound.contains_key(&s.id) {
-            sessions.push(Session {
+            let live = Session {
                 lifecycle: Lifecycle::Live,
                 asleep_at: None,
                 location: Location::Here,
                 ..s.clone()
+            };
+            // A Codex tab of moa's own, bound late, may be asking whether to trust its
+            // folder: the need goes on the row saved here, as the session will be.
+            sessions.push(match codex::on_bind(state, &live) {
+                Some(Change::Session(trusting)) if bound[&s.id].tracked => trusting,
+                _ => live,
             });
         } else if !kept.contains(&s.id)
             && !left_alone.contains(&s.id)
