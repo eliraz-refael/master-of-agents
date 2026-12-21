@@ -17,7 +17,8 @@
 ## Global Constraints
 
 - **Claude's path is unchanged.** Every existing Claude test passes untouched: Claude's launch line, its resume checks and their sentences, its reconcile and adopt. A Claude test that has to be edited is a finding to report in the PR, not a snapshot to accept. The edits this plan expects:
-  - `crates/moa-core/tests/resume.rs::resume_refuses_a_codex_store` is replaced by the Codex resume tests of Task 3 (its sentence goes).
+  - `crates/moa-core/tests/resume.rs::resume_refuses_a_codex_store` keeps its setup (a Claude conversation recorded in a Codex account's store) and expects the kinds sentence, `acct-x isn't a Claude account, so it can't resume a Claude conversation` (Task 3).
+  - The test in `crates/moa-core/tests/codex_open.rs` that expects `moa can't resume a Codex session yet; start a new one with moactl open` is deleted: Task 3's `a_sleeping_codex_session_resumes_on_its_conversation` takes its place.
   - `crates/moa-core/tests/codex.rs::moa_never_sleeps_a_codex_session_yet` is replaced by Task 3's `moa_sleeps_an_idle_codex_session`.
 
   Any other one stops the task.
@@ -121,7 +122,7 @@
 **Files:**
 - Create: `crates/moa-agents/src/codex/rollout.rs`.
 - Modify: `crates/moa-core/src/state.rs` (`Deps`), `crates/moa-core/src/codex.rs`, `crates/moa-core/src/ops/launch.rs` (`Checked`, `check`, `resumed`, `codex_window`, `NO_CODEX_RESUME` removed), `crates/moa-core/src/sleep.rs` (the two Codex lines removed), `crates/moa-daemon/src/run.rs` and every other place that builds `Deps` (`crates/moa/src/adopt.rs`, `switch/dry.rs`, `switch/steps.rs`, `crates/moa-testkit/src/brain.rs`).
-- Test: `crates/moa-core/tests/codex_resume.rs` (new), `crates/moa-core/tests/codex.rs`, `crates/moa-core/tests/resume.rs` (the one replaced test), unit tests in `rollout.rs`.
+- Test: `crates/moa-core/tests/codex_resume.rs` (new), `crates/moa-core/tests/codex.rs`, `crates/moa-core/tests/resume.rs` and `crates/moa-core/tests/codex_open.rs` (the expected edits of Global Constraints, nothing else in them), unit tests in `rollout.rs`.
 
 **Interfaces:**
 - Produces:
@@ -146,7 +147,7 @@
   - `the_first_event_after_a_resume_is_the_same_conversation`: a `SessionStarted { Resume }` for the same id leaves one conversation and the session idle.
   - `a_name_in_another_codex_accounts_folder_refuses` (Review Focus 3): `acct-c` and `acct-d`; `codex_rollout` true only for `acct-d`'s store: the folder sentence, `resume_failed` saved, nothing launched. True for both: launched. True for neither: launched. With `acct-c` alone: launched and `codex_rollout` never called.
   - `an_unsafe_id_is_never_looked_for`: `UNSAFE_ID`, `codex_rollout` never called.
-  - `the_kinds_must_match`: a Codex conversation whose store is a Claude account's, and the reverse: each sentence.
+  - `the_kinds_must_match`: a Codex conversation whose store is a Claude account's: `acct-a isn't a Codex account, so it can't resume a Codex conversation`. The reverse is `resume.rs::resume_refuses_a_codex_store` with its new sentence.
   - `a_codex_already_running_its_conversation_refuses`: an unbound tab whose agent is Codex on `resume <id>`: `it's already running in tab %N; adopt it with moactl adopt %N`. A Claude tab naming the same id does not refuse.
   - `a_restart_resumes_codex_under_moa`: an adopted (untracked) Codex session: its old tab is killed, then the resume launch.
   - In `codex.rs`: `moa_sleeps_an_idle_codex_session` (replaces `moa_never_sleeps_a_codex_session_yet`: live, idle, heard from after its bind, off screen, past the threshold: slept at the timer, and `deadline` counts it) and `a_codex_tab_not_started_yet_is_never_slept`.
@@ -241,7 +242,7 @@
 **Files:**
 - Modify: `crates/moa/tests/codex_e2e.rs` (its rig and helpers are reused and extended; restart and sleep helpers come from `reconcile_e2e.rs` and `sleep_e2e.rs` through `tests/common`, moved there if they are local today).
 
-Each test below runs on the sandbox rig with `fake-codex` as the Codex account's launcher. A product bug a test finds is fixed in the code it belongs to, with a core test beside the fix, and reported.
+Each test below runs on the sandbox rig with `fake-codex` as the Codex account's launcher. The rig's launcher becomes a link named `codex` in the test's root that points at `fake-codex`, so the tab's process reads as Codex (argv[0]'s last part), as the real one does; slice 1's four tests pass unchanged on it. A product bug a test finds is fixed in the code it belongs to, with a core test beside the fix, and reported.
 
 - [ ] **Step 1: Write the tests.**
   - `a_codex_session_sleeps_and_comes_back_on_its_conversation`: open, one turn (conversation `C1`), `moactl sleep`, `moactl resume`: the launch record's argv has `resume`, `C1` and `tui.resume_cwd="session"`; the row reads `not started yet`; the script's next prompt makes it working; `moactl ls` shows one conversation for the session.
