@@ -245,12 +245,22 @@ pub fn listed_by(
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {
+    link_in_bin(dir, "claude", &fake_claude())
+}
+
+/// `fake-codex` under the name `codex`: the symlink `<dir>/bin/codex`, so process reads
+/// recognise it as Codex by its argv[0] (S14). Returns the symlink's path.
+pub fn fake_codex_named_codex(dir: &Path) -> PathBuf {
+    link_in_bin(dir, "codex", &fake_codex())
+}
+
+fn link_in_bin(dir: &Path, name: &str, target: &Path) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("make the bin folder");
-    let link = bin.join("claude");
+    let link = bin.join(name);
     // A second call replaces the link; a link that can't be replaced fails just below.
     let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(fake_claude(), &link).expect("link fake-claude as claude");
+    std::os::unix::fs::symlink(target, &link).expect("link the fake under its agent's name");
     link
 }
 

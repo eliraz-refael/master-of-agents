@@ -402,21 +402,15 @@ pub fn clients_become(tb: &TempBrain, want: &[&str]) {
     assert!(seen.is_some(), "clients: {:?}", user_clients(tb));
 }
 
-/// A `moactl term` tab in `dir` where the test types fake-claude (named `claude`) on
-/// conversation `conv`, as a user starts an agent by hand: `CLAUDE_CONFIG_DIR` set to
-/// `acct-a`'s store, `--resume conv`, and no moa environment, so it sends no hooks. Its
-/// script is `dir`'s. Returns the tab's `%N` once the agent has written its transcript (R34),
-/// so it is running. The root's `bin/claude` must already be fake-claude
-/// (`moa_testkit::fake_claude_named_claude`), as the launcher of a root these tests use is.
+/// A `moactl term` tab in `dir`, where `line` is typed and entered: how a user starts an agent
+/// by hand. The tab; its `%N`.
 ///
 /// The tab runs the server's `default-shell`, `/bin/sh` here ([`TempBrain::env`]), with
 /// `HOME` the root, so no developer's shell config takes part; the typed line is plain POSIX.
 #[track_caller]
-pub fn fake_shell_agent(tb: &TempBrain, dir: &Path, conv: &str) -> String {
+pub fn type_in_new_tab(tb: &TempBrain, dir: &Path, line: &str) -> String {
     let shell = tmux(tb, &["show-options", "-gv", "default-shell"]);
     assert_eq!(shell, "/bin/sh", "a terminal tab would run another shell");
-    let claude = tb.root().join("bin/claude");
-    assert!(claude.exists(), "no fake-claude named claude in the root");
     let o = run_exe(
         tb,
         &moactl(tb),
@@ -429,14 +423,28 @@ pub fn fake_shell_agent(tb: &TempBrain, dir: &Path, conv: &str) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("{data}"))
         .to_string();
+    tmux(tb, &["send-keys", "-t", &pane, "-l", line]);
+    tmux(tb, &["send-keys", "-t", &pane, "Enter"]);
+    pane
+}
+
+/// A `moactl term` tab in `dir` where the test types fake-claude (named `claude`) on
+/// conversation `conv`, as a user starts an agent by hand: `CLAUDE_CONFIG_DIR` set to
+/// `acct-a`'s store, `--resume conv`, and no moa environment, so it sends no hooks. Its
+/// script is `dir`'s. Returns the tab's `%N` once the agent has written its transcript (R34),
+/// so it is running. The root's `bin/claude` must already be fake-claude
+/// (`moa_testkit::fake_claude_named_claude`), as the launcher of a root these tests use is.
+#[track_caller]
+pub fn fake_shell_agent(tb: &TempBrain, dir: &Path, conv: &str) -> String {
+    let claude = tb.root().join("bin/claude");
+    assert!(claude.exists(), "no fake-claude named claude in the root");
     let store = tb.root().join(".claude-a");
     let line = format!(
         "CLAUDE_CONFIG_DIR='{}' '{}' --resume {conv}",
         store.display(),
         claude.display()
     );
-    tmux(tb, &["send-keys", "-t", &pane, "-l", &line]);
-    tmux(tb, &["send-keys", "-t", &pane, "Enter"]);
+    let pane = type_in_new_tab(tb, dir, &line);
     let transcript = store
         .join("projects")
         .join(moa_agents::claude::project_slot(&moa_platform::canonical(

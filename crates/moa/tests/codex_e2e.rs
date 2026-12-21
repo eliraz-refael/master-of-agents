@@ -11,8 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep, fake_claude, fake_codex, wait_for,
-    write_codex_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, fake_claude_named_claude,
+    fake_codex_named_codex, wait_for, write_codex_script, write_script,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,13 @@ use common::*;
 /// The sentences the user sees.
 const NOT_STARTED: &str = "not started yet";
 const TRUST_NEED: &str = "Codex is asking whether to trust this folder";
+const RESUME_FAILED: &str = "Codex stopped before the conversation came back: it may have no \
+    such conversation in acct-c's folder; start it fresh with moactl open";
+const NO_CONVERSATION: &str =
+    "moa can't tell which conversation that Codex runs; pass its id with --id";
+/// A conversation id a hand-started Codex runs.
+const CONV_X: &str = "01b00000-0000-7000-8000-0000000000a1";
+const CONV_Y: &str = "01b00000-0000-7000-8000-0000000000a2";
 
 /// A root with a Claude and a Codex account (the Codex one opens sessions), and `moa` on a
 /// terminal with the cockpit built.
@@ -38,9 +45,9 @@ fn codex_rig() -> Rig {
          [accounts.acct-c]\nkind = \"codex\"\nstore = \"{}\"\nlauncher = \"{}\"\n",
         work.display(),
         claude_store.display(),
-        fake_claude().display(),
+        fake_claude_named_claude(&root).display(),
         codex_store.display(),
-        fake_codex().display()
+        fake_codex_named_codex(&root).display()
     );
     let paths = tb.paths();
     fs::create_dir_all(paths.config_dir()).unwrap();
@@ -325,4 +332,323 @@ fn a_question_outlives_its_turn_and_esc_is_idle() {
         (events(&r.tb, &s.id, "turn.interrupted") == 1).then_some(())
     });
     assert!(n.is_some(), "{}", events(&r.tb, &s.id, "turn.interrupted"));
+}
+
+/// A turn, its end, and then the script waits at gate 1: the first run of a session whose
+/// conversation is [`FAKE_CODEX_FIRST_ID`], at rest ("done").
+fn one_turn_then_gate() -> Vec<FakeStep> {
+    vec![
+        prompt("tidy the notes"),
+        hook("Stop", json!({"last_assistant_message": "All tidy."})),
+        gate(1),
+        FakeStep::Hang,
+    ]
+}
+
+/// Opens a session in a trusted folder `name` with `steps`, and waits for its turn to end.
+#[track_caller]
+fn opened_and_done(r: &Rig, name: &str, steps: &[FakeStep]) -> Opened {
+    let dir = folder(r, name);
+    trust(r, &dir);
+    let s = open_codex(r, &dir, "Lamp", Some(steps));
+    let row = shows_state(r, &s.id, "done", Some("All tidy."));
+    assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
+    s
+}
+
+/// `moactl sleep <id>`, then the session shows asleep.
+#[track_caller]
+fn sleep(r: &Rig, id: &str) {
+    moactl_ok(&r.tb, &r.term, &["sleep", id]);
+    shows_state(r, id, "asleep", Some(""));
+}
+
+/// What the next run of fake-codex in `dir` records: the old record is removed first.
+fn forget_launch(dir: &Path) {
+    let _ = fs::remove_file(dir.join(FAKE_CODEX_LAUNCH));
+}
+
+/// How many sessions `moactl ls` lists for conversation `conv`.
+fn sessions_on(r: &Rig, conv: &str) -> usize {
+    let rows: Value = serde_json::from_str(&moactl_ok(&r.tb, &r.term, &["--json", "ls"])).unwrap();
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["conversation"] == conv)
+        .count()
+}
+
+/// Sleep, resume: the tab's Codex is started on the conversation it had, its flags, and no
+/// `-C`; it reads `not started yet` until its first event; and it is the same session.
+#[test]
+fn a_codex_session_sleeps_and_comes_back_on_its_conversation() {
+    let r = codex_rig();
+    let s = opened_and_done(&r, "lantern", &one_turn_then_gate());
+    sleep(&r, &s.id);
+
+    forget_launch(&s.dir);
+    write_codex_script(
+        &s.dir,
+        &[gate(2), prompt("and the shelves"), FakeStep::Hang],
+    );
+    let said = moactl_ok(&r.tb, &r.term, &["resume", &s.id]);
+    assert!(said.starts_with("resumed "), "{said}");
+
+    let launch = launch_of(&s.dir);
+    let argv = argv_of(&launch);
+    assert_eq!(&argv[..2], ["resume", FAKE_CODEX_FIRST_ID], "{argv:?}");
+    assert!(!argv.contains(&"-C"), "{argv:?}");
+    assert!(
+        argv.windows(2)
+            .any(|w| w == ["-c", "tui.resume_cwd=\"session\""]),
+        "{argv:?}"
+    );
+    assert_eq!(launch["moa_session"], s.id.as_str());
+    shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
+
+    open_gate(&s.dir, 2);
+    let row = shows_state(&r, &s.id, "working", Some("and the shelves"));
+    assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
+    assert_eq!(sessions_on(&r, FAKE_CODEX_FIRST_ID), 1);
+}
+
+/// `moactl send` to a sleeping session resumes it with the text as Codex's first prompt.
+#[test]
+fn a_send_to_a_sleeping_codex_session_resumes_it_with_the_text() {
+    let r = codex_rig();
+    let s = opened_and_done(&r, "lantern", &one_turn_then_gate());
+    sleep(&r, &s.id);
+
+    forget_launch(&s.dir);
+    write_codex_script(&s.dir, &[FakeStep::Hang]);
+    moactl_ok(&r.tb, &r.term, &["send", &s.id, "and the shelves"]);
+
+    let launch = launch_of(&s.dir);
+    let argv = argv_of(&launch);
+    assert_eq!(&argv[..2], ["resume", FAKE_CODEX_FIRST_ID], "{argv:?}");
+    assert!(argv.ends_with(&["--", "and the shelves"]), "{argv:?}");
+    let row = shows_state(&r, &s.id, "working", Some("and the shelves"));
+    assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
+}
+
+/// A session that never had a prompt has no conversation: it resumes as a fresh start.
+#[test]
+fn a_codex_session_that_never_started_resumes_fresh() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    trust(&r, &dir);
+    let s = open_codex(
+        &r,
+        &dir,
+        "Lamp",
+        Some(&[gate(1), prompt("first"), FakeStep::Hang]),
+    );
+    shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
+    launch_of(&dir);
+    sleep(&r, &s.id);
+
+    forget_launch(&dir);
+    let said = moactl_ok(&r.tb, &r.term, &["resume", &s.id]);
+    assert!(said.starts_with("resumed "), "{said}");
+    let launch = launch_of(&dir);
+    let argv = argv_of(&launch);
+    assert!(!argv.contains(&"resume"), "{argv:?}");
+    assert!(argv.contains(&"-C"), "{argv:?}");
+    assert_eq!(launch["moa_session"], s.id.as_str());
+    shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
+    open_gate(&dir, 1);
+    shows_state(&r, &s.id, "working", Some("first"));
+}
+
+/// Codex has no such conversation: its error ends the tab, the session stays asleep, and
+/// moa says what happened.
+#[test]
+fn a_resume_codex_cant_serve_says_so() {
+    let r = codex_rig();
+    let s = opened_and_done(&r, "lantern", &one_turn_then_gate());
+    sleep(&r, &s.id);
+
+    fs::write(
+        s.dir.join(FAKE_CODEX_UNKNOWN),
+        format!("{FAKE_CODEX_FIRST_ID}\n"),
+    )
+    .unwrap();
+    forget_launch(&s.dir);
+    moactl_ok(&r.tb, &r.term, &["resume", &s.id]);
+    launch_of(&s.dir);
+
+    let said = wait_for(SHOWS, || {
+        activity(&r.tb).contains(RESUME_FAILED).then_some(())
+    });
+    assert!(said.is_some(), "{}", activity(&r.tb));
+    shows_state(&r, &s.id, "asleep", Some(""));
+}
+
+/// The daemon stops and starts with the tab running: the session is still live and bound to
+/// it, and the script's next event shows.
+fn restarted_daemon_keeps(r: &Rig, s: &Opened, before: (&str, Option<&str>), after: (&str, &str)) {
+    shows_state(r, &s.id, before.0, before.1);
+    let pane = session_pane(&r.tb, &r.term, &s.id);
+    shutdown(&r.tb);
+    // Any request starts the daemon again.
+    moactl_ok(&r.tb, &r.term, &["ls"]);
+    shows_state(r, &s.id, before.0, before.1);
+    assert_eq!(session_pane(&r.tb, &r.term, &s.id), pane);
+    let row = ls_row(&r.tb, &s.id).unwrap();
+    assert_eq!(row["tracked"], true, "{row}");
+
+    open_gate(&s.dir, 1);
+    shows_state(r, &s.id, after.0, Some(after.1));
+}
+
+#[test]
+fn a_codex_tab_stays_bound_when_moas_daemon_restarts() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    trust(&r, &dir);
+    let mut steps = one_turn_then_gate();
+    steps.pop();
+    steps.extend([prompt("and the shelves"), FakeStep::Hang]);
+    let s = open_codex(&r, &dir, "Lamp", Some(&steps));
+    shows_state(&r, &s.id, "done", Some("All tidy."));
+    restarted_daemon_keeps(
+        &r,
+        &s,
+        ("done", Some("All tidy.")),
+        ("working", "and the shelves"),
+    );
+    assert_eq!(
+        ls_row(&r.tb, &s.id).unwrap()["conversation"],
+        FAKE_CODEX_FIRST_ID
+    );
+}
+
+#[test]
+fn a_codex_not_started_yet_stays_bound_when_moas_daemon_restarts() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    trust(&r, &dir);
+    let s = open_codex(
+        &r,
+        &dir,
+        "Lamp",
+        Some(&[gate(1), prompt("first"), FakeStep::Hang]),
+    );
+    launch_of(&dir);
+    restarted_daemon_keeps(&r, &s, ("idle", Some(NOT_STARTED)), ("working", "first"));
+}
+
+/// Types `line` in a new terminal tab of `dir` as a user starts a Codex by hand: no moa
+/// environment (the server's may carry one), `CODEX_HOME` acct-c's folder, and the line's
+/// arguments after the `codex` link. The tab, once its Codex has started.
+#[track_caller]
+fn codex_by_hand(r: &Rig, dir: &Path, args: &str) -> String {
+    let line = format!(
+        "env -u MOA_SESSION -u MOA_BRAIN CODEX_HOME='{}' '{}' {args}",
+        r.tb.root().join(".codex-c").display(),
+        r.tb.root().join("bin/codex").display()
+    );
+    forget_launch(dir);
+    let pane = type_in_new_tab(&r.tb, dir, &line);
+    launch_of(dir);
+    pane
+}
+
+/// `moactl args…` without the must-succeed: its output.
+fn moactl_run(r: &Rig, args: &[&str]) -> std::process::Output {
+    run_exe(&r.tb, &moactl(&r.tb), args, &[("MOA_BRAIN", B)])
+}
+
+/// A Codex typed into a tab is listed, adopted on its conversation, and restarted under moa
+/// on it; one with no conversation on its command line is refused until it is given one.
+#[test]
+fn a_codex_started_by_hand_is_adopted_and_restarted_under_moa() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    let pane = codex_by_hand(&r, &dir, &format!("resume {CONV_X}"));
+
+    let want = format!("UNTRACKED tab {pane}: acct-c in ");
+    let listed = wait_for(SHOWS, || {
+        let text = moactl_ok(&r.tb, &r.term, &["ls"]);
+        text.lines().any(|l| l.starts_with(&want)).then_some(())
+    });
+    assert!(listed.is_some(), "{}", tab_shows(&r.tb, &pane));
+    let said = moactl_ok(&r.tb, &r.term, &["adopt", &pane]);
+    assert!(
+        said.starts_with(&format!("adopted {CONV_X} (acct-c) in ")),
+        "{said}"
+    );
+
+    // A second one, started with no conversation: refused, then given its id.
+    let other = folder(&r, "kiln");
+    let bare = codex_by_hand(&r, &other, "");
+    let o = moactl_run(&r, &["adopt", &bare]);
+    assert!(!o.status.success(), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains(NO_CONVERSATION), "{}{}", out(&o), err(&o));
+    let said = moactl_ok(&r.tb, &r.term, &["adopt", &bare, "--id", CONV_Y]);
+    assert!(
+        said.starts_with(&format!("adopted {CONV_Y} (acct-c) in ")),
+        "{said}"
+    );
+
+    let rows: Value = serde_json::from_str(&moactl_ok(&r.tb, &r.term, &["--json", "ls"])).unwrap();
+    let id = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["conversation"] == CONV_X)
+        .unwrap_or_else(|| panic!("{rows}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    trust(&r, &dir);
+    forget_launch(&dir);
+    let said = moactl_ok(&r.tb, &r.term, &["restart", &id]);
+    assert!(said.starts_with("restarted "), "{said}");
+    let launch = launch_of(&dir);
+    let argv = argv_of(&launch);
+    assert_eq!(&argv[..2], ["resume", CONV_X], "{argv:?}");
+    assert!(launch["moa_session"].is_string(), "{launch}");
+    let gone = wait_for(SHOWS, || {
+        let panes = listed_panes(&r);
+        (!panes.contains(&pane)).then_some(())
+    });
+    assert!(gone.is_some(), "the hand-started tab {pane} is still there");
+    let row = ls_row(&r.tb, &id).unwrap();
+    assert_eq!(row["conversation"], CONV_X, "{row}");
+}
+
+/// Every pane of the server.
+fn listed_panes(r: &Rig) -> Vec<String> {
+    listed(&r.tb, &["list-panes", "-a"], "#{pane_id}")
+}
+
+/// A tab closed with `tmux kill-window` (tmux reports no pane exit for it) puts its session to
+/// sleep, for Codex and for Claude.
+#[test]
+fn a_codex_tab_killed_with_tmux_goes_to_sleep() {
+    let r = codex_rig();
+    let codex = opened_and_done(&r, "lantern", &one_turn_then_gate());
+
+    let dir = folder(&r, "kiln");
+    write_script(&dir, &[start_hook(), FakeStep::Hang]);
+    let path = dir.display().to_string();
+    let data: Value = serde_json::from_str(&moactl_ok(
+        &r.tb,
+        &r.term,
+        &["--json", "open", "--bg", &path, "--account", "acct-a"],
+    ))
+    .unwrap();
+    let claude = data["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{data}"))
+        .to_string();
+    shows_state(&r, &claude, "idle", Some(""));
+
+    for id in [&codex.id, &claude] {
+        let pane = session_pane(&r.tb, &r.term, id);
+        tmux(&r.tb, &["kill-window", "-t", &pane]);
+        shows_state(&r, id, "asleep", Some(""));
+    }
 }
