@@ -1540,6 +1540,9 @@ pub(crate) fn lost_opens(state: &mut State) -> Vec<Effect> {
         if kind == LaunchKind::Restart {
             state.restarted.remove(&id);
         }
+        // A restart's session is still live in its old tab: that tab's end is not a resume
+        // Codex couldn't serve.
+        codex::unmark_resuming(state, id);
         let Some(l) = state.tmux.forget_open(id) else {
             continue;
         };

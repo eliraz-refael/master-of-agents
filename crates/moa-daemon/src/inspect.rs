@@ -16,9 +16,9 @@ fn pane_agent(argv: &[String], env: &[(String, String)]) -> Option<PaneAgent> {
 
 /// The agent in the tab whose process is `pid` and whose start command is `start`: the start
 /// command's view merged with the first of the process and its direct children that runs
-/// Claude, whose start time is the agent's. A read that mattered failed is `Unknown`, whatever
+/// Claude or Codex, whose start time is the agent's. A read that mattered failed is `Unknown`, whatever
 /// the start command says: the agent it names has no start time, which a later look would
-/// take for gone (R31). Otherwise a start command that runs Claude names the agent, and it
+/// take for gone (R31). Otherwise a start command that runs Claude or Codex names the agent, and it
 /// is `Gone` when every read answered (or the tab's process doesn't exist).
 pub fn inspect_pane(pid: i64, start: &[String]) -> Inspected {
     let start_view = pane_agent(start, &[]);
@@ -41,7 +41,7 @@ fn combine(start_view: Option<PaneAgent>, process_view: Inspected) -> Inspected 
     }
 }
 
-/// The tab's process, or else the first of its direct children, that runs Claude. A child
+/// The tab's process, or else the first of its direct children, that runs Claude or Codex. A child
 /// that exited mid-look isn't one, nor is another user's process: an agent moa takes on runs
 /// as its user, and one moa can't read it couldn't adopt anyway. What runs under another
 /// user's process is looked at too, as it may be an agent of ours. A read that failed

@@ -245,15 +245,17 @@ fn text(state: &State, facts: &UpgradeFacts) -> String {
     let flags_changed = state
         .meta(CODEX_FLAGS_KEY)
         .is_some_and(|saved| saved != codex_flags(state));
-    let live = if facts.plugin_changed {
+    let old_plugin = if facts.plugin_changed {
         live_of(AgentKind::Claude)
     } else {
         0
-    } + if flags_changed {
+    };
+    let old_flags = if flags_changed {
         live_of(AgentKind::Codex)
     } else {
         0
     };
+    let live = old_plugin + old_flags;
     if facts.reattach && !no_server {
         NOTICE_REATTACH.to_string()
     } else if live > 0 {

@@ -192,8 +192,8 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             state.load(*snapshot);
             // A mark never outlives its session's tab: what the reload shows not live has
             // none.
-            let live: Vec<_> = state.codex.keys().copied().collect();
-            for id in live {
+            let marked: Vec<_> = state.codex.keys().copied().collect();
+            for id in marked {
                 if state
                     .session(id)
                     .is_none_or(|s| s.lifecycle != Lifecycle::Live)

@@ -716,3 +716,22 @@ fn a_first_start_with_no_saved_flags_counts_none() {
         "they are saved for the next upgrade"
     );
 }
+
+/// An option tmux reads only when a terminal attaches still beats the hooks notice when the
+/// Codex flags alone changed.
+#[test]
+fn changed_codex_flags_still_say_reattach() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 0, 2, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, true));
+    said_once(&fx, NOTICE_REATTACH);
+}
+
+/// The flags are Codex's: live Claude sessions with the plugin unchanged are on current hooks.
+#[test]
+fn changed_flags_leave_live_claude_sessions_alone() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 2, 0, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, false));
+    said_once(&fx, NOTICE_NOTHING);
+}

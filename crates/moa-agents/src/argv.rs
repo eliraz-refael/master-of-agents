@@ -95,3 +95,66 @@ pub fn merge(start: Option<PaneAgent>, process: Option<PaneAgent>) -> Option<Pan
         started_at: process.started_at,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use moa_core::UtcMs;
+    use moa_core::model::AgentKind;
+
+    use super::*;
+
+    /// A view of kind `kind` with every field set from `tag`.
+    fn view(kind: AgentKind, tag: &str, at: i64) -> PaneAgent {
+        PaneAgent {
+            kind,
+            store_dir: Some(format!("{tag}-store")),
+            conversation: Some(format!("{tag}-conv")),
+            moa_session: Some(format!("{tag}-session")),
+            moa_brain: Some(format!("{tag}-brain")),
+            title: Some(format!("{tag}-title")),
+            group: Some(format!("{tag}-group")),
+            started_at: Some(UtcMs(at)),
+        }
+    }
+
+    /// A view of kind `kind` that knows nothing.
+    fn bare(kind: AgentKind) -> PaneAgent {
+        PaneAgent {
+            kind,
+            store_dir: None,
+            conversation: None,
+            moa_session: None,
+            moa_brain: None,
+            title: None,
+            group: None,
+            started_at: None,
+        }
+    }
+
+    #[test]
+    fn views_of_different_kinds_return_the_process_whole() {
+        let start = view(AgentKind::Claude, "start", 1);
+        let process = bare(AgentKind::Codex);
+        assert_eq!(merge(Some(start), Some(process.clone())), Some(process));
+    }
+
+    #[test]
+    fn two_codex_views_merge_field_by_field() {
+        let start = view(AgentKind::Codex, "start", 1);
+        let process = PaneAgent {
+            store_dir: Some("process-store".into()),
+            moa_session: Some("process-session".into()),
+            started_at: Some(UtcMs(2)),
+            ..bare(AgentKind::Codex)
+        };
+        let merged = merge(Some(start), Some(process)).unwrap();
+        assert_eq!(merged.kind, AgentKind::Codex);
+        assert_eq!(merged.store_dir.as_deref(), Some("process-store"));
+        assert_eq!(merged.conversation.as_deref(), Some("start-conv"));
+        assert_eq!(merged.moa_session.as_deref(), Some("process-session"));
+        assert_eq!(merged.moa_brain.as_deref(), Some("start-brain"));
+        assert_eq!(merged.title.as_deref(), Some("start-title"));
+        assert_eq!(merged.group.as_deref(), Some("start-group"));
+        assert_eq!(merged.started_at, Some(UtcMs(2)));
+    }
+}

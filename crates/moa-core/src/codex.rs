@@ -60,6 +60,14 @@ pub(crate) fn mark_resuming(state: &mut State, id: SessionId) {
     state.codex.entry(id).or_default().resuming = true;
 }
 
+/// Takes the resuming mark off session `id`: its launch never happened (a reload dropped the
+/// commit, and the window with it), so the tab it still has is not a resume's.
+pub(crate) fn unmark_resuming(state: &mut State, id: SessionId) {
+    if let Some(mem) = state.codex.get_mut(&id) {
+        mem.resuming = false;
+    }
+}
+
 /// What the activity row of a resume that Codex couldn't serve says, for session `s`.
 pub(crate) fn resume_failed_text(s: &Session) -> String {
     let name = s.account.as_deref().unwrap_or("its account");

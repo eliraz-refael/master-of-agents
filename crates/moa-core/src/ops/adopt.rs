@@ -275,9 +275,11 @@ pub(crate) fn adopt(
     // Codex's is never guessed: its transcripts name no folder moa reads.
     let conv = named
         .or_else(|| {
-            let since = agent
-                .started_at
-                .filter(|_| agent.kind == AgentKind::Claude)?;
+            // Only Claude's conversation is guessed from the start time.
+            if agent.kind != AgentKind::Claude {
+                return None;
+            }
+            let since = agent.started_at?;
             (deps.newest_conversation)(&store, &folder, &held, Some(since))
         })
         .ok_or_else(|| {

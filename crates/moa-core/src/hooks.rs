@@ -643,7 +643,8 @@ pub(crate) fn pane_gone(state: &mut State, tx: &mut Tx, pane: PaneId) -> bool {
 }
 
 /// `also`, and when the session is still live, its agent gone with no clean quit: the
-/// session goes to sleep, with no activity row (R14). The `SessionEnd` the agent sent on its
+/// session goes to sleep, with no activity row (R14) except a Codex resume's failure, which adds
+/// one. The `SessionEnd` the agent sent on its
 /// way out, which often arrives after the exit, then decides: a clean quit ends the session,
 /// anything else is history only. Its open asks end with it (A8).
 /// `false` when the write was refused. Then nothing changes: a bound pane stays bound, and

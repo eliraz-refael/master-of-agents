@@ -668,3 +668,35 @@ fn a_mark_does_not_outlive_its_session_across_a_reload() {
     asleep_failed(&r, false);
     assert!(activity_rows(&fx).is_empty(), "{fx:?}");
 }
+
+/// The batch that held a restart's commit failed: the reload brings D back live in its old
+/// tab, and the restart's resuming mark with it unless the lost launch took it off. The old
+/// tab's Codex then ends by itself, and no resume ever ran, so that is no failed resume.
+#[test]
+fn a_restart_moa_lost_leaves_no_resuming_mark_on_the_old_tab() {
+    let mut w = world(false);
+    let s = w.snap.sessions.last_mut().unwrap();
+    s.lifecycle = Lifecycle::Live;
+    s.asleep_at = None;
+    w.snap.pane_bindings.push(binding(D, G1, 4, false));
+    let snap = w.snap.clone();
+    let home = w.b.home.clone();
+    runs(
+        pid(4),
+        codex_agent(Some(&home.join(".codex-c")), Some(&conv(D)), None, None),
+    );
+    let old = adopted(4, &tag(D), &cwd(&w.b, D));
+    let mut r = ready_with(w, vec![old.clone()], |_| {});
+    send(&r.b, &mut r.st, 2, Op::SessionRestart { q: tag(D) });
+    let fx = r.listed(&[abc(&r.b), vec![old]].concat(), &[]);
+    assert!(sent(&fx).iter().any(|c| c.name() == "new-window"), "{fx:?}");
+    // The commit was lost: the reload shows D live and bound as before.
+    r.input(Input::Reload {
+        snapshot: Box::new(snap),
+        refuse_writes: None,
+    });
+    assert_eq!(r.session(D).lifecycle, Lifecycle::Live);
+    let fx = pane_exits(&mut r, 4);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+}
