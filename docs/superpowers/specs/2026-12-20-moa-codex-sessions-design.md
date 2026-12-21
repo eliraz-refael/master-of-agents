@@ -807,6 +807,7 @@ Where a Codex session is still not like a Claude one, after this design:
   back until it hears from the tab again. The fix is to close the tab and resume the session
   in moa, which brings back the conversation moa knew; the one the user switched to can be
   brought back with `moactl resume <id>`.
+- **Quitting a resumed Codex before typing reads as a failed resume.** A resumed tab sends nothing until its first prompt, so Codex exiting by itself at the trust screen or the idle prompt looks the same as Codex not finding the conversation. The session is marked and the feed says so; resuming it again works.
 - **A quit looks like sleep.** Codex can't say whether it quit or crashed, so a `/quit`
   leaves the session asleep, not ended.
 - **After moa's daemon restarts, a message typed into a running turn reads as a new turn.**

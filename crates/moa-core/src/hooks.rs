@@ -650,11 +650,18 @@ pub(crate) fn pane_gone(state: &mut State, tx: &mut Tx, pane: PaneId) -> bool {
 /// a session whose pane exited before its `open` was answered stays live with no binding.
 /// Reconcile puts both to sleep.
 pub(crate) fn lost_agent(state: &mut State, tx: &mut Tx, id: SessionId, also: Vec<Change>) -> bool {
-    lost_agents(state, tx, vec![(id, also)])
+    lost_agents(state, tx, vec![(id, also)], true)
 }
 
-/// [`lost_agent`] for several sessions, in one commit.
-fn lost_agents(state: &mut State, tx: &mut Tx, lost: Vec<(SessionId, Vec<Change>)>) -> bool {
+/// [`lost_agent`] for several sessions, in one commit. `by_itself` is whether the agents
+/// ended on their own, which a pane exit tells; a tab that is only gone from the listing may
+/// have been closed by hand, so a resume is never marked failed for it.
+fn lost_agents(
+    state: &mut State,
+    tx: &mut Tx,
+    lost: Vec<(SessionId, Vec<Change>)>,
+    by_itself: bool,
+) -> bool {
     let mut changes = Vec::new();
     let mut failed = Vec::new();
     for (id, also) in lost {
@@ -662,7 +669,7 @@ fn lost_agents(state: &mut State, tx: &mut Tx, lost: Vec<(SessionId, Vec<Change>
             let mut asleep = asleep(session, tx.wall);
             // A resumed Codex that goes by itself before anything was heard from it never
             // got its conversation back.
-            if codex::resuming(state, id) {
+            if by_itself && codex::resuming(state, id) {
                 asleep.resume_failed = true;
                 changes.push(tx.activity_row(
                     state,
@@ -725,7 +732,7 @@ pub(crate) fn tabs_gone_from_listing(
         .into_iter()
         .map(|id| (id, vec![Change::DeletePaneBinding(id)]))
         .collect::<Vec<_>>();
-    let saved = lost.is_empty() || lost_agents(state, tx, lost);
+    let saved = lost.is_empty() || lost_agents(state, tx, lost, false);
     (slept, saved)
 }
 

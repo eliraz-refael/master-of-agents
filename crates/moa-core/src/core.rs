@@ -20,7 +20,8 @@ use crate::keys;
 use crate::layouts_menu;
 use crate::live::{QUIET_AFTER, quiet_candidate};
 use crate::model::{
-    ActivityId, ActivityRow, ActivityWho, Event, EventId, EventKind, OpenedBy, SessionId, TermId,
+    ActivityId, ActivityRow, ActivityWho, Event, EventId, EventKind, Lifecycle, OpenedBy,
+    SessionId, TermId,
 };
 use crate::op::{ConnId, Done, Op, OpError, ReqId};
 use crate::ops;
@@ -189,6 +190,17 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             refuse_writes,
         } => {
             state.load(*snapshot);
+            // A mark never outlives its session's tab: what the reload shows not live has
+            // none.
+            let live: Vec<_> = state.codex.keys().copied().collect();
+            for id in live {
+                if state
+                    .session(id)
+                    .is_none_or(|s| s.lifecycle != Lifecycle::Live)
+                {
+                    state.codex.remove(&id);
+                }
+            }
             state.forget_hooks();
             state.refuse_writes = refuse_writes;
             // The timers this input armed may have been lost with it: they are armed again.

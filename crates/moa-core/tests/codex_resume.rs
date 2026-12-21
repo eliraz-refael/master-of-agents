@@ -594,3 +594,77 @@ fn the_next_start_clears_the_mark() {
     asleep_failed(&r, false);
     assert!(activity_rows(&fx).is_empty(), "{fx:?}");
 }
+
+#[test]
+fn a_resumed_tab_closed_by_hand_is_no_failure() {
+    let mut r = resumed_and_bound();
+    // tmux's listing no longer shows the tab: no exit was reported for it.
+    let lines = abc(&r.b);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let fx = refreshed(&r.b, &mut r.st, &lines, &[]);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+    assert!(
+        !logs(&fx)
+            .iter()
+            .any(|l| l.contains("ended before any event")),
+        "{fx:?}"
+    );
+}
+
+/// A tracked session can't be restarted, so this is the untracked shape the restart test above
+/// uses: a live Codex session in a tab moa doesn't track, restarted by id.
+#[test]
+fn a_restart_of_a_silent_resumed_tab_is_no_failure_of_the_old_one() {
+    let mut w = world(false);
+    let s = w.snap.sessions.last_mut().unwrap();
+    s.lifecycle = Lifecycle::Live;
+    s.asleep_at = None;
+    w.snap.pane_bindings.push(binding(D, G1, 4, false));
+    let home = w.b.home.clone();
+    runs(
+        pid(4),
+        codex_agent(Some(&home.join(".codex-c")), Some(&conv(D)), None, None),
+    );
+    let old = adopted(4, &tag(D), &cwd(&w.b, D));
+    let mut r = ready_with(w, vec![old.clone()], |_| {});
+    let fx = send(&r.b, &mut r.st, 2, Op::SessionRestart { q: tag(D) });
+    assert!(queried(&fx), "{fx:?}");
+    let fx = r.listed(&[abc(&r.b), vec![old]].concat(), &[]);
+    assert!(
+        sent(&fx).iter().any(|c| c.line() == "kill-pane -t %4"),
+        "{fx:?}"
+    );
+    // The old tab's exit comes after the restart's commit: nothing changes.
+    let fx = pane_exits(&mut r, 4);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+    assert_eq!(r.session(D).lifecycle, Lifecycle::Live);
+    assert!(!r.session(D).resume_failed);
+    // The new tab ends before any event: that is a failed resume.
+    bound(&r.b, &mut r.st, id(D), "%9");
+    let fx = pane_exits(&mut r, 9);
+    asleep_failed(&r, true);
+    says_failed(&fx);
+}
+
+#[test]
+fn a_mark_does_not_outlive_its_session_across_a_reload() {
+    let w = world(false);
+    let mut fresh = w.snap.clone();
+    fresh.conversations.retain(|c| c.session_id != id(D));
+    let mut r = ready(w, |_| {});
+    launched(&mut r, resume_d(), &[]);
+    // The reload shows D asleep: its mark is gone.
+    r.input(Input::Reload {
+        snapshot: Box::new(fresh),
+        refuse_writes: None,
+    });
+    r.connect(G1);
+    r.listed(&abc(&r.b), &[]);
+    // Live again without a resume by id (no conversation): its agent goes before any event.
+    launched(&mut r, resume_d(), &[]);
+    bound(&r.b, &mut r.st, id(D), "%9");
+    let fx = pane_exits(&mut r, 9);
+    asleep_failed(&r, false);
+    assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+}
