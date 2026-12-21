@@ -6,6 +6,7 @@ use moa_core::model::AgentKind;
 
 #[cfg(feature = "acp")]
 pub mod acp;
+mod argv;
 pub mod claude;
 pub mod codex;
 mod envelope;

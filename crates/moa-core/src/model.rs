@@ -603,8 +603,8 @@ pub struct SpikePane {
 }
 
 /// The agent a pane runs, as its process and start command show it (`Deps::inspect`). Of
-/// the process's environment only `CLAUDE_CONFIG_DIR` (`store_dir`) and the `MOA_*` keys are
-/// kept.
+/// the process's environment only `CLAUDE_CONFIG_DIR` or `CODEX_HOME` (`store_dir`) and the
+/// `MOA_*` keys are kept.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PaneAgent {
     pub kind: AgentKind,

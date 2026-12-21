@@ -12,7 +12,8 @@ pub mod index;
 pub mod normalize;
 pub mod plugin;
 
-pub use agent::{merge, pane_agent, project_slot};
+pub use crate::argv::merge;
+pub use agent::{pane_agent, project_slot};
 pub use normalize::{last_assistant_text, normalize};
 pub use plugin::session_plugin;
 

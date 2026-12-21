@@ -3,11 +3,16 @@
 
 use std::collections::VecDeque;
 
-use moa_agents::claude;
+use moa_agents::{claude, codex};
 use moa_core::model::{Inspected, PaneAgent};
 use moa_platform::proc::{self, Reader, Unread};
 
 use crate::clock::utc_ms;
+
+/// The agent an argv runs: Claude if it is, else Codex.
+fn pane_agent(argv: &[String], env: &[(String, String)]) -> Option<PaneAgent> {
+    claude::pane_agent(argv, env).or_else(|| codex::pane_agent(argv, env))
+}
 
 /// The agent in the tab whose process is `pid` and whose start command is `start`: the start
 /// command's view merged with the first of the process and its direct children that runs
@@ -16,7 +21,7 @@ use crate::clock::utc_ms;
 /// take for gone (R31). Otherwise a start command that runs Claude names the agent, and it
 /// is `Gone` when every read answered (or the tab's process doesn't exist).
 pub fn inspect_pane(pid: i64, start: &[String]) -> Inspected {
-    let start_view = claude::pane_agent(start, &[]);
+    let start_view = pane_agent(start, &[]);
     let process_view = match u32::try_from(pid) {
         Ok(pid) => process_agent(pid),
         Err(_) => Inspected::Gone,
@@ -45,7 +50,7 @@ fn process_agent(pid: u32) -> Inspected {
     let mut reader = Reader::new();
     let agent_of = |p: u32| -> Result<Option<PaneAgent>, Unread> {
         let args = reader.args(p)?;
-        Ok(claude::pane_agent(&args.argv, &args.env).map(|mut agent| {
+        Ok(pane_agent(&args.argv, &args.env).map(|mut agent| {
             agent.started_at = proc::started(p).map(utc_ms);
             agent
         }))
@@ -216,6 +221,18 @@ mod tests {
         let agent = claude::pane_agent(&["claude".to_string()], &[]);
         assert!(agent.as_ref().is_some_and(|a| a.kind == AgentKind::Claude));
         agent
+    }
+
+    /// A start command that runs Codex names the agent, with its conversation, when no
+    /// process is there.
+    #[test]
+    fn a_codex_start_command_names_a_codex_agent() {
+        let start: Vec<String> = ["codex", "resume", "X"].map(String::from).to_vec();
+        let Inspected::Agent(a) = inspect_pane(-1, &start) else {
+            panic!("not an agent");
+        };
+        assert_eq!(a.kind, AgentKind::Codex);
+        assert_eq!(a.conversation.as_deref(), Some("X"));
     }
 
     /// A failed read proves nothing, whatever the start command says: the agent it would name
