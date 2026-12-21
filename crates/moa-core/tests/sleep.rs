@@ -518,9 +518,6 @@ fn sleep_eligibility_table() {
     w.s.last_seen_at = Some(w.binding.as_ref().unwrap().bound_at);
     cases.push(("never heard from", w, "never heard from"));
     let mut w = World::new();
-    w.panes.truncate(1);
-    cases.push(("not in the topology", w, "not listed"));
-    let mut w = World::new();
     w.panes[1] = "P %1 @2 $0 1 0 0 0 ".into();
     cases.push(("untagged", w, "not tagged"));
     let mut w = World::new();

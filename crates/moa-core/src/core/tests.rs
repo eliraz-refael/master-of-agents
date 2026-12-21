@@ -295,3 +295,59 @@ fn tx_cmds_follow_the_commit() {
     assert!(sends(&fx).is_empty(), "{fx:?}");
     assert!(matches!(fx[0], Effect::Persist(_)), "{fx:?}");
 }
+
+/// A session whose launch is waiting is not put to sleep for a pane the listing doesn't
+/// show: its tab may not exist yet. The same binding without a launch waiting is gone.
+#[test]
+fn a_waiting_launch_keeps_its_session_when_its_pane_is_not_listed() {
+    use crate::model::{Lifecycle, PaneBinding};
+    use crate::tmux::link::{LaunchKind, Launching};
+    let generation = Generation {
+        pid: 10,
+        start: 1000,
+    };
+    let session = crate::live::tests::session();
+    let id = session.id;
+    let mut s = State::new(BrainName::default_brain(), Config::default());
+    s.load(Snapshot {
+        sessions: vec![session],
+        pane_bindings: vec![PaneBinding {
+            session_id: id,
+            server_pid: generation.pid,
+            server_start: generation.start,
+            socket: "moa".into(),
+            pane_id: "%7".into(),
+            pane_pid: 707,
+            bound_at: UtcMs(1),
+            tracked: true,
+        }],
+        ..Snapshot::default()
+    });
+    s.tmux.wait_open(
+        id,
+        Launching {
+            reply: None,
+            kind: LaunchKind::Resume,
+            focus: false,
+            waiters: Vec::new(),
+            launched_at: UtcMs(1),
+            said: None,
+        },
+    );
+    let mut tx = Tx::new(&now());
+    assert_eq!(
+        hooks::tabs_gone_from_listing(&mut s, &mut tx, generation),
+        (0, true)
+    );
+    assert!(s.binding(id).is_some());
+    assert_eq!(s.session(id).unwrap().lifecycle, Lifecycle::Live);
+
+    s.tmux.forget_open(id);
+    let mut tx = Tx::new(&now());
+    assert_eq!(
+        hooks::tabs_gone_from_listing(&mut s, &mut tx, generation),
+        (1, true)
+    );
+    assert!(s.binding(id).is_none());
+    assert_eq!(s.session(id).unwrap().lifecycle, Lifecycle::Ended);
+}

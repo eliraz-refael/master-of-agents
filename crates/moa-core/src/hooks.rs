@@ -25,8 +25,9 @@ use crate::peers::peers_note;
 use crate::reconcile::{ServerRule, ThisServer};
 use crate::state::{EventWhat, State, Table};
 use crate::tmux::focus::bound_session;
-use crate::tmux::ids::PaneId;
+use crate::tmux::ids::{Generation, PaneId};
 use crate::tmux::link::{LaunchKind, Link};
+use crate::tmux::panes::of_server;
 use crate::{Now, UtcMs};
 
 /// What [`apply`] did with an event.
@@ -141,16 +142,21 @@ fn rotated_in_its_tab(state: &State, env: &HookEnvelope) -> Option<SessionId> {
         _ => false,
     };
     let event_server = ThisServer::new(socket, rule);
-    bound_session(state, pane).filter(|_| linked()).or_else(|| {
-        state
-            .spike_panes()
-            .find(|p| {
-                p.pane_id.parse() == Ok(pane)
-                    && p.tmux.as_deref().is_some_and(|t| !t.is_empty())
-                    && event_server.holds(p.tmux.as_deref())
-            })
-            .map(|p| p.session_id)
-    })
+    bound_session(state, pane)
+        .filter(|_| linked())
+        .or_else(|| {
+            state
+                .spike_panes()
+                .find(|p| {
+                    p.pane_id.parse() == Ok(pane)
+                        && p.tmux.as_deref().is_some_and(|t| !t.is_empty())
+                        && event_server.holds(p.tmux.as_deref())
+                })
+                .map(|p| p.session_id)
+        })
+        // Only its own kind's agent rotates it: a `claude` run in a Codex tab is not the
+        // Codex session's, nor the reverse.
+        .filter(|id| codex::is_codex(state, *id) == (env.agent == AgentKind::Codex))
 }
 
 /// The session an event's `MOA_SESSION` names, if it is one.
@@ -644,12 +650,51 @@ pub(crate) fn pane_gone(state: &mut State, tx: &mut Tx, pane: PaneId) -> bool {
 /// a session whose pane exited before its `open` was answered stays live with no binding.
 /// Reconcile puts both to sleep.
 pub(crate) fn lost_agent(state: &mut State, tx: &mut Tx, id: SessionId, also: Vec<Change>) -> bool {
-    let mut changes = also;
-    if let Some(session) = state.session(id).filter(|s| s.lifecycle == Lifecycle::Live) {
-        changes.insert(0, Change::Session(asleep(session, tx.wall)));
+    lost_agents(state, tx, vec![(id, also)])
+}
+
+/// [`lost_agent`] for several sessions, in one commit.
+fn lost_agents(state: &mut State, tx: &mut Tx, lost: Vec<(SessionId, Vec<Change>)>) -> bool {
+    let mut changes = Vec::new();
+    for (id, also) in lost {
+        if let Some(session) = state.session(id).filter(|s| s.lifecycle == Lifecycle::Live) {
+            changes.push(Change::Session(asleep(session, tx.wall)));
+        }
+        changes.extend(also);
+        changes.extend(asks::peer_ended(state, id, tx.wall));
     }
-    changes.extend(asks::peer_ended(state, id, tx.wall));
     changes.is_empty() || asks::commit_holding(state, tx, changes).is_ok()
+}
+
+/// The tabs a listing that rebuilt the topology no longer shows (`link_listed` and rebuilt,
+/// once the tabs are reconciled): every binding of this server (`generation`) whose pane the
+/// topology hasn't, and whose session has no launch waiting, is treated as a pane exit is
+/// ([`pane_gone`]), in one commit. Never for a listing that didn't parse or came before the
+/// reconcile: the caller passes only one that did. Returns how many tabs were gone and
+/// whether the write was saved (`true` when none was).
+pub(crate) fn tabs_gone_from_listing(
+    state: &mut State,
+    tx: &mut Tx,
+    generation: Generation,
+) -> (usize, bool) {
+    let waiting: Vec<SessionId> = state.tmux().waiting_opens().collect();
+    let gone: Vec<SessionId> = state
+        .pane_bindings()
+        .filter(|b| of_server(b, generation))
+        .filter(|b| !waiting.contains(&b.session_id))
+        .filter(|b| {
+            b.pane_id
+                .parse::<PaneId>()
+                .is_ok_and(|p| !state.tmux().topology.has_pane(p))
+        })
+        .map(|b| b.session_id)
+        .collect();
+    let n = gone.len();
+    let lost = gone
+        .into_iter()
+        .map(|id| (id, vec![Change::DeletePaneBinding(id)]))
+        .collect();
+    (n, n == 0 || lost_agents(state, tx, lost))
 }
 
 fn source_word(source: StartSource) -> &'static str {

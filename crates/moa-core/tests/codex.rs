@@ -968,3 +968,60 @@ fn an_interrupt_or_a_new_conversation_forgets_the_question() {
     r.at(400, HookKind::NeedsCleared);
     assert_ne!(r.session().activity, Activity::NeedsAnswer);
 }
+
+/// A Claude `kind` start in the tab `%9` of the link's server, with no slot.
+fn claude_start_in_tab(r: &mut Run, seq: u32, kind: HookKind) -> Vec<Effect> {
+    let at = UtcMs(r.b.now().wall.0 + 200);
+    let mut env = envelope("", C2, at, seq, kind);
+    env.slot = None;
+    env.pane = Some("%9".into());
+    env.tmux_socket = Some("moa".into());
+    go(
+        &r.b,
+        &mut r.st,
+        200,
+        Input::Hook {
+            reply: None,
+            envelope: env,
+        },
+    )
+}
+
+#[test]
+fn a_claude_start_in_a_codex_tab_never_rotates_it() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    let before = r.session();
+    let rows = r.st.conversations_of(r.x).count();
+    let fx = claude_start_in_tab(&mut r, 90, start(StartSource::Clear));
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert_eq!(r.session(), before);
+    assert_eq!(r.st.conversations_of(r.x).count(), rows);
+    assert_eq!(current(&r.st, r.x).conversation_id, C1);
+}
+
+#[test]
+fn a_compaction_keeps_the_open_question() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, needs_permission("Bash"));
+    r.at(400, start(StartSource::Compact));
+    r.at(500, HookKind::NeedsCleared);
+    assert_eq!(
+        r.shown(500),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+}
+
+#[test]
+fn a_reply_clears_the_open_question() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, prompted(T1, REPLY));
+    r.at(400, turn_ended());
+    let s = r.session();
+    assert_eq!(s.activity, Activity::Idle);
+    assert_ne!(r.shown(400).0, DisplayState::Question);
+}

@@ -6,7 +6,7 @@ use crate::change::Change;
 use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, TimerKey, rearm};
-use crate::hook::{HookEnvelope, HookKind};
+use crate::hook::{HookEnvelope, HookKind, StartSource};
 use crate::model::{Activity, AgentKind, Lifecycle, Session, SessionId, Trust};
 use crate::state::State;
 use crate::worktree::main_checkout;
@@ -139,6 +139,14 @@ pub(crate) fn remember(
     after: &Session,
 ) {
     let mem = state.codex.entry(id).or_default();
+    // A compaction keeps the activity (the turn goes on), so the question and the turn it
+    // rests on are kept too.
+    let compacted = matches!(
+        applied,
+        HookKind::SessionStarted {
+            source: StartSource::Compact
+        }
+    );
     match (original, applied) {
         (HookKind::Prompted { turn, .. }, HookKind::TurnStarted { .. }) => {
             mem.turn = Some(turn.clone());
@@ -149,15 +157,14 @@ pub(crate) fn remember(
         _ => {}
     }
     if matches!(original, HookKind::Prompted { .. })
-        || matches!(
-            applied,
-            HookKind::TurnInterrupted | HookKind::SessionStarted { .. }
-        )
+        || matches!(applied, HookKind::TurnInterrupted)
+        || (matches!(applied, HookKind::SessionStarted { .. }) && !compacted)
     {
         mem.question = None;
     }
     match applied {
         HookKind::NeedsAnswer { what } => mem.question = Some(what.clone()),
+        HookKind::SessionStarted { .. } if compacted => {}
         HookKind::TurnEnded { .. }
         | HookKind::TurnInterrupted
         | HookKind::SessionStarted { .. } => mem.turn = None,

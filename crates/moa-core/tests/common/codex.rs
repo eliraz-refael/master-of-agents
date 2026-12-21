@@ -1,16 +1,19 @@
 //! The rig Codex's tests share: the accounts, a brain whose link is up and that opens a
 //! Codex tab, and a hook from the session it opened.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::effect::Input;
 use moa_core::hook::{HookEnvelope, HookKind};
-use moa_core::model::{AgentKind, SessionId};
+use moa_core::model::{AgentKind, Conversation, Inspected, PaneAgent, Session, SessionId};
 use moa_core::op::Op;
 use moa_core::state::{Deps, State};
 use moa_testkit::brain::TypicalBrain;
 
+use super::rig::*;
 use super::*;
 
 pub const TOML: &str = r#"
@@ -95,4 +98,102 @@ pub fn codex_hook(
         reply: None,
         envelope,
     }
+}
+
+/// Brain `default` owns `~/work` (the folders of [`World`]), with a Claude account and the two
+/// Codex ones: `acct-c` on `~/.codex-c` and `acct-h` on `~/.codex`.
+pub const RIG_TOML: &str = r#"
+[brains.default]
+folders = ["~/work"]
+open_account = "acct-a"
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+
+[accounts.acct-c]
+kind = "codex"
+store = "~/.codex-c"
+launcher = "/opt/codex"
+
+[accounts.acct-h]
+kind = "codex"
+store = "~/.codex"
+launcher = "/opt/codex"
+"#;
+
+thread_local! {
+    /// What a read of each pid finds; a pid not in it runs no agent.
+    static AGENTS: RefCell<BTreeMap<i64, Inspected>> = const { RefCell::new(BTreeMap::new()) };
+    /// How many reads there have been.
+    static READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A `Deps::inspect` that answers what [`runs`] set.
+pub fn inspect_pids(pid: i64, _: &[String]) -> Inspected {
+    READS.with(|r| r.set(r.get() + 1));
+    AGENTS.with(|a| a.borrow().get(&pid).cloned().unwrap_or(Inspected::Gone))
+}
+
+/// From now on `pid` runs `agent`.
+pub fn runs(pid: i64, agent: PaneAgent) {
+    AGENTS.with(|a| a.borrow_mut().insert(pid, Inspected::Agent(agent)));
+}
+
+/// No pid runs an agent, and no read has been made.
+pub fn nothing_runs() {
+    AGENTS.with(|a| a.borrow_mut().clear());
+    READS.with(|r| r.set(0));
+}
+
+/// How many times [`inspect_pids`] has been asked since [`nothing_runs`].
+pub fn reads() -> usize {
+    READS.with(Cell::get)
+}
+
+/// A Codex agent: `CODEX_HOME` `store` (`None`: unset), running `conversation`, started by
+/// `moa_session`, started at `started_at`.
+pub fn codex_agent(
+    store: Option<&Path>,
+    conversation: Option<&str>,
+    moa_session: Option<String>,
+    started_at: Option<UtcMs>,
+) -> PaneAgent {
+    PaneAgent {
+        kind: AgentKind::Codex,
+        store_dir: store.map(|s| s.display().to_string()),
+        conversation: conversation.map(str::to_string),
+        moa_session,
+        moa_brain: None,
+        title: None,
+        group: None,
+        started_at,
+    }
+}
+
+/// Adds Codex session `n` of `account` to `w`: live, in its own folder, with no conversation
+/// and nothing heard from it (`not started yet`), and no binding.
+pub fn add_codex<'w>(w: &'w mut World, n: u8, account: &str) -> &'w mut Session {
+    w.add(n);
+    w.snap.conversations.retain(|c| c.session_id != id(n));
+    let s = w.snap.sessions.last_mut().unwrap();
+    s.agent_kind = AgentKind::Codex;
+    s.account = Some(account.into());
+    s.activity_why = Some(moa_core::codex::NOT_STARTED.into());
+    s
+}
+
+/// A Codex conversation of session `n` on `store`.
+pub fn codex_conversation(n: u8, store: &Path, at: UtcMs) -> Conversation {
+    Conversation {
+        agent_kind: AgentKind::Codex,
+        store_dir: Some(store.display().to_string()),
+        ..conversation(n, at)
+    }
+}
+
+/// A `LIST_PANES` line for pane `%n` in its own window, tagged `tag`.
+pub fn list_line(n: u32, tag: &str) -> String {
+    format!("P %{n} @{n} $0 0 0 0 0 {tag} 0 ")
 }

@@ -314,6 +314,35 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             // once the topology has taken the notification in.
             let sheet_news = cockpit::run::sheet_news(state, &t);
             fx.extend(state.tmux.input(t));
+            // Tabs this listing no longer shows (the link has just rebuilt its topology from it)
+            // put their sessions to sleep, only when it rebuilt the topology and the tabs are reconciled (an earlier listing's topology
+            // is empty, and a listing that failed shows nothing).
+            if link_listed
+                && state.tmux.take_rebuilt()
+                && state.tmux().reconciled()
+                && let Link::Up { generation, .. } = state.tmux().link
+            {
+                let mut tx = Tx::new(now);
+                let (gone, saved) = hooks::tabs_gone_from_listing(state, &mut tx, generation);
+                let mut more = post_commit(state, tx);
+                if !saved {
+                    more.push(Effect::Log(LogLine {
+                        level: LogLevel::Warn,
+                        message: "tabs gone from the listing were not saved; the next listing puts their sessions to sleep".into(),
+                    }));
+                } else if gone > 0 {
+                    more.push(Effect::Log(LogLine {
+                        level: LogLevel::Info,
+                        message: format!(
+                            "{gone} tabs were gone from the listing; their sessions were put to sleep"
+                        ),
+                    }));
+                }
+                if !more.is_empty() {
+                    more.push(quiet_timer(state, now.wall));
+                }
+                fx.extend(more);
+            }
             if lost {
                 fx.extend(cockpit::run::lost(state));
             }
