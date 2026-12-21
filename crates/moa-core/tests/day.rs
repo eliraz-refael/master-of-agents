@@ -1614,3 +1614,42 @@ fn the_offer_taken_off_and_added_back_reuses_its_step() {
     assert_eq!(own[0].today, Some(w.today()));
     assert_eq!(record(&w).accepted.unwrap().step, Some(step));
 }
+
+#[test]
+fn a_new_first_step_for_the_same_task_is_created() {
+    for finished in [true, false] {
+        let ms = draft_world().t(MIN);
+        let mut w = accepted_with_the_offer(ms);
+        let old = record(&w).accepted.unwrap().step.expect("a step");
+        if finished {
+            let set = TaskSet {
+                id: old.0,
+                status: Some("done".into()),
+                ..TaskSet::default()
+            };
+            ask(&mut w, ms + MIN, user(), Op::TaskSet(set)).0.unwrap();
+        }
+        // A change in a turn the user started offers task 4 with other words.
+        w.prompt(ms + 2 * MIN, "give me another first step");
+        let change = draft_op(&[(1, "a")], &[], Some(offer(4, "write the domain doc")));
+        let (answer, _) = ask(&mut w, ms + 3 * MIN, moa_caller(), change);
+        assert!(text(&answer).ends_with("a parked offer"), "{finished}");
+        let seen = record(&w).draft.expect("a change").at.0;
+        let op = accept_op(&w, seen, &[1], true);
+        let (answer, _) = ask(&mut w, ms + 4 * MIN, user(), op);
+        assert!(text(&answer).ends_with(" and a parked thing"), "{finished}");
+
+        let new: Vec<Task> = steps_of(&w, 4)
+            .into_iter()
+            .filter(|t| t.title == "write the domain doc")
+            .collect();
+        assert_eq!(new.len(), 1, "{finished}: {new:?}");
+        assert_eq!(new[0].today, Some(w.today()));
+        assert_eq!(record(&w).accepted.unwrap().step, Some(new[0].id));
+        let before = w.st.tasks().find(|t| t.id == old).unwrap();
+        assert_eq!(before.title, "pick the domain");
+        assert_eq!(before.status.is_open(), !finished, "{finished}");
+        // A finished step is left as it is; an open one loses today's mark.
+        assert_eq!(before.today, finished.then_some(w.today()), "{finished}");
+    }
+}

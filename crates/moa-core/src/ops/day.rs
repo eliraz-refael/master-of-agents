@@ -419,8 +419,8 @@ fn mark(
 }
 
 /// The offer's first step, marked for today: the one the last Enter added when it is still
-/// there and under the offer's task (one closed since stays the step, as it is); else an open
-/// step of the task with the offer's words (one an earlier Enter added and a later one took
+/// there, under the offer's task and with the offer's words (one closed since stays the step,
+/// as it is); else an open step of the task with the offer's words (one an earlier Enter added and a later one took
 /// off); else a new one under the task, when the task is open and in a project. A step the
 /// last Enter added and this one doesn't keep is let go.
 fn parked_step(
@@ -436,7 +436,7 @@ fn parked_step(
         state
             .tasks
             .get(id)
-            .is_some_and(|t| t.parent_id == Some(o.task))
+            .is_some_and(|t| t.parent_id == Some(o.task) && t.title == o.step)
     });
     let reusable = kept.or_else(|| {
         state
