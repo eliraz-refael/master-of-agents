@@ -256,10 +256,10 @@ fn read_trust(state: &State, s: &Session) -> Option<Trust> {
     ))
 }
 
-/// The change that gives a tab just bound to its session `s` the trust need, when it is a
+/// The session `s` as it is saved with its tab just bound, with the trust need, when it is a
 /// Codex tab not started yet and Codex has no entry for its folder: Codex asks, and sends
 /// no event while it does. Committed with the binding. No time moves.
-pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Change> {
+pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Session> {
     let fresh = s.agent_kind == AgentKind::Codex
         && s.lifecycle == Lifecycle::Live
         && s.activity == Activity::Idle
@@ -267,11 +267,11 @@ pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Change> {
     if !fresh || read_trust(state, s)? != Trust::NoEntry {
         return None;
     }
-    Some(Change::Session(Session {
+    Some(Session {
         activity: Activity::NeedsPermission,
         activity_why: Some(TRUST_NEED.to_string()),
         ..s.clone()
-    }))
+    })
 }
 
 /// Runs at the end of every input. When `fired` (the trust timer), reads `config.toml` again

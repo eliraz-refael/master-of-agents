@@ -1628,7 +1628,7 @@ fn bind(
     // A Codex tab whose folder Codex hasn't a trust entry for shows its question, which
     // sends no event, from the moment it is bound.
     let mut changes = vec![Change::PaneBinding(binding)];
-    changes.extend(codex::on_bind(state, &s));
+    changes.extend(codex::on_bind(state, &s).map(Change::Session));
     if tx.commit(state, changes).is_err() {
         // The tab runs, untagged: `adopt` binds it to its session (its agent carries
         // `MOA_SESSION`), and so does reconcile at the next connection.

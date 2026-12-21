@@ -135,6 +135,10 @@ fn adopting_a_known_codex_conversation_wakes_its_session() {
     let s = r.st.session(id(Q)).unwrap();
     assert_eq!((s.lifecycle, s.asleep_at), (Lifecycle::Live, None));
     assert_eq!(s.agent_kind, AgentKind::Codex);
+    assert_eq!(
+        (s.activity, s.activity_why.as_deref()),
+        (Activity::Idle, None)
+    );
     assert_eq!(r.st.conversations_of(id(Q)).count(), 1);
     assert_eq!(r.st.binding(id(Q)).map(|b| b.tracked), Some(false));
     assert_eq!(r.st.binding(id(Q)).unwrap().pane_id, "%5");
@@ -145,6 +149,17 @@ fn a_codex_in_an_unlisted_store_is_refused() {
     // `CODEX_HOME` unset: `~/.codex`, and no account lists it.
     let mut r = World::new().reconciled();
     r.codex_in_5(false, Some(X));
+    refused(&r.adopt("%5"), NO_ACCOUNT);
+}
+
+#[test]
+fn a_codex_on_a_claude_accounts_store_is_refused() {
+    let mut r = World::new().reconciled();
+    let claude_store = r.home().join(".claude-a");
+    r.runs(
+        50,
+        codex_agent(Some(&claude_store), Some(X), None, Some(UtcMs(1))),
+    );
     refused(&r.adopt("%5"), NO_ACCOUNT);
 }
 
@@ -215,4 +230,56 @@ fn a_moa_started_codex_bound_late_gets_the_trust_need() {
     AGENTS.with(|a| a.borrow_mut().insert(50, Inspected::Agent(agent)));
     let r = w.reconciled_with(no_entry);
     waits_on_trust(&r);
+}
+
+/// Whether session `sid` keeps its binding through a reconnect's reconcile, with %5 running
+/// `agent` (a Codex adopted on `--id X`, started a minute before the binding, with `conv`
+/// as the first agent's command line).
+fn kept_after_reconnect(
+    conv: Option<&str>,
+    agent: impl Fn(&Rig) -> moa_core::model::PaneAgent,
+) -> bool {
+    let mut r = World::new().reconciled();
+    r.codex_in_5(true, conv);
+    let new = adopted_id(&r.adopt_with("%5", None, None, Some(X)));
+    r.runs(50, agent(&r));
+    let tabs = tagged_tabs(&r, new);
+    r.reconnect(&tabs);
+    let s = r.st.session(new).unwrap();
+    let kept = r.st.binding(new).is_some();
+    if kept {
+        assert_eq!(s.lifecycle, Lifecycle::Live);
+    } else {
+        assert_eq!(s.lifecycle, Lifecycle::Ended);
+        assert!(s.asleep_at.is_some());
+    }
+    kept
+}
+
+#[test]
+fn an_id_adopted_codex_is_proven_by_its_start_time_at_a_reconcile() {
+    let store = |r: &Rig| r.home().join(".codex-c");
+    let at = |r: &Rig, ms: i64| Some(UtcMs(r.b.now().wall.0 + ms));
+    // The same agent: same start time.
+    assert!(kept_after_reconnect(None, |r| {
+        codex_agent(Some(&store(r)), None, None, at(r, -60_000))
+    }));
+    // A Codex typed later in the shell: it started after the binding.
+    assert!(!kept_after_reconnect(None, |r| {
+        codex_agent(Some(&store(r)), None, None, at(r, 60_000))
+    }));
+}
+
+#[test]
+fn a_later_codex_in_the_same_shell_isnt_the_session_at_a_reconcile() {
+    let store = |r: &Rig| r.home().join(".codex-c");
+    let later = |r: &Rig| Some(UtcMs(r.b.now().wall.0 + 60_000));
+    // One naming no conversation, started after the binding, isn't the session's.
+    assert!(!kept_after_reconnect(Some(X), |r| {
+        codex_agent(Some(&store(r)), None, None, later(r))
+    }));
+    // One that names X is, whenever it started.
+    assert!(kept_after_reconnect(Some(X), |r| {
+        codex_agent(Some(&store(r)), Some(X), None, later(r))
+    }));
 }

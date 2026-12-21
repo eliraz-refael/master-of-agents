@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
-use moa_core::effect::{Effect, Input, TmuxToken, handle_checked};
+use moa_core::effect::{Down, Effect, Input, TmuxIn, TmuxToken, handle_checked};
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, Inspected, Lifecycle, Location,
     PaneAgent, PaneBinding, Session, SessionId,
@@ -15,6 +15,7 @@ use moa_core::op::{Done, Op, OpError};
 use moa_core::state::Deps;
 use moa_core::state::State;
 use moa_core::tmux::cmd::Cmd;
+use moa_core::tmux::ids::ClientName;
 use moa_testkit::brain::TypicalBrain;
 
 use super::*;
@@ -408,6 +409,27 @@ impl Rig {
     pub fn with_tabs(&mut self, req: u64, op: Op, tabs: &[String]) -> Vec<Effect> {
         let fx = send(&self.b, &mut self.st, req, op);
         assert!(replies(&fx).is_empty(), "{fx:?}");
+        let tabs: Vec<&str> = tabs.iter().map(String::as_str).collect();
+        listed(&mut self.st, &self.b, &tabs, &[])
+    }
+}
+
+impl Rig {
+    /// The link is lost and comes back on the same server: reconcile lists the tabs, which
+    /// are answered with `tabs`.
+    pub fn reconnect(&mut self, tabs: &[String]) -> Vec<Effect> {
+        feed(&self.b, &mut self.st, TmuxIn::Down(Down::Lost));
+        feed(
+            &self.b,
+            &mut self.st,
+            TmuxIn::Connected {
+                conn: 2,
+                generation: generation(),
+                version: "3.5a".into(),
+                ctl: ClientName("client-9".into()),
+                socket: "moa".into(),
+            },
+        );
         let tabs: Vec<&str> = tabs.iter().map(String::as_str).collect();
         listed(&mut self.st, &self.b, &tabs, &[])
     }

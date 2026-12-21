@@ -237,7 +237,7 @@ pub(crate) fn adopt(
         .account_of_store(&store)
         .and_then(|name| {
             let account = state.config().accounts.get(&name)?;
-            // One folder listed under both kinds: the account of the agent's own.
+            // An agent whose store belongs to an account of the other kind is refused.
             (account.kind == agent.kind).then(|| (name, account.store.display().to_string()))
         })
         .ok_or_else(|| OpError(NO_ACCOUNT.into()))?;
@@ -565,9 +565,10 @@ fn bind_own(
         ..s
     };
     // A Codex tab of moa's own, bound late, may be asking whether to trust its folder.
-    let session = match crate::codex::on_bind(state, &session) {
-        Some(Change::Session(trusting)) if !tab.untracked => trusting,
-        _ => session,
+    let session = if tab.untracked {
+        session
+    } else {
+        crate::codex::on_bind(state, &session).unwrap_or(session)
     };
     let current = args
         .id

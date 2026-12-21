@@ -9,8 +9,7 @@ use moa_core::change::Change;
 use moa_core::effect::{Down, Effect, Input, TmuxIn, TmuxToken, handle_checked};
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{
-    ActivityWho, AgentKind, Conversation, ConversationReason, Lifecycle, Location, PaneBinding,
-    SessionId,
+    ActivityWho, Conversation, ConversationReason, Lifecycle, Location, PaneBinding, SessionId,
 };
 use moa_core::op::{ConnId, Done, Op, OpError};
 use moa_core::sleep::why_not;
@@ -489,16 +488,6 @@ fn adopt_refuses_a_tab_without_claude() {
     let mut r = World::new().reconciled();
     let fx = r.adopt("%5");
     refused(&fx, "that tab isn't running an agent moa recognizes");
-    let mut codex = claude(None, Some(C9), started(&r.b));
-    codex.kind = AgentKind::Codex;
-    r.runs(50, codex);
-    let fx = r.adopt("%5");
-    // A Codex is adopted since slice 2 (`tests/codex_adopt.rs`); this one runs on a store no
-    // account lists.
-    refused(
-        &fx,
-        "moa doesn't know the account that agent runs under; add it to moa.toml",
-    );
 }
 
 #[test]

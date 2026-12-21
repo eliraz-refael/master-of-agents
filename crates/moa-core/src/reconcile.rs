@@ -234,10 +234,11 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
             };
             // A Codex tab of moa's own, bound late, may be asking whether to trust its
             // folder: the need goes on the row saved here, as the session will be.
-            sessions.push(match codex::on_bind(state, &live) {
-                Some(Change::Session(trusting)) if bound[&s.id].tracked => trusting,
-                _ => live,
-            });
+            let trusting = bound[&s.id]
+                .tracked
+                .then(|| codex::on_bind(state, &live))
+                .flatten();
+            sessions.push(trusting.unwrap_or(live));
         } else if !kept.contains(&s.id)
             && !left_alone.contains(&s.id)
             && !(unread_unnamed && state.binding(s.id).is_none())
