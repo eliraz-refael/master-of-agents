@@ -27,6 +27,9 @@ use crate::{Now, UtcMs};
 
 /// The `meta` key holding the build of the daemon's last start (L7).
 pub const BUILD_KEY: &str = "daemon.build";
+/// The `meta` key holding the flags a Codex session's hooks ride on, as the last start built
+/// them (`Deps::codex_flags` joined with `\n`), saved with the build.
+pub const CODEX_FLAGS_KEY: &str = "codex.flags";
 
 /// What the start after an upgrade says, the most demanding first (§6.15.5): an option tmux
 /// reads only when a terminal attaches changed.
@@ -166,10 +169,16 @@ pub(crate) fn notice(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
         return;
     }
     let mut tx = Tx::new(now);
-    let mut changes = vec![Change::Meta {
-        key: BUILD_KEY.to_string(),
-        value: Some(facts.build.clone()),
-    }];
+    let mut changes = vec![
+        Change::Meta {
+            key: BUILD_KEY.to_string(),
+            value: Some(facts.build.clone()),
+        },
+        Change::Meta {
+            key: CODEX_FLAGS_KEY.to_string(),
+            value: Some(codex_flags(state)),
+        },
+    ];
     let said = saved.map(|old| (old, text(state, &facts)));
     if let Some((_, text)) = &said {
         if let Some(thread) = central::card_thread(state) {
@@ -211,22 +220,43 @@ pub(crate) fn notice(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     fold_in(fx, post_commit(state, tx));
 }
 
+/// This start's Codex flags, as [`CODEX_FLAGS_KEY`] holds them.
+fn codex_flags(state: &State) -> String {
+    state.deps().codex_flags.join("\n")
+}
+
 /// The notice the start after an upgrade says, the most demanding first:
 /// - an attach-time tmux option changed, unless no tmux server was running (no terminal is
 ///   attached under the old options, and the next attach reads the new ones);
-/// - the session plugin changed while Claude sessions run (the plugin is Claude Code's);
+/// - the hooks changed while sessions run: the plugin, for Claude sessions; the flags a Codex
+///   session's hooks ride on, for Codex sessions (a brain with no saved flags has none that
+///   are older than their saving, so none counts);
 /// - the pid changed;
 /// - nothing.
 fn text(state: &State, facts: &UpgradeFacts) -> String {
     let tmux = state.tmux();
     let no_server = tmux.link == Link::Down && tmux.last_down == Some(Down::NoServer);
-    let live = state
-        .sessions()
-        .filter(|s| s.lifecycle == Lifecycle::Live && s.agent_kind == AgentKind::Claude)
-        .count();
+    let live_of = |kind| {
+        state
+            .sessions()
+            .filter(|s| s.lifecycle == Lifecycle::Live && s.agent_kind == kind)
+            .count()
+    };
+    let flags_changed = state
+        .meta(CODEX_FLAGS_KEY)
+        .is_some_and(|saved| saved != codex_flags(state));
+    let live = if facts.plugin_changed {
+        live_of(AgentKind::Claude)
+    } else {
+        0
+    } + if flags_changed {
+        live_of(AgentKind::Codex)
+    } else {
+        0
+    };
     if facts.reattach && !no_server {
         NOTICE_REATTACH.to_string()
-    } else if facts.plugin_changed && live > 0 {
+    } else if live > 0 {
         notice_hooks(live)
     } else if !facts.reexec {
         NOTICE_RESTARTED.to_string()
