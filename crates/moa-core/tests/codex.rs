@@ -178,14 +178,7 @@ fn world(specs: &[Spec]) -> (TypicalBrain, State) {
     let info: Vec<&str> = info.iter().map(String::as_str).collect();
     listed(&mut st, &b, &info, &[]);
     let panes: Vec<&str> = panes.iter().map(String::as_str).collect();
-    let lines = |l: &[&str]| Ok(l.iter().map(|s| s.to_string()).collect());
-    let results = vec![
-        lines(&["S $0 moa", "S $1 _moa"]),
-        lines(&panes),
-        lines(&["C 0 $0 /dev/ttys1", "C 1 $1 client-9"]),
-        Ok(Vec::new()),
-    ];
-    refresh_answered(&mut st, b.now(), results);
+    refresh_answered(&mut st, b.now(), lists_with_control(&panes, &[]));
     assert!(st.tmux().reconciled());
     (b, st)
 }
@@ -290,6 +283,7 @@ fn the_first_event_binds_its_conversation_whatever_it_is() {
     assert_eq!(c.conversation_id, C1);
     assert_eq!(c.reason, ConversationReason::Start);
     assert_eq!(c.agent_kind, AgentKind::Codex);
+    assert_eq!(session(&st, x).activity_why.as_deref(), Some("Done."));
     assert_eq!(
         c.store_dir.as_deref(),
         Some(canonical_codex_store(&b, ".codex-c").as_str())
@@ -533,4 +527,35 @@ fn a_codex_start_gets_no_peers_note_yet() {
         panic!("one answer: {fx:?}");
     };
     assert_eq!(done.data, serde_json::json!({ "context": null }));
+}
+
+/// What the user asks for by name is not moa's own timer: `sleep` puts a live Codex session
+/// to sleep and `close` closes one, as they do a Claude session.
+#[test]
+fn a_sleep_or_close_you_ask_for_still_works_on_a_codex_session() {
+    let specs: [fn() -> Spec; 2] = [|| Spec::codex(true), Spec::claude];
+    for make in specs {
+        for asleep in [true, false] {
+            let spec = make().idle_for(1);
+            let (kind, name) = (spec.kind, spec.id);
+            let (b, mut st) = world(&[spec]);
+            let op = match asleep {
+                true => Op::SessionSleep {
+                    qs: vec![name.into()],
+                    idle_ms: None,
+                    dry_run: false,
+                },
+                false => Op::SessionClose { q: name.into() },
+            };
+            let fx = send(&b, &mut st, 1, op);
+            let [(_, reply)] = &replies(&fx)[..] else {
+                panic!("one answer: {fx:?}");
+            };
+            assert!(reply.is_ok(), "{kind:?}: {reply:?}");
+            let s = session(&st, id(name));
+            assert_eq!(s.lifecycle, Lifecycle::Ended, "{kind:?} asleep={asleep}");
+            assert_eq!(s.asleep_at.is_some(), asleep, "{kind:?} asleep={asleep}");
+            assert!(st.binding(id(name)).is_none(), "{kind:?} asleep={asleep}");
+        }
+    }
 }
