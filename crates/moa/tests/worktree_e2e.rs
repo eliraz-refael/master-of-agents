@@ -9,7 +9,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use moa_testkit::{FakeStep, fake_claude, git, git_repo, wait_for, write_script};
+use moa_testkit::{
+    FAKE_CODEX_LAUNCH, FakeStep, fake_claude, fake_codex, git, git_repo, wait_for, write_script,
+};
 use serde_json::Value;
 
 use common::screen::Screen;
@@ -524,4 +526,61 @@ fn shift_tab_chooses_the_account_the_session_opens_under() {
     is_worktree_on(&main, &cwd, "other-account");
     assert_eq!(ls_row(&r.tb, &id).unwrap()["account"], "acct-b");
     assert_eq!(ls_row(&r.tb, &first.id).unwrap()["account"], "acct-a");
+}
+
+/// A Codex account that can open sessions is listed beside the Claude one: Shift-Tab steps to
+/// it, and the worktree's session opens Codex in the worktree. Codex's trust is keyed on the
+/// main checkout, so the new worktree needs no entry of its own and shows `not started yet`.
+#[test]
+fn the_popup_lists_a_codex_account_and_opens_codex_in_the_worktree() {
+    let more = format!(
+        "\n[accounts.acct-c]\nkind = \"codex\"\nstore = \"~/.codex-c\"\nlauncher = \"{}\"\n",
+        fake_codex().display()
+    );
+    let r = rig_with(TERM_SIZE, &more);
+    let store = r.tb.root().join(".codex-c");
+    std::fs::create_dir_all(&store).unwrap();
+    let main = lantern(&r);
+    std::fs::write(
+        store.join("config.toml"),
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            main.display()
+        ),
+    )
+    .unwrap();
+    let first = open_session(&r.tb, &r.term, "lantern", "Lamp", None);
+    to_tab(&r, &first.id);
+
+    popup_opens(
+        &r,
+        || r.key("w"),
+        &["project › lantern", "account › acct-a", READY_ACCOUNTS],
+    );
+    r.term.press(SHIFT_TAB);
+    popup_says(&r, &["account › acct-c"]);
+    name_typed(&r, "codex try", "codex-try");
+    r.term.press(ENTER);
+    popup_goes(&r);
+
+    let (id, cwd) = session_titled(&r, "codex-try");
+    is_worktree_on(&main, &cwd, "codex-try");
+    let seen = wait_for(SHOWS, || {
+        let row = ls_row(&r.tb, &id)?;
+        (row["display"] == "idle" && row["why"] == "not started yet").then_some(row)
+    });
+    let row = seen.unwrap_or_else(|| {
+        panic!(
+            "never idle, not started yet: {:?}\n{}",
+            ls_row(&r.tb, &id),
+            what_happened(&r.tb, &r.term)
+        )
+    });
+    assert_eq!(row["account"], "acct-c", "{row}");
+    let launched = wait_for(SHOWS, || cwd.join(FAKE_CODEX_LAUNCH).exists().then_some(()));
+    assert!(
+        launched.is_some(),
+        "fake-codex never started in {}",
+        cwd.display()
+    );
 }
