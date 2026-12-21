@@ -1,14 +1,29 @@
 //! Codex's rules in the core: called only for sessions whose `agent_kind` is Codex.
 
+use std::path::{Path, PathBuf};
+
+use crate::change::Change;
+use crate::config::AccountName;
+use crate::core::{Tx, fold_in, post_commit};
+use crate::effect::{Effect, TimerKey, rearm};
 use crate::hook::{HookEnvelope, HookKind};
-use crate::model::{Activity, AgentKind, Session, SessionId};
+use crate::model::{Activity, AgentKind, Lifecycle, Session, SessionId, Trust};
 use crate::state::State;
+use crate::worktree::main_checkout;
+use crate::{Now, UtcMs};
 
 /// What a Codex tab moa launched shows until its first event.
 pub const NOT_STARTED: &str = "not started yet";
 
 /// What an Esc'd turn shows.
 pub const INTERRUPTED: &str = "interrupted";
+
+/// What a Codex tab shows while Codex asks whether to trust its folder: no hook event comes
+/// while that screen is up.
+pub const TRUST_NEED: &str = "Codex is asking whether to trust this folder";
+
+/// How long after a read that found the entry missing `config.toml` is read again.
+pub const TRUST_POLL_MS: i64 = 2_000;
 
 /// What a question's reply shows, instead of its text.
 pub const ANSWERED: &str = "answered its question";
@@ -136,10 +151,105 @@ pub(crate) fn remember(
 }
 
 /// Whether the change to `after` tells the console nothing: an interrupt, which isn't a
-/// turn finishing. An interrupt leaves `last_turn_end_at` alone, as a turn's end moves it.
+/// turn finishing (it leaves `last_turn_end_at` alone, as a turn's end moves it); the trust
+/// need clearing, which isn't a turn finishing either; or a tab back to not started yet.
 pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
-    after.agent_kind == AgentKind::Codex
-        && after.activity == Activity::Idle
+    let codex = after.agent_kind == AgentKind::Codex;
+    let interrupted = after.activity == Activity::Idle
         && after.activity_why.as_deref() == Some(INTERRUPTED)
-        && after.last_turn_end_at == before.last_turn_end_at
+        && after.last_turn_end_at == before.last_turn_end_at;
+    let trusted = shows_trust_need(before)
+        && !matches!(
+            after.activity,
+            Activity::NeedsPermission | Activity::NeedsAnswer
+        );
+    let not_started =
+        after.activity == Activity::Idle && after.activity_why.as_deref() == Some(NOT_STARTED);
+    codex && (interrupted || trusted || not_started)
+}
+
+/// Whether `s` shows the trust need: a live Codex session that waits on Codex's question.
+fn shows_trust_need(s: &Session) -> bool {
+    s.agent_kind == AgentKind::Codex
+        && s.lifecycle == Lifecycle::Live
+        && s.activity == Activity::NeedsPermission
+        && s.activity_why.as_deref() == Some(TRUST_NEED)
+}
+
+/// The folder Codex keys its trust on for a session started in `folder`: the main checkout
+/// of its repository, else the folder, spelled by `Deps::canonical`.
+pub(crate) fn trust_root(state: &State, folder: &Path) -> PathBuf {
+    let deps = state.deps();
+    let root = main_checkout(folder, deps.is_dir).unwrap_or_else(|| folder.to_path_buf());
+    (deps.canonical)(&root)
+}
+
+/// What `config.toml` says of the folder session `s` started in, when `s` is a Codex
+/// session whose account is listed and which has one.
+fn read_trust(state: &State, s: &Session) -> Option<Trust> {
+    let name = AccountName::parse(s.account.as_deref()?).ok()?;
+    let store = &state.config().accounts.get(&name)?.store;
+    let folder = Path::new(s.start_cwd.as_deref()?);
+    Some((state.deps().codex_trust)(
+        store,
+        &trust_root(state, folder),
+    ))
+}
+
+/// The change that gives a tab just bound to its session `s` the trust need, when it is a
+/// Codex tab not started yet and Codex has no entry for its folder: Codex asks, and sends
+/// no event while it does. Committed with the binding. No time moves.
+pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Change> {
+    let fresh = s.agent_kind == AgentKind::Codex
+        && s.lifecycle == Lifecycle::Live
+        && s.activity == Activity::Idle
+        && s.activity_why.as_deref() == Some(NOT_STARTED);
+    if !fresh || read_trust(state, s)? != Trust::NoEntry {
+        return None;
+    }
+    Some(Change::Session(Session {
+        activity: Activity::NeedsPermission,
+        activity_why: Some(TRUST_NEED.to_string()),
+        ..s.clone()
+    }))
+}
+
+/// Runs at the end of every input. When `fired` (the trust timer), reads `config.toml` again
+/// for each live Codex session that shows the trust need: once Codex has the entry, or the
+/// file can't be read, the session is not started yet again, in one commit that says
+/// nothing to the console. Then the timer is armed [`TRUST_POLL_MS`] on while any session
+/// still shows the need, else cancelled. Nothing is read, or logged, when not `fired`.
+pub(crate) fn run(state: &mut State, now: &Now, fired: bool, fx: &mut Vec<Effect>) {
+    if fired {
+        state.trust_at = None;
+        clear_trusted(state, now, fx);
+    }
+    let asking = state.sessions().any(shows_trust_need);
+    let next = asking.then(|| state.trust_at.unwrap_or(UtcMs(now.wall.0 + TRUST_POLL_MS)));
+    fx.extend(rearm(&mut state.trust_at, TimerKey::Trust, next, fired));
+}
+
+/// Gives every session showing the trust need that Codex no longer asks about its idle
+/// state back, committed together.
+fn clear_trusted(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
+    let changes: Vec<Change> = state
+        .sessions()
+        .filter(|s| shows_trust_need(s))
+        .filter(|s| read_trust(state, s).is_some_and(|t| t != Trust::NoEntry))
+        .map(|s| {
+            Change::Session(Session {
+                activity: Activity::Idle,
+                activity_why: Some(NOT_STARTED.to_string()),
+                ..s.clone()
+            })
+        })
+        .collect();
+    if changes.is_empty() {
+        return;
+    }
+    let mut tx = Tx::new(now);
+    // A refused write leaves the need showing, and the timer reads again.
+    if tx.commit(state, changes).is_ok() {
+        fold_in(fx, post_commit(state, tx));
+    }
 }

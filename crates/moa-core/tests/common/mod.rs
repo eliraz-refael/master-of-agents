@@ -4,6 +4,7 @@
 
 pub mod asks;
 pub mod central;
+pub mod codex;
 pub mod layouts;
 pub mod world;
 

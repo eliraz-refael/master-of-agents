@@ -4,8 +4,6 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-
 use moa_core::UtcMs;
 use moa_core::change::Change;
 use moa_core::effect::{Input, handle_checked};
@@ -16,74 +14,19 @@ use moa_core::state::{Deps, EventWhat, State};
 use moa_testkit::brain::TypicalBrain;
 
 use common::asks;
+use common::codex::{TOML, lantern, open_with, world_with};
 use common::*;
 
-const TOML: &str = r#"
-[brains.default]
-folders = ["~/private"]
-open_account = "acct-a"
-
-[accounts.acct-a]
-kind = "claude"
-store = "~/.claude-a"
-launcher = "/opt/claude"
-
-[accounts.acct-c]
-kind = "codex"
-store = "~/.codex-c"
-launcher = "/opt/codex"
-
-[accounts.acct-h]
-kind = "codex"
-store = "~/.codex"
-launcher = "/opt/codex"
-
-[accounts.acct-n]
-kind = "codex"
-store = "~/.codex-n"
-"#;
-
-const MOA_EXE: &str = "/opt/moa/bin/moa";
 const NO_LAUNCHER: &str = "can't find codex for acct-n: set its launcher in moa.toml";
 const IDLE_ID: &str = "01b00000-0000-7000-8000-000000000001";
 const C1: &str = "01b0c000-0000-7000-8000-000000000001";
 
-/// [`TOML`] with `open_account` set to `account` and Codex's flags in the deps, linked.
 fn world_opening(account: &str) -> (TypicalBrain, State) {
-    let toml = TOML.replace(
-        "open_account = \"acct-a\"",
-        &format!("open_account = \"{account}\""),
-    );
-    let b = TypicalBrain::new();
-    let deps = Deps {
-        session_plugin: PathBuf::from(PLUGIN),
-        home: b.home.clone(),
-        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
-        ..Deps::default()
-    };
-    let snapshot = b.snapshot();
-    let mut st = loaded_with(&b, &toml, deps, snapshot);
-    link_up(&b, &mut st);
-    (b, st)
+    world_with(account, |_| {})
 }
 
 fn world() -> (TypicalBrain, State) {
     world_opening("acct-a")
-}
-
-fn lantern(b: &TypicalBrain) -> PathBuf {
-    b.home.join("private/lantern")
-}
-
-fn open_with(path: &Path, account: Option<&str>, prompt: Option<&str>) -> Op {
-    Op::SessionOpen {
-        path: path.to_path_buf(),
-        account: account.map(String::from),
-        title: None,
-        group: None,
-        prompt: prompt.map(String::from),
-        bg: false,
-    }
 }
 
 /// The hook flags of a Codex launch, written out: one `-c` per event, each hook's command

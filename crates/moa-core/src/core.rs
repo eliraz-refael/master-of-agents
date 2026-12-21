@@ -10,6 +10,7 @@ use crate::central::{self, Waiter};
 use crate::central::{opening, watchdog};
 use crate::change::Change;
 use crate::cockpit;
+use crate::codex;
 use crate::config_reload;
 use crate::console;
 use crate::conversations;
@@ -48,6 +49,7 @@ use crate::{Now, UtcMs};
 pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     state.set_now(&now);
     let sleep_fired = matches!(input, Input::Timer(TimerKey::Sleep));
+    let trust_fired = matches!(input, Input::Timer(TimerKey::Trust));
     let terminals_fired = matches!(input, Input::Timer(TimerKey::Terminals));
     let wake_fired = matches!(input, Input::Timer(TimerKey::Wake));
     let watchdog_fired = matches!(input, Input::Timer(TimerKey::Watchdog));
@@ -68,6 +70,8 @@ pub fn handle(state: &mut State, input: Input, now: Now) -> Vec<Effect> {
     read_into(state, &now, &mut fx);
     // Whatever this input changed, a session it left due and eligible goes to sleep (R19).
     sleep::run(state, &now, sleep_fired, &mut fx);
+    // A Codex session waiting on its trust question is read again, or given its need.
+    codex::run(state, &now, trust_fired, &mut fx);
     // So does a terminal's kill or timeout, once moa may act on its tab (T8).
     terminals::run(state, &now, terminals_fired, &mut fx);
     // A request waiting for an ask's answer hears it, or that its wait ran out (A4); before
@@ -189,6 +193,7 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             state.refuse_writes = refuse_writes;
             // The timers this input armed may have been lost with it: they are armed again.
             state.sleep_at = None;
+            state.trust_at = None;
             state.terminals_at = None;
             state.central.wake_armed = None;
             state.central.watchdog.armed = None;
@@ -513,7 +518,8 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
             | TimerKey::Wake
             | TimerKey::Watchdog
             | TimerKey::Asks
-            | TimerKey::Caffeinate,
+            | TimerKey::Caffeinate
+            | TimerKey::Trust,
         ) => Vec::new(),
         // The shared folder is fed to the switch at the end of `handle`.
         Input::Caffeinate(_) => Vec::new(),

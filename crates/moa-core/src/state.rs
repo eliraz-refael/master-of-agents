@@ -208,6 +208,8 @@ pub struct Deps {
     /// The flags every Codex session is started with (`moa_agents::codex::launch_flags`): the
     /// tracking hooks on the command line.
     pub codex_flags: Vec<String>,
+    /// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
+    pub codex_trust: fn(&Path, &Path) -> Trust,
     /// The agent a pane runs, from its process (and children) and its start command
     /// (the daemon reads them in-process), or that none does, or that the reads failed.
     /// Called only where a pane is checked, never per event.
@@ -292,6 +294,7 @@ impl Default for Deps {
             new_uuid: sequential_uuid,
             session_plugin: PathBuf::new(),
             codex_flags: Vec::new(),
+            codex_trust: |_, _| Trust::Unknown,
             inspect: |_, _| Inspected::Gone,
             process_name: |_| None,
             transcript: |_, _| TranscriptCheck::Present(PathBuf::new()),
@@ -429,6 +432,9 @@ pub struct State {
     /// The sleep deadline the timer is armed at, if any (R19): `SetTimer` and `CancelTimer`
     /// go out only when it changes.
     pub(crate) sleep_at: Option<UtcMs>,
+    /// The moment the trust timer is armed at, if any, as `sleep_at` is: while a Codex
+    /// session shows the trust need ([`crate::codex::run`]).
+    pub(crate) trust_at: Option<UtcMs>,
     /// The closes moa started, by record, until a listing no longer shows their tab
     /// ([`crate::terminals::Closing`]). Kept in memory, and forgotten when the link is lost,
     /// another server comes, or the core reloads.
@@ -561,6 +567,7 @@ impl State {
             looked_at: BTreeSet::new(),
             term_ls: Vec::new(),
             sleep_at: None,
+            trust_at: None,
             closing: BTreeMap::new(),
             terminals_at: None,
             recent_hooks: VecDeque::new(),

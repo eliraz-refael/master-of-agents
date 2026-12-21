@@ -12,7 +12,7 @@ use crate::Now;
 use crate::change::Change;
 use crate::cockpit::build::tab_name;
 use crate::cockpit::run::{CockpitOp, Held, queue, through_queue};
-use crate::codex::NOT_STARTED;
+use crate::codex::{self, NOT_STARTED};
 use crate::config::{AccountConfig, AccountName};
 use crate::conversations::{Found, IndexRow, find};
 use crate::core::{Tx, finish_op, post_commit};
@@ -234,6 +234,13 @@ pub(crate) struct OpenArgs<'a> {
     pub project: Option<ProjectId>,
 }
 
+/// What `open` starts: Claude in a conversation moa names, or Codex, whose conversation its
+/// first event binds.
+enum OpenAgent {
+    Claude(String),
+    Codex,
+}
+
 /// What `open`'s checks found: the link's connection, the account and its launcher, and the
 /// group.
 struct Opening {
@@ -334,9 +341,9 @@ pub(crate) fn open(
     let new_uuid = state.deps().new_uuid;
     let id = SessionId(new_uuid(now.wall));
     // Only Claude's conversation is ours to name; Codex's is bound by its first event.
-    let conv = match acct.kind {
-        AgentKind::Claude => Some(new_uuid(now.wall).to_string()),
-        AgentKind::Codex => None,
+    let launch = match acct.kind {
+        AgentKind::Claude => OpenAgent::Claude(new_uuid(now.wall).to_string()),
+        AgentKind::Codex => OpenAgent::Codex,
     };
     let path = a.path.display().to_string();
     let store = acct.store.display().to_string();
@@ -368,7 +375,11 @@ pub(crate) fn open(
         last_seen_at: Some(now.wall),
     };
     let mut changes = vec![Change::Session(session)];
-    changes.extend(conv.as_ref().map(|c| {
+    let named = match &launch {
+        OpenAgent::Claude(c) => Some(c),
+        OpenAgent::Codex => None,
+    };
+    changes.extend(named.map(|c| {
         Change::Conversation(Conversation {
             agent_kind: AgentKind::Claude,
             conversation_id: c.clone(),
@@ -392,8 +403,8 @@ pub(crate) fn open(
     }
     tx.ui(state, changes, format!("opened {title} with {name}"))?;
 
-    let window = match (acct.kind, &conv) {
-        (AgentKind::Claude, Some(c)) => {
+    let window = match &launch {
+        OpenAgent::Claude(c) => {
             let spec = LaunchSpec {
                 id,
                 title: &title,
@@ -405,7 +416,7 @@ pub(crate) fn open(
             };
             new_window(state, conn, &spec)
         }
-        (AgentKind::Codex, _) => {
+        OpenAgent::Codex => {
             let spec = CodexSpec {
                 id,
                 title: &title,
@@ -416,7 +427,6 @@ pub(crate) fn open(
             };
             codex_window(state, conn, &spec)
         }
-        (AgentKind::Claude, None) => unreachable!("a Claude open names its conversation"),
     };
     Ok((id, window))
 }
@@ -1456,10 +1466,11 @@ fn bind(
         bound_at: launching.launched_at,
         tracked: true,
     };
-    if tx
-        .commit(state, vec![Change::PaneBinding(binding)])
-        .is_err()
-    {
+    // A Codex tab whose folder Codex hasn't a trust entry for shows its question, which
+    // sends no event, from the moment it is bound.
+    let mut changes = vec![Change::PaneBinding(binding)];
+    changes.extend(codex::on_bind(state, &s));
+    if tx.commit(state, changes).is_err() {
         // The tab runs, untagged: `adopt` binds it to its session (its agent carries
         // `MOA_SESSION`), and so does reconcile at the next connection.
         logs.push(warn(format!("the tab of session {id} was not saved")));

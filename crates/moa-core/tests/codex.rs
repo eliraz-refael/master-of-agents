@@ -8,7 +8,7 @@ mod common;
 use moa_core::UtcMs;
 use moa_core::change::Change;
 use moa_core::effect::{Effect, Input, LogLevel, TimerKey, TmuxIn, handle_checked};
-use moa_core::hook::{HookEnvelope, HookKind, StartSource};
+use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{
     Activity, AgentKind, AskStatus, AskTarget, Conversation, ConversationReason, Lifecycle,
@@ -19,6 +19,7 @@ use moa_core::state::{Deps, EventWhat, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
 
+use common::codex::codex_hook;
 use common::*;
 
 const TOML: &str = r#"
@@ -189,27 +190,6 @@ fn world(specs: &[Spec]) -> (TypicalBrain, State) {
 fn codex_brain() -> (TypicalBrain, State, SessionId) {
     let (b, st) = world(&[Spec::codex(false)]);
     (b, st, id(X))
-}
-
-/// A hook from Codex session `session`, in conversation `conv`, `plus_ms` after the brain's
-/// now, with `store_dir` `<home>/.codex-c` and pid 300.
-fn codex_hook(
-    b: &TypicalBrain,
-    session: SessionId,
-    conv: &str,
-    seq: u32,
-    plus_ms: i64,
-    kind: HookKind,
-) -> Input {
-    let at = UtcMs(b.now().wall.0 + plus_ms);
-    let mut envelope: HookEnvelope = envelope(&session.to_string(), conv, at, seq, kind);
-    envelope.agent = AgentKind::Codex;
-    envelope.store_dir = Some(b.home.join(".codex-c").display().to_string());
-    envelope.pid = 300;
-    Input::Hook {
-        reply: None,
-        envelope,
-    }
 }
 
 /// `input`, `plus_ms` after the brain's now.

@@ -242,6 +242,17 @@ pub enum TranscriptCheck {
     NotChecked,
 }
 
+/// What Codex's `config.toml` says of a folder ([`crate::state::Deps::codex_trust`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trust {
+    /// The folder has a trust entry: Codex won't ask.
+    Trusted,
+    /// It has none: Codex will ask whether to trust it.
+    NoEntry,
+    /// The file or its entry isn't something moa can read, so moa says nothing.
+    Unknown,
+}
+
 /// One Claude conversation found on disk by scanning a store: the transcript
 /// `<store>/projects/<slot>/<id>.jsonl`, the folder its `cwd` names, its title, and the
 /// transcript's modification time.

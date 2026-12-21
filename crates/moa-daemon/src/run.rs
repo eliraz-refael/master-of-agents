@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use moa_core::config::{BrainName, CONSTITUTION_NAME, Config, UiConfig};
-use moa_core::model::AgentKind;
+use moa_core::model::{AgentKind, Trust};
 use moa_core::state::{Deps, PanelLaunch};
 use moa_core::upgrade::UpgradeFacts;
 use moa_platform::fs::write_if_changed;
@@ -250,6 +250,11 @@ fn undeleted(p: PathBuf) -> PathBuf {
 /// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
 /// `MOA_ROOT` when sandboxed, so a sandboxed panel talks to this daemon, never the real one.
 /// A real home's panel needs nothing: the switch flag that let the daemon in lets it in (L8).
+/// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
+fn codex_trust(store: &Path, root: &Path) -> Trust {
+    moa_agents::codex::trust(store, root, moa_platform::canonical)
+}
+
 fn panel_launch(paths: &Paths, exe: &Path) -> PanelLaunch {
     let env = if paths.is_sandboxed() {
         vec![("MOA_ROOT".to_string(), paths.home().display().to_string())]
@@ -394,6 +399,7 @@ async fn bring_up(
             new_uuid: moa_store::new_uuid,
             session_plugin,
             codex_flags: moa_agents::codex::launch_flags(exe),
+            codex_trust,
             inspect: crate::inspect::inspect_pane,
             process_name: moa_platform::proc::name,
             transcript: moa_agents::claude::find_transcript,

@@ -2,6 +2,8 @@
 
 pub mod launch;
 pub mod normalize;
+pub mod trust;
 
 pub use launch::{EVENTS, launch_flags};
 pub use normalize::{QUESTION_TOOL, REVIEWER_MODEL, normalize};
+pub use trust::trust;
