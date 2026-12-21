@@ -155,7 +155,8 @@ fn menu_command(does: Does, popups: Popups) -> String {
 /// The menu's lines, written from the key table, without the menu's own key or the layout
 /// digits (the layouts menu, `Layouts…`, has every layout). `tall`: a separator between
 /// groups, and the greyed note on moving between splits; otherwise neither, and without
-/// `Terminals…`, moa's inbox and the picker's other form (`s`), for a short terminal.
+/// `Terminals…`, moa's inbox, the day's plan and the picker's other form (`s`), for a short
+/// terminal.
 fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
     let mut items: Vec<String> = Vec::new();
     for (i, group) in ctrl_a(form).into_iter().enumerate() {
@@ -171,9 +172,10 @@ fn menu_items(tall: bool, form: Form, popups: Popups) -> Vec<String> {
                 // The menu doesn't list itself, nor a layout: `Layouts…` lists them all.
                 Does::Move | Does::Menu | Does::Moa(KeyAction::Layout(_)) => continue,
                 // The short menu keeps to 24 rows: `Ctrl-a T` still opens the view,
-                // `Ctrl-a i` moa's inbox, and `Ctrl-a s` the picker's other form (`Find a
-                // session…` opens the picker). `Leave moa` stays: it is the way out.
-                Does::Popup(View::Terms | View::Console) if !tall => continue,
+                // `Ctrl-a i` moa's inbox, `Ctrl-a y` the day's plan, and `Ctrl-a s` the
+                // picker's other form (`Find a session…` opens the picker). `Leave moa`
+                // stays: it is the way out.
+                Does::Popup(View::Terms | View::Console | View::Day) if !tall => continue,
                 _ if !tall && b.key == "s" => continue,
                 _ => format!(
                     "\"{}\" {} {}",

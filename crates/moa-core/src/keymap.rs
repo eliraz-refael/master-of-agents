@@ -121,7 +121,14 @@ pub fn ctrl_a(form: Form) -> Vec<Vec<Binding>> {
             ),
             moa(
                 KeyAction::Plan,
-                "the big picture: what every session is doing",
+                "the plan panel: today's plan, and the big picture behind Tab",
+            ),
+            plain(
+                "y",
+                "Today's plan…",
+                "today's plan in a popup: start the day with one key, swap a line, add one \
+                 parked thing",
+                Does::Popup(View::Day),
             ),
             moa(
                 KeyAction::Agent,
@@ -403,6 +410,42 @@ mod tests {
             let first = &ctrl_a(form)[0];
             let at = |key: &str| first.iter().position(|b| b.key == key);
             assert_eq!(at("w"), at("n").map(|n| n + 1), "{form:?}");
+        }
+    }
+
+    /// `y` opens the day's plan in a popup, in either form, right after `p`; `p` is the plan
+    /// panel.
+    #[test]
+    fn the_day_key_follows_p() {
+        for form in FORMS {
+            let b = binding(form, "y");
+            assert_eq!(b.does, Does::Popup(View::Day), "{form:?}");
+            assert_eq!(b.label, "Today's plan…");
+            assert_eq!(
+                b.help,
+                "today's plan in a popup: start the day with one key, swap a line, add one \
+                 parked thing"
+            );
+            let first = &ctrl_a(form)[0];
+            let at = |key: &str| first.iter().position(|b| b.key == key);
+            assert_eq!(at("y"), at("p").map(|p| p + 1), "{form:?}");
+            let p = binding(form, "p");
+            assert_eq!(p.label, "Plan panel");
+            assert_eq!(
+                p.help,
+                "the plan panel: today's plan, and the big picture behind Tab"
+            );
+        }
+    }
+
+    /// The toast names the key the table has for the day's plan.
+    #[test]
+    fn the_day_toast_names_the_day_key() {
+        for form in FORMS {
+            assert_eq!(
+                crate::tmux::toast::DAY_KEY,
+                format!("Ctrl-a {}", binding(form, "y").key)
+            );
         }
     }
 

@@ -5,7 +5,9 @@ expression: "debug_lines(&help::build(&data, &ctx, 80))"
 [head*]Ctrl-a keys
 [head]  c      [text]go to the console panel
 [head]  t      [text]the sessions tree: every session, by group
-[head]  p      [text]the big picture: what every session is doing
+[head]  p      [text]the plan panel: today's plan, and the big picture behind Tab
+[head]  y      [text]today's plan in a popup: start the day with one key, swap a line, add
+[text]         [text]one parked thing
 [head]  g      [text]the agent spot: the session open in the cockpit
 [head]  /      [text]find a session: type part of its name, Enter jumps
 [head]  s      [text]find a session in a full tab: type part of its name, Enter jumps

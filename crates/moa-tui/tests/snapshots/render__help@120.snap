@@ -6,7 +6,8 @@ expression: text
 │ Ctrl-a keys                                                                                                          │
 │   c      go to the console panel                                                                                     │
 │   t      the sessions tree: every session, by group                                                                  │
-│   p      the big picture: what every session is doing                                                                │
+│   p      the plan panel: today's plan, and the big picture behind Tab                                                │
+│   y      today's plan in a popup: start the day with one key, swap a line, add one parked thing                      │
 │   g      the agent spot: the session open in the cockpit                                                             │
 │   /      find a session: type part of its name, Enter jumps                                                          │
 │   s      find a session in a full tab: type part of its name, Enter jumps                                            │
@@ -14,7 +15,6 @@ expression: text
 │   w      a new session in a new worktree of a project: pick the project, type one name                               │
 │   $      a plain terminal in a new tab (for a dev server…), in the folder of the agent or session you're on; `exit`  │
 │          closes it                                                                                                   │
-│   T      every terminal: what's running, when you last touched it; close, name, note, timeout                        │
 │                                                                                                                      │
 │ j/k scroll · q close                                                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
