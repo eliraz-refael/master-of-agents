@@ -1,4 +1,6 @@
-//! `moa hook claude`: what Claude Code runs on every event, the payload on stdin. It sends
+//! `moa hook claude` and `moa hook codex`: what Claude Code and Codex run on every event,
+//! the payload on stdin. The two differ in data only: the env they read, the payload fields
+//! a cut keeps and the store that routes. Any other word does nothing. It sends
 //! one JSON-RPC line to the brain's daemon, or spools it when the daemon is down. It uses std
 //! only (no runtime, no client library, no child process), writes nothing to stderr and
 //! always exits 0, so an agent never fails or waits on moa. Only SessionStart waits, at most
@@ -16,7 +18,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use moa_core::config::{BrainName, Config, caller_store};
+use moa_core::config::{BrainName, Config, agent_store};
 use moa_core::hook::{HOOK_LINE_V, HookEnv, HookLine};
 use moa_core::model::AgentKind;
 use moa_core::route::{Route, route};
@@ -49,6 +51,22 @@ const KEPT: [&str; 9] = [
     "new_cwd",
 ];
 
+/// The same for Codex: its own fields (`turn_id` and `agent_id` tell a subagent's turn,
+/// `model` the reviewer's, `status` and `error` a failed one) in place of Claude's.
+const CODEX_KEPT: [&str; 11] = [
+    "hook_event_name",
+    "session_id",
+    "cwd",
+    "transcript_path",
+    "tool_name",
+    "source",
+    "turn_id",
+    "agent_id",
+    "model",
+    "status",
+    "error",
+];
+
 pub fn run(args: &[OsString]) -> ExitCode {
     let at_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -58,10 +76,14 @@ pub fn run(args: &[OsString]) -> ExitCode {
     // Process-wide, so it is set here and not in `quietly`: a test calling `quietly` must
     // not silence every other test's panic.
     std::panic::set_hook(Box::new(|_| {}));
-    quietly(|| {
-        if args.get(2).is_some_and(|a| a == "claude") {
-            hook_claude(at_ns, args.get(3).is_some_and(|a| a == "--from-spike"));
-        }
+    quietly(|| match args.get(2).and_then(|a| a.to_str()) {
+        Some("claude") => hook_agent(
+            AgentKind::Claude,
+            at_ns,
+            args.get(3).is_some_and(|a| a == "--from-spike"),
+        ),
+        Some("codex") => hook_agent(AgentKind::Codex, at_ns, false),
+        _ => {}
     });
     ExitCode::SUCCESS
 }
@@ -72,7 +94,7 @@ fn quietly(f: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
-fn hook_claude(at_ns: i64, from_spike: bool) {
+fn hook_agent(agent: AgentKind, at_ns: i64, from_spike: bool) {
     let mut input = Vec::new();
     if std::io::stdin()
         .lock()
@@ -82,16 +104,21 @@ fn hook_claude(at_ns: i64, from_spike: bool) {
     {
         return;
     }
-    let Some(payload) = parse_payload(&input) else {
+    let kept: &[&str] = match agent {
+        AgentKind::Claude => &KEPT,
+        AgentKind::Codex => &CODEX_KEPT,
+    };
+    let Some(payload) = parse_payload(&input, kept) else {
         return;
     };
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let claude = agent == AgentKind::Claude;
     let mut env = HookEnv {
         moa_session: var("MOA_SESSION"),
         moa_brain: if from_spike { None } else { var("MOA_BRAIN") },
-        claude_config_dir: var("CLAUDE_CONFIG_DIR"),
-        claude_session_id: var("CLAUDE_CODE_SESSION_ID"),
-        codex_home: None,
+        claude_config_dir: claude.then(|| var("CLAUDE_CONFIG_DIR")).flatten(),
+        claude_session_id: claude.then(|| var("CLAUDE_CODE_SESSION_ID")).flatten(),
+        codex_home: (!claude).then(|| var("CODEX_HOME")).flatten(),
         tmux: var("TMUX"),
         tmux_pane: var("TMUX_PANE"),
     };
@@ -113,7 +140,7 @@ fn hook_claude(at_ns: i64, from_spike: bool) {
             .and_then(|(c, db)| spike_brain(c, Path::new(&db)))
             .map(|b| b.as_str().to_string());
     }
-    let Some(brain) = pick_brain(&paths, &env, &payload, config) else {
+    let Some(brain) = pick_brain(&paths, agent, &env, &payload, config) else {
         return;
     };
     let Ok(socket) = paths.socket(brain.as_str()) else {
@@ -122,7 +149,7 @@ fn hook_claude(at_ns: i64, from_spike: bool) {
     let session_start = payload["hook_event_name"] == "SessionStart";
     let hook = HookLine {
         v: HOOK_LINE_V,
-        agent: AgentKind::Claude,
+        agent,
         at_ns,
         pid: std::process::id(),
         seq: 0,
@@ -150,7 +177,7 @@ fn hook_claude(at_ns: i64, from_spike: bool) {
 
 /// The payload as an object, cut down when it is too big for the wire. `None` for anything
 /// that isn't a JSON object (or a too-big one whose event name can't be found).
-fn parse_payload(input: &[u8]) -> Option<Value> {
+fn parse_payload(input: &[u8], kept: &[&str]) -> Option<Value> {
     if input.len() <= HOOK_PAYLOAD_ROOM {
         return match serde_json::from_slice::<Value>(input) {
             Ok(v @ Value::Object(_)) => Some(v),
@@ -159,20 +186,20 @@ fn parse_payload(input: &[u8]) -> Option<Value> {
     }
     // Too big to forward whole, and perhaps cut off by the cap, so no whole parse: take the
     // kept fields as far as they come before the end.
-    let mut kept = Map::new();
-    let _ = serde_json::Deserializer::from_slice(input).deserialize_map(Pick(&mut kept));
-    if !kept.contains_key("hook_event_name") {
+    let mut found = Map::new();
+    let _ = serde_json::Deserializer::from_slice(input).deserialize_map(Pick(kept, &mut found));
+    if !found.contains_key("hook_event_name") {
         return None;
     }
-    kept.insert("moa_cut".into(), Value::Bool(true));
-    Some(Value::Object(kept))
+    found.insert("moa_cut".into(), Value::Bool(true));
+    Some(Value::Object(found))
 }
 
-/// Collects `KEPT` fields from an object, skipping the rest. The fields it has found stay
+/// Collects the kept fields from an object, skipping the rest. The fields it has found stay
 /// in the map even when the input ends early.
-struct Pick<'a>(&'a mut Map<String, Value>);
+struct Pick<'a, 'k>(&'k [&'k str], &'a mut Map<String, Value>);
 
-impl<'de> Visitor<'de> for Pick<'_> {
+impl<'de> Visitor<'de> for Pick<'_, '_> {
     type Value = ();
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -181,9 +208,9 @@ impl<'de> Visitor<'de> for Pick<'_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
-            if KEPT.contains(&key.as_str()) {
+            if self.0.contains(&key.as_str()) {
                 let value = map.next_value::<Value>()?;
-                self.0.insert(key, value);
+                self.1.insert(key, value);
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -213,6 +240,7 @@ fn load_config(paths: &Paths) -> Option<Config> {
 /// route to, by `config` when it is already loaded. `None` when there is nowhere to send it.
 fn pick_brain(
     paths: &Paths,
+    agent: AgentKind,
     env: &HookEnv,
     payload: &Value,
     config: Option<Config>,
@@ -224,8 +252,13 @@ fn pick_brain(
         Some(c) => c,
         None => load_config(paths)?,
     };
-    let store = canonical(&caller_store(
-        env.claude_config_dir.as_deref().map(OsStr::new),
+    let dir = match agent {
+        AgentKind::Claude => &env.claude_config_dir,
+        AgentKind::Codex => &env.codex_home,
+    };
+    let store = canonical(&agent_store(
+        agent,
+        dir.as_deref().map(OsStr::new),
         paths.home(),
     ));
     let cwd = canonical(Path::new(payload.get("cwd")?.as_str()?));
@@ -283,7 +316,7 @@ mod tests {
     fn a_cut_payload_keeps_its_identifying_fields() {
         let mut input = too_big("x");
         input.extend_from_slice(br#"","tool_name":"Bash"}"#);
-        let cut = parse_payload(&input).expect("a cut payload");
+        let cut = parse_payload(&input, &KEPT).expect("a cut payload");
         assert_eq!(cut["hook_event_name"], "PostToolUse");
         assert_eq!(cut["session_id"], "conv-1");
         assert_eq!(cut["cwd"], "/work/Lantern");
@@ -298,7 +331,7 @@ mod tests {
         let mut input = too_big(r#"a\"b\n"#);
         // The cap falls just after a backslash, so the string ends inside an escape.
         input.push(b'\\');
-        let cut = parse_payload(&input).expect("a cut payload");
+        let cut = parse_payload(&input, &KEPT).expect("a cut payload");
         assert_eq!(cut["hook_event_name"], "PostToolUse");
         assert_eq!(cut["session_id"], "conv-1");
         assert_eq!(cut["cwd"], "/work/Lantern");
@@ -312,7 +345,7 @@ mod tests {
             input.push(b'x');
         }
         input.extend_from_slice(br#"","hook_event_name":"Stop"}"#);
-        assert_eq!(parse_payload(&input[..HOOK_PAYLOAD_ROOM + 10]), None);
+        assert_eq!(parse_payload(&input[..HOOK_PAYLOAD_ROOM + 10], &KEPT), None);
     }
 
     /// M3: a panic in the hook goes no further than `quietly`.
@@ -345,5 +378,20 @@ mod tests {
         // The daemon has answered and closed its end before the hook reads.
         daemon.join().expect("the daemon thread");
         assert_eq!(read_context(stream).as_deref(), Some("hi"));
+    }
+
+    /// A cut Claude payload keeps its old fields only: Codex's `error` is not one of them.
+    #[test]
+    fn a_claude_cut_keeps_only_its_old_fields() {
+        let head = r#"{"hook_event_name":"StopFailure","session_id":"conv-1","error":"rate_limit","tool_response":""#;
+        let mut input = head.as_bytes().to_vec();
+        while input.len() <= HOOK_PAYLOAD_ROOM {
+            input.push(b'x');
+        }
+        let cut = parse_payload(&input, &KEPT).expect("a cut payload");
+        assert_eq!(cut["hook_event_name"], "StopFailure");
+        assert!(cut.get("error").is_none());
+        let cut = parse_payload(&input, &CODEX_KEPT).expect("a cut payload");
+        assert_eq!(cut["error"], "rate_limit");
     }
 }
