@@ -370,9 +370,7 @@ fn forget_launch(dir: &Path) {
 
 /// How many sessions `moactl ls` lists for conversation `conv`.
 fn sessions_on(r: &Rig, conv: &str) -> usize {
-    let rows: Value = serde_json::from_str(&moactl_ok(&r.tb, &r.term, &["--json", "ls"])).unwrap();
-    rows.as_array()
-        .unwrap()
+    ls_rows(&r.tb)
         .iter()
         .filter(|row| row["conversation"] == conv)
         .count()
@@ -550,13 +548,15 @@ fn codex_by_hand(r: &Rig, dir: &Path, args: &str) -> String {
     );
     forget_launch(dir);
     let pane = type_in_new_tab(&r.tb, dir, &line);
-    launch_of(dir);
+    // Its own launch record: it had no moa environment, so no session.
+    let launch = launch_of(dir);
+    assert!(launch["moa_session"].is_null(), "{launch}");
     pane
 }
 
-/// `moactl args…` without the must-succeed: its output.
-fn moactl_run(r: &Rig, args: &[&str]) -> std::process::Output {
-    run_exe(&r.tb, &moactl(&r.tb), args, &[("MOA_BRAIN", B)])
+/// Every pane of the server.
+fn listed_panes(r: &Rig) -> Vec<String> {
+    listed(&r.tb, &["list-panes", "-a"], "#{pane_id}")
 }
 
 /// A Codex typed into a tab is listed, adopted on its conversation, and restarted under moa
@@ -582,7 +582,7 @@ fn a_codex_started_by_hand_is_adopted_and_restarted_under_moa() {
     // A second one, started with no conversation: refused, then given its id.
     let other = folder(&r, "kiln");
     let bare = codex_by_hand(&r, &other, "");
-    let o = moactl_run(&r, &["adopt", &bare]);
+    let o = moactl_run(&r.tb, &["adopt", &bare]);
     assert!(!o.status.success(), "{}{}", out(&o), err(&o));
     assert!(err(&o).contains(NO_CONVERSATION), "{}{}", out(&o), err(&o));
     let said = moactl_ok(&r.tb, &r.term, &["adopt", &bare, "--id", CONV_Y]);
@@ -591,13 +591,11 @@ fn a_codex_started_by_hand_is_adopted_and_restarted_under_moa() {
         "{said}"
     );
 
-    let rows: Value = serde_json::from_str(&moactl_ok(&r.tb, &r.term, &["--json", "ls"])).unwrap();
+    let rows = ls_rows(&r.tb);
     let id = rows
-        .as_array()
-        .unwrap()
         .iter()
         .find(|row| row["conversation"] == CONV_X)
-        .unwrap_or_else(|| panic!("{rows}"))["id"]
+        .unwrap_or_else(|| panic!("{rows:?}"))["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -617,11 +615,6 @@ fn a_codex_started_by_hand_is_adopted_and_restarted_under_moa() {
     assert!(gone.is_some(), "the hand-started tab {pane} is still there");
     let row = ls_row(&r.tb, &id).unwrap();
     assert_eq!(row["conversation"], CONV_X, "{row}");
-}
-
-/// Every pane of the server.
-fn listed_panes(r: &Rig) -> Vec<String> {
-    listed(&r.tb, &["list-panes", "-a"], "#{pane_id}")
 }
 
 /// A tab closed with `tmux kill-window` (tmux reports no pane exit for it) puts its session to

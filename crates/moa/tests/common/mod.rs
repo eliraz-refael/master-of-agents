@@ -380,12 +380,17 @@ pub fn moa_toml_with_launcher(tb: &TempBrain, launcher: &Path) {
     std::fs::write(paths.config_file(), toml).unwrap();
 }
 
-/// Session `id`'s row in `moa ls --json`, or `None` while it isn't listed.
-pub fn ls_row(tb: &TempBrain, id: &str) -> Option<Value> {
+/// Every row of `moa ls --json`.
+pub fn ls_rows(tb: &TempBrain) -> Vec<Value> {
     let o = run(tb, &["--json", "ls"], &[]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     let rows: Value = serde_json::from_str(&out(&o)).unwrap();
-    rows.as_array()?.iter().find(|r| r["id"] == id).cloned()
+    rows.as_array().cloned().unwrap_or_default()
+}
+
+/// Session `id`'s row in `moa ls --json`, or `None` while it isn't listed.
+pub fn ls_row(tb: &TempBrain, id: &str) -> Option<Value> {
+    ls_rows(tb).into_iter().find(|r| r["id"] == id)
 }
 
 /// Session `id`'s `display` in `moa ls --json`, or `None` while it isn't listed.
@@ -411,12 +416,7 @@ pub fn clients_become(tb: &TempBrain, want: &[&str]) {
 pub fn type_in_new_tab(tb: &TempBrain, dir: &Path, line: &str) -> String {
     let shell = tmux(tb, &["show-options", "-gv", "default-shell"]);
     assert_eq!(shell, "/bin/sh", "a terminal tab would run another shell");
-    let o = run_exe(
-        tb,
-        &moactl(tb),
-        &["--json", "term", &dir.display().to_string()],
-        &[("MOA_BRAIN", B)],
-    );
+    let o = moactl_run(tb, &["--json", "term", &dir.display().to_string()]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     let data: Value = serde_json::from_str(&out(&o)).unwrap();
     let pane = data["pane"]
@@ -888,11 +888,16 @@ pub fn select_row(tb: &TempBrain, pane: &str, text: &str) {
     panic!("the bar never reached {text:?}");
 }
 
+/// `moactl args…` for brain `default`, to the end whatever its status.
+pub fn moactl_run(tb: &TempBrain, args: &[&str]) -> Output {
+    run_exe(tb, &moactl(tb), args, &[("MOA_BRAIN", B)])
+}
+
 /// `moactl args…` for brain `default`, which must succeed; its stdout. A failure shows what
 /// `term` and the daemon say.
 #[track_caller]
 pub fn moactl_ok(tb: &TempBrain, term: &Terminal, args: &[&str]) -> String {
-    let o = run_exe(tb, &moactl(tb), args, &[("MOA_BRAIN", B)]);
+    let o = moactl_run(tb, args);
     assert!(
         o.status.success(),
         "moactl {args:?}: {}{}\n{}",
