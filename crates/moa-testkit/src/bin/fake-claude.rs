@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use moa_agents::claude::project_slot;
 use moa_testkit::FakeStep;
-use moa_testkit::fake::{in_temp, load_script as load_script_file, run_hook};
+use moa_testkit::fake::{hang, in_temp, load_script as load_script_file, run_hook, wait_for_file};
 use serde_json::{Map, Value, json};
 
 const FIRST_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -90,11 +90,7 @@ fn main() {
         match step {
             FakeStep::Hook { event, fields } => fake.fire(&event, fields),
             FakeStep::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
-            FakeStep::Wait { file } => {
-                while !fake.cwd.join(&file).exists() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            FakeStep::Wait { file } => wait_for_file(&fake.cwd.join(&file)),
             FakeStep::Answer { reply } => {
                 let prompt = fake.next_paste();
                 fake.fire("UserPromptSubmit", one("prompt", &prompt));
@@ -115,12 +111,6 @@ fn main() {
         }
     }
     hang()
-}
-
-fn hang() -> ! {
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
 }
 
 /// The pane's input as Claude's prompt box takes it: raw (every byte as it comes, nothing

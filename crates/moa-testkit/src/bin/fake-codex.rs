@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use moa_testkit::fake::{in_temp, load_script, run_hook};
+use moa_testkit::fake::{hang, in_temp, load_script, run_hook, wait_for_file};
 use moa_testkit::{FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep};
 use serde_json::{Map, Value, json};
 
@@ -77,11 +77,7 @@ fn main() {
         match step {
             FakeStep::Hook { event, fields } => fake.fire(&event, fields),
             FakeStep::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
-            FakeStep::Wait { file } => {
-                while !fake.cwd.join(&file).exists() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            FakeStep::Wait { file } => wait_for_file(&fake.cwd.join(&file)),
             // moa subscribes no SessionEnd, so a clean exit fires nothing.
             FakeStep::Exit => std::process::exit(0),
             FakeStep::Die => std::process::exit(1),
@@ -92,12 +88,6 @@ fn main() {
         }
     }
     hang()
-}
-
-fn hang() -> ! {
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
 }
 
 fn die(code: i32, message: &str) -> ! {
@@ -145,12 +135,11 @@ fn parse_args(argv: &[String]) -> Args {
 
 /// One `-c <key>=<value>`: a `hooks.<Event>` is read; any other key is kept and ignored.
 fn set(args: &mut Args, setting: &str) {
-    let Some((key, value)) = setting.split_once('=') else {
-        return;
-    };
+    let (key, value) = setting.split_once('=').unwrap_or((setting, ""));
     let Some(event) = key.strip_prefix("hooks.") else {
         return;
     };
+    // No `=` leaves `value` empty, which is no hook either.
     match hooks_of(value) {
         Some(hooks) => args.hooks.entry(event.into()).or_default().extend(hooks),
         None => die(3, &format!("fake-codex: bad -c hooks.{event}")),
@@ -222,7 +211,12 @@ impl Fake {
         if event == "SessionStart" {
             self.started = true;
         }
-        let turn = self.turn_for(event);
+        // A step's own `turn_id` is used as given and leaves the turn state alone.
+        let turn = if fields.contains_key("turn_id") {
+            None
+        } else {
+            self.turn_for(event)
+        };
         let mut payload = Map::new();
         payload.insert("session_id".into(), self.session_id.clone().into());
         if let Some(n) = turn {

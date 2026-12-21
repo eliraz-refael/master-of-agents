@@ -107,3 +107,17 @@ pub fn run_hook(
             .unwrap_or_default(),
     }
 }
+
+/// Sits there forever, as an idle agent does.
+pub fn hang() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// Waits until `path` exists ([`FakeStep::Wait`]).
+pub fn wait_for_file(path: &Path) {
+    while !path.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

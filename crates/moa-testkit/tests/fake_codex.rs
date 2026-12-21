@@ -222,6 +222,9 @@ fn bad_flags_and_bad_hooks_exit_non_zero() {
     let out = run(&["-c", "hooks.Stop=[{"]);
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: bad -c hooks.Stop"));
+    // So is a hook flag with no value.
+    let out = run(&["-c", "hooks.Stop"]);
+    assert_eq!(out.status.code(), Some(3));
     // A hook with no command is as bad.
     let out = run(&["-c", "hooks.Stop=[{hooks=[{type=\"command\"}]}]"]);
     assert_eq!(out.status.code(), Some(3));
@@ -277,4 +280,36 @@ fn a_hook_past_its_timeout_is_killed_and_the_script_goes_on() {
     ));
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!dir.path().join("seen.jsonl").exists());
+}
+
+#[test]
+fn an_explicit_turn_id_stays_out_of_the_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = "01b00000-0000-7000-8000-0000000000ff";
+    write_codex_script(
+        dir.path(),
+        &[
+            hook("PreToolUse", json!({"turn_id": other})),
+            prompt("one"),
+            hook("PostToolUse", json!({"turn_id": other})),
+            hook("Stop", json!({})),
+            hook("Stop", json!({"turn_id": other})),
+            prompt("two"),
+            FakeStep::Exit,
+        ],
+    );
+    finish(spawn(
+        dir.path(),
+        &[
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ],
+        &[],
+    ));
+    let seen = seen(dir.path());
+    let turns: Vec<&str> = seen.iter().filter_map(|p| p["turn_id"].as_str()).collect();
+    assert_eq!(turns, [other, TURN1, other, TURN1, other, TURN2]);
 }
