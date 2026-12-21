@@ -81,7 +81,7 @@ pub fn spec(state: &State) -> Result<(AccountName, AdapterSpec), OpError> {
 }
 
 /// How to start moa's agent on account `name`: refused when moa.toml doesn't have it, or it
-/// has no launcher or program for moa's agent.
+/// isn't a Claude account ([`MOA_ON_CLAUDE`]), or has no launcher or program for moa's agent.
 pub fn spec_on(state: &State, name: &AccountName) -> Result<AdapterSpec, OpError> {
     let brain = state.brain();
     let config = state.config();

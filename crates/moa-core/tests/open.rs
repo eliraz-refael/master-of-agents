@@ -97,20 +97,6 @@ fn lantern(b: &TypicalBrain) -> PathBuf {
     b.home.join("private/lantern")
 }
 
-fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
-    let fx = send(b, st, 1, op);
-    assert!(changes(&fx).is_empty(), "{fx:?}");
-    assert!(
-        !fx.iter()
-            .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
-        "{fx:?}"
-    );
-    match replies(&fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
-}
-
 #[test]
 fn open_sends_one_new_window_with_the_env() {
     let (b, mut st) = typical();

@@ -334,7 +334,10 @@ pub(crate) fn open(
     let new_uuid = state.deps().new_uuid;
     let id = SessionId(new_uuid(now.wall));
     // Only Claude's conversation is ours to name; Codex's is bound by its first event.
-    let conv = (acct.kind == AgentKind::Claude).then(|| new_uuid(now.wall).to_string());
+    let conv = match acct.kind {
+        AgentKind::Claude => Some(new_uuid(now.wall).to_string()),
+        AgentKind::Codex => None,
+    };
     let path = a.path.display().to_string();
     let store = acct.store.display().to_string();
     let session = Session {
@@ -389,8 +392,8 @@ pub(crate) fn open(
     }
     tx.ui(state, changes, format!("opened {title} with {name}"))?;
 
-    let window = match &conv {
-        Some(c) => {
+    let window = match (acct.kind, &conv) {
+        (AgentKind::Claude, Some(c)) => {
             let spec = LaunchSpec {
                 id,
                 title: &title,
@@ -402,7 +405,7 @@ pub(crate) fn open(
             };
             new_window(state, conn, &spec)
         }
-        None => {
+        (AgentKind::Codex, _) => {
             let spec = CodexSpec {
                 id,
                 title: &title,
@@ -413,6 +416,7 @@ pub(crate) fn open(
             };
             codex_window(state, conn, &spec)
         }
+        (AgentKind::Claude, None) => unreachable!("a Claude open names its conversation"),
     };
     Ok((id, window))
 }
@@ -647,11 +651,6 @@ fn importable(state: &State, row: &IndexRow) -> Result<(), OpError> {
         .ok()
         .and_then(|a| state.config().accounts.get(&a))
         .ok_or_else(|| OpError(NOT_LISTED.into()))?;
-    // The index holds Claude conversations; a row whose account has since become Codex's
-    // isn't resumed as one.
-    if acct.kind != AgentKind::Claude {
-        return Err(OpError(NO_CODEX_RESUME.into()));
-    }
     launcher_of(name, acct)?;
     let deps = state.deps();
     if !(deps.is_dir)(Path::new(&row.folder)) {

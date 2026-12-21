@@ -521,9 +521,14 @@ fn nothing_switches_on_its_own() {
 /// Codex account `acct-c` beside them.
 fn with_codex(moa_account: &str, open_account: &str) -> (TypicalBrain, State) {
     let b = TypicalBrain::new();
-    let base = common::central::toml(moa_account).replace(
+    let plain = common::central::toml(moa_account);
+    let base = plain.replace(
         "folders = [\"~/private\"]\n",
         &format!("folders = [\"~/private\"]\nopen_account = \"{open_account}\"\n"),
+    );
+    assert_ne!(
+        base, plain,
+        "the brain table moved: open_account wasn't set"
     );
     let text = format!(
         "{base}[accounts.acct-c]\nkind = \"codex\"\nstore = \"~/.codex-c\"\n\

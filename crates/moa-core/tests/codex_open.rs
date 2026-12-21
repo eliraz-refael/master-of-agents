@@ -8,15 +8,14 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, handle_checked};
+use moa_core::effect::{Input, handle_checked};
 use moa_core::live::{DisplayState, display_state};
-use moa_core::model::{
-    Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, Session, SessionId,
-};
+use moa_core::model::{Activity, AgentKind, Conversation, Lifecycle, Session};
 use moa_core::op::{Op, TaskAdd};
 use moa_core::state::{Deps, EventWhat, State};
 use moa_testkit::brain::TypicalBrain;
 
+use common::asks;
 use common::*;
 
 const TOML: &str = r#"
@@ -84,20 +83,6 @@ fn open_with(path: &Path, account: Option<&str>, prompt: Option<&str>) -> Op {
         group: None,
         prompt: prompt.map(String::from),
         bg: false,
-    }
-}
-
-fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
-    let fx = send(b, st, 1, op);
-    assert!(changes(&fx).is_empty(), "{fx:?}");
-    assert!(
-        !fx.iter()
-            .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
-        "{fx:?}"
-    );
-    match replies(&fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
     }
 }
 
@@ -335,45 +320,23 @@ fn the_worktree_popup_lists_codex_accounts() {
 #[test]
 fn resuming_a_codex_session_says_not_yet() {
     let b = TypicalBrain::new();
-    let id: SessionId = IDLE_ID.parse().unwrap();
     let at = UtcMs(b.now().wall.0 - 3_600_000);
     let mut snap = b.snapshot();
     snap.sessions.push(Session {
-        id,
         agent_kind: AgentKind::Codex,
         account: Some("acct-c".into()),
-        cwd: Some("/tmp/lantern".into()),
-        start_cwd: Some("/tmp/lantern".into()),
-        project_id: None,
-        title: Some("boards".into()),
-        title_locked: false,
-        group_path: None,
         lifecycle: Lifecycle::Ended,
-        activity: Activity::Idle,
         activity_at: Some(at),
         activity_why: None,
-        last_prompt: None,
-        last_turn_end_at: None,
-        seen_at: None,
         asleep_at: Some(at),
-        archived_at: None,
-        location: Location::Here,
-        resume_failed: false,
-        created_at: UtcMs(1),
         last_seen_at: Some(at),
+        ..asks::session(IDLE_ID, "boards", "lantern", Activity::Idle)
     });
     snap.conversations.push(Conversation {
         agent_kind: AgentKind::Codex,
         conversation_id: C1.into(),
-        session_id: id,
         store_dir: Some(b.home.join(".codex-c").display().to_string()),
-        spike_account: None,
-        reason: ConversationReason::Start,
-        first_seen_at: at,
-        last_seen_at: at,
-        transcript_path: None,
-        transcript_present: None,
-        transcript_checked_at: None,
+        ..asks::conversation(IDLE_ID)
     });
     let deps = Deps {
         home: b.home.clone(),

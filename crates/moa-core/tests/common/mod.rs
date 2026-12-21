@@ -195,6 +195,21 @@ pub fn the_listing(fx: &[Effect]) -> u64 {
     }
 }
 
+/// `op` is refused: its sentence, with nothing saved and no tab asked for.
+pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
+    let fx = send(b, st, 1, op);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
+        "{fx:?}"
+    );
+    match replies(&fx).as_slice() {
+        [(_, Err(e))] => e.0.clone(),
+        other => panic!("one refusal, got {other:?}"),
+    }
+}
+
 /// The commands of the one tokened `Open`, and its session.
 pub fn the_open(fx: &[Effect]) -> (SessionId, &[Cmd]) {
     let opens: Vec<_> = fx
