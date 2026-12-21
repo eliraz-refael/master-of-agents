@@ -394,6 +394,47 @@ store = "~/.codex-x"
     assert_eq!(launcher(&config, "acct-a"), None);
 }
 
+/// A Codex account without a launcher gets the `codex` on `PATH`, as the Claude accounts get
+/// the `claude`, each looked for once.
+#[test]
+fn a_codex_account_finds_codex_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .prefix("moa")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    // Never run: only found.
+    for name in ["claude", "codex"] {
+        let file = bin.join(name);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let text = r#"
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+[accounts.acct-b]
+kind = "claude"
+store = "~/.claude-b"
+[accounts.acct-x]
+kind = "codex"
+store = "~/.codex-x"
+"#;
+    let mut config = Config::parse(text, Path::new("/h")).unwrap();
+    let path = std::env::join_paths(["/nonexistent".into(), bin.clone()]).unwrap();
+    fill_launchers(&mut config, Some(&path));
+    let launcher = |a: &str| {
+        config.accounts[&moa_core::config::AccountName::parse(a).unwrap()]
+            .launcher
+            .clone()
+    };
+    assert_eq!(launcher("acct-x"), Some(bin.join("codex")));
+    assert_eq!(launcher("acct-a"), Some(bin.join("claude")));
+    assert_eq!(launcher("acct-b"), Some(bin.join("claude")));
+}
+
 /// The brain's folder is checked like the other private folders: a link in its place stops
 /// the daemon before it starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

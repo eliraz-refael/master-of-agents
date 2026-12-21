@@ -440,15 +440,6 @@ fn open_refuses_an_unknown_account() {
 }
 
 #[test]
-fn open_refuses_a_codex_account() {
-    let (b, mut st) = typical();
-    assert_eq!(
-        refused(&b, &mut st, with_account(&lantern(&b), "acct-x")),
-        "only Claude accounts can open sessions for now"
-    );
-}
-
-#[test]
 fn open_refuses_without_a_launcher() {
     let (b, mut st) = typical();
     assert_eq!(
@@ -1181,11 +1172,6 @@ fn check_open_and_open_refuse_alike() {
             with(""),
             true,
             "no account to open with: set open_account in moa.toml",
-        ),
-        (
-            with("open_account = \"acct-x\""),
-            true,
-            "only Claude accounts can open sessions for now",
         ),
         (
             with("open_account = \"acct-c\""),

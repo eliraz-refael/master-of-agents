@@ -1,5 +1,6 @@
 //! The daemon process: the lock, the socket, the core, and the loop that keeps them up.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -115,17 +116,20 @@ pub fn load_config_with_text(paths: &Paths) -> Result<(Config, ConfigText), Daem
     Ok((config, ConfigText(text)))
 }
 
-/// H16: a Claude account with no `launcher` uses the `claude` on `path`, looked for once,
-/// here, since the core can't search `PATH`. One still without a launcher can't open
-/// sessions.
+/// H16: an account with no `launcher` uses the program of its kind on `path` (`claude` or
+/// `codex`), looked for once per kind, here, since the core can't search `PATH`. One still
+/// without a launcher can't open sessions.
 pub(crate) fn fill_launchers(config: &mut Config, path: Option<&OsStr>) {
-    let mut found: Option<Option<PathBuf>> = None;
+    let mut found: HashMap<AgentKind, Option<PathBuf>> = HashMap::new();
     for a in config
         .accounts
         .values_mut()
-        .filter(|a| a.kind == AgentKind::Claude && a.launcher.is_none())
+        .filter(|a| a.launcher.is_none())
     {
-        a.launcher = found.get_or_insert_with(|| which("claude", path)).clone();
+        a.launcher = found
+            .entry(a.kind)
+            .or_insert_with(|| which(a.kind.as_str(), path))
+            .clone();
     }
 }
 
