@@ -435,6 +435,9 @@ pub struct State {
     /// keys for lookup: a hook that arrives twice is applied once.
     pub(crate) recent_hooks: VecDeque<(u32, u32, i64)>,
     pub(crate) recent_hook_set: HashSet<(u32, u32, i64)>,
+    /// What Codex's rules remember of each Codex session between events ([`crate::codex`]).
+    /// Kept in memory only: never stored, exported or published.
+    pub(crate) codex: BTreeMap<SessionId, crate::codex::CodexMem>,
     /// The sessions restarted under moa (R24), each with when the restart was saved and the
     /// tab it killed, since moa last took on a hand-started agent for them (an untracked
     /// binding, or a start that doesn't name them, sent after the restart). Every agent of
@@ -558,6 +561,7 @@ impl State {
             terminals_at: None,
             recent_hooks: VecDeque::new(),
             recent_hook_set: HashSet::new(),
+            codex: BTreeMap::new(),
             restarted: BTreeMap::new(),
             killed: BTreeMap::new(),
             not_found: BTreeMap::new(),

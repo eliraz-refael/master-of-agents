@@ -9,12 +9,13 @@ use moa_core::UtcMs;
 use moa_core::change::Change;
 use moa_core::effect::{Effect, Input, LogLevel, TimerKey, TmuxIn, handle_checked};
 use moa_core::hook::{HookEnvelope, HookKind, StartSource};
+use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{
     Activity, AgentKind, AskStatus, AskTarget, Conversation, ConversationReason, Lifecycle,
     Location, PaneBinding, Session, SessionId,
 };
 use moa_core::op::{ConnId, Op, ReqId};
-use moa_core::state::{Deps, State};
+use moa_core::state::{Deps, EventWhat, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
 
@@ -118,7 +119,8 @@ fn world(specs: &[Spec]) -> (TypicalBrain, State) {
             activity_why: (!spec.settled).then(|| moa_core::codex::NOT_STARTED.to_string()),
             last_prompt: None,
             last_turn_end_at: None,
-            seen_at: None,
+            // Seen once, so a turn that ends shows as done until it is seen again.
+            seen_at: Some(created),
             asleep_at: None,
             archived_at: None,
             location: Location::Here,
@@ -558,4 +560,303 @@ fn a_sleep_or_close_you_ask_for_still_works_on_a_codex_session() {
             assert!(st.binding(id(name)).is_none(), "{kind:?} asleep={asleep}");
         }
     }
+}
+
+const T1: &str = "turn-1";
+const T2: &str = "turn-2";
+const A1: &str = "agent-1";
+const A2: &str = "agent-2";
+const REPLY: &str = "<send_user_message_question_reply>\n[Red]";
+
+fn prompted(turn: &str, prompt: &str) -> HookKind {
+    HookKind::Prompted {
+        turn: turn.into(),
+        prompt: prompt.into(),
+    }
+}
+
+fn needs_answer(what: &str) -> HookKind {
+    HookKind::NeedsAnswer { what: what.into() }
+}
+
+fn needs_permission(tool: &str) -> HookKind {
+    HookKind::NeedsPermission { tool: tool.into() }
+}
+
+fn sub_needs(thread: &str, tool: &str) -> HookKind {
+    HookKind::SubagentNeedsPermission {
+        thread: thread.into(),
+        tool: tool.into(),
+    }
+}
+
+fn sub_cleared(thread: &str) -> HookKind {
+    HookKind::SubagentCleared {
+        thread: thread.into(),
+    }
+}
+
+/// A Codex session's run of events in conversation `C1`: each call is one hook, `ms` after
+/// the brain's now, with its own sequence number. What every call committed is kept.
+struct Run {
+    b: TypicalBrain,
+    st: State,
+    x: SessionId,
+    seq: u32,
+    fx: Vec<Effect>,
+    /// The session events there were before the run began.
+    skip: usize,
+}
+
+impl Run {
+    /// A fresh Codex session bound to `C1` by a start.
+    fn bound() -> Run {
+        let (b, st, x) = codex_brain();
+        let mut run = Run {
+            b,
+            st,
+            x,
+            seq: 0,
+            fx: Vec::new(),
+            skip: 0,
+        };
+        run.at(10, start(StartSource::Startup));
+        run.skip = run.st.session_events().count();
+        run
+    }
+
+    /// Hook `kind` at `ms`: what it committed.
+    fn at(&mut self, ms: i64, kind: HookKind) -> Vec<Effect> {
+        self.seq += 1;
+        let input = codex_hook(&self.b, self.x, C1, self.seq, ms, kind);
+        let fx = go(&self.b, &mut self.st, ms, input);
+        self.fx.extend(fx.clone());
+        fx
+    }
+
+    fn session(&self) -> Session {
+        session(&self.st, self.x)
+    }
+
+    /// How the session shows `ms` after the brain's now.
+    fn shown(&self, ms: i64) -> (DisplayState, String) {
+        display_state(&self.session(), UtcMs(self.b.now().wall.0 + ms))
+    }
+
+    /// How many `kind` rows of the events table every call has committed.
+    fn rows(&self, kind: &str) -> usize {
+        event_kinds(&self.fx).iter().filter(|k| *k == kind).count()
+    }
+
+    fn whats(&self) -> Vec<EventWhat> {
+        self.st
+            .session_events()
+            .skip(self.skip)
+            .map(|e| e.what)
+            .collect()
+    }
+}
+
+#[test]
+fn a_prompt_that_overtakes_the_first_start_binds_and_the_start_is_history() {
+    let (b, mut st, x) = codex_brain();
+    go(
+        &b,
+        &mut st,
+        200,
+        codex_hook(&b, x, C1, 1, 200, prompted(T1, "tidy the notes")),
+    );
+    let fx = go(
+        &b,
+        &mut st,
+        300,
+        codex_hook(&b, x, C1, 2, 50, start(StartSource::Startup)),
+    );
+    let s = session(&st, x);
+    assert_eq!(s.activity, Activity::Working);
+    assert_eq!(s.activity_why.as_deref(), Some("tidy the notes"));
+    let rows: Vec<_> = st.conversations_of(x).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].conversation_id, C1);
+    assert_eq!(rows[0].reason, ConversationReason::Start);
+    assert_eq!(event_kinds(&fx), ["session.started"]);
+}
+
+#[test]
+fn a_steer_keeps_the_turn_and_starts_nothing() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, prompted(T1, "also check the docs"));
+    let s = r.session();
+    assert_eq!(s.activity, Activity::Working);
+    assert_eq!(s.activity_why.as_deref(), Some("also check the docs"));
+    assert_eq!(s.last_prompt.as_deref(), Some("also check the docs"));
+    assert_eq!(r.rows("turn.started"), 1);
+    let steered = activity_texts(&r.fx);
+    assert_eq!(
+        steered.iter().filter(|t| t.contains('›')).count(),
+        1,
+        "{steered:?}"
+    );
+
+    r.at(
+        300,
+        HookKind::TurnEnded {
+            last_message: "All tidy.".into(),
+        },
+    );
+    assert_eq!(r.session().activity, Activity::Idle);
+    assert_eq!(r.session().activity_why.as_deref(), Some("All tidy."));
+    assert_eq!(r.shown(300), (DisplayState::Done, "All tidy.".into()));
+}
+
+#[test]
+fn a_new_turn_after_the_last_ended_is_a_turn() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, turn_ended());
+    r.at(300, prompted(T2, "now the docs"));
+    assert_eq!(r.rows("turn.started"), 2);
+    assert_eq!(r.session().activity_why.as_deref(), Some("now the docs"));
+}
+
+#[test]
+fn a_question_outlives_its_turn() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    assert_eq!(
+        r.shown(200),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+    assert_eq!(r.whats(), [EventWhat::NeedsYou]);
+
+    r.at(300, HookKind::NeedsCleared);
+    r.at(
+        400,
+        HookKind::TurnEnded {
+            last_message: "I sent the poll.".into(),
+        },
+    );
+    assert_eq!(
+        r.shown(400),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+    assert_eq!(
+        r.session().last_turn_end_at,
+        Some(UtcMs(r.b.now().wall.0 + 400))
+    );
+    assert_eq!(r.whats(), [EventWhat::NeedsYou]);
+
+    r.at(500, prompted(T2, "blue"));
+    assert_eq!(r.session().activity, Activity::Working);
+}
+
+#[test]
+fn a_reply_is_shown_as_answered_and_starts_nothing() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, prompted(T1, REPLY));
+    let s = r.session();
+    assert_eq!(s.activity, Activity::Working);
+    assert_eq!(s.activity_why.as_deref(), Some("answered its question"));
+    assert_eq!(r.rows("turn.started"), 1);
+    r.at(400, turn_ended());
+    assert_eq!(r.session().activity, Activity::Idle);
+}
+
+#[test]
+fn an_interrupt_is_idle_interrupted_not_failed() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, HookKind::TurnInterrupted);
+    let s = r.session();
+    assert_eq!(
+        (s.activity, s.activity_why.as_deref()),
+        (Activity::Idle, Some("interrupted"))
+    );
+    assert_eq!(s.last_turn_end_at, None);
+    assert_eq!(r.rows("turn.interrupted"), 1);
+    assert_eq!(r.whats(), []);
+
+    r.at(300, prompted(T2, "again"));
+    assert_eq!(r.rows("turn.started"), 2);
+}
+
+#[test]
+fn a_subagents_permission_is_cleared_only_by_its_own_thread() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, sub_needs(A1, "Bash"));
+    assert_eq!(
+        r.shown(200),
+        (DisplayState::Waiting, "permission: Bash".into())
+    );
+    assert_eq!(r.whats(), [EventWhat::NeedsYou]);
+
+    r.at(300, HookKind::NeedsCleared);
+    r.at(400, sub_cleared(A2));
+    assert_eq!(r.shown(400).0, DisplayState::Waiting);
+
+    r.at(500, sub_cleared(A1));
+    assert_eq!(
+        r.shown(500),
+        (DisplayState::Working, "tidy the notes".into())
+    );
+}
+
+#[test]
+fn a_subagents_model_request_never_answers_a_main_permission() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_permission("Bash"));
+    r.at(300, sub_cleared(A1));
+    assert_eq!(r.shown(300).0, DisplayState::Waiting);
+    r.at(400, HookKind::NeedsCleared);
+    assert_eq!(r.shown(400).0, DisplayState::Working);
+}
+
+#[test]
+fn a_subagents_events_mid_turn_change_nothing() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    let before = r.session();
+    let conversation = current(&r.st, r.x);
+    let fx = r.at(200, sub_cleared(A1));
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert_eq!(r.session(), before);
+    assert_eq!(r.session().activity_at, before.activity_at);
+    assert_eq!(current(&r.st, r.x), conversation);
+}
+
+#[test]
+fn a_failed_request_fails_and_a_later_request_recovers() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(
+        200,
+        HookKind::TurnFailed {
+            error: "the model was unreachable".into(),
+        },
+    );
+    assert_eq!(
+        r.shown(200),
+        (DisplayState::Failed, "the model was unreachable".into())
+    );
+    r.at(300, HookKind::NeedsCleared);
+    assert_eq!(
+        r.shown(300),
+        (DisplayState::Working, "tidy the notes".into())
+    );
+}
+
+#[test]
+fn a_new_conversation_clears_the_question() {
+    let mut r = Run::bound();
+    r.at(100, needs_answer("Red or blue?"));
+    assert_eq!(r.session().activity, Activity::NeedsAnswer);
+    let input = codex_hook(&r.b, r.x, C2, 50, 200, start(StartSource::Startup));
+    go(&r.b, &mut r.st, 200, input);
+    assert_eq!(r.session().activity, Activity::Idle);
 }

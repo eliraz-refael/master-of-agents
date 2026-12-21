@@ -107,8 +107,8 @@ fn lists(panes: &[String]) -> TmuxIn {
     }
 }
 
-/// A listing's four answers: sessions `moa` and `_moa`, `panes`, the user's terminal and moa's control client, and no
-/// terminals.
+/// A listing's four answers: sessions `moa` and `_moa`, `panes`, the user's terminal and
+/// moa's control client, and no terminals.
 fn listing_of(panes: &[String]) -> Vec<Result<Vec<String>, String>> {
     let panes: Vec<&str> = panes.iter().map(String::as_str).collect();
     lists_with_control(&panes, &[])
