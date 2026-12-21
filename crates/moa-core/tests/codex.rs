@@ -796,6 +796,7 @@ fn a_subagents_permission_is_cleared_only_by_its_own_thread() {
     assert_eq!(r.whats(), [EventWhat::NeedsYou]);
 
     r.at(300, HookKind::NeedsCleared);
+    assert_eq!(r.shown(300).0, DisplayState::Waiting);
     r.at(400, sub_cleared(A2));
     assert_eq!(r.shown(400).0, DisplayState::Waiting);
 
@@ -859,4 +860,32 @@ fn a_new_conversation_clears_the_question() {
     let input = codex_hook(&r.b, r.x, C2, 50, 200, start(StartSource::Startup));
     go(&r.b, &mut r.st, 200, input);
     assert_eq!(r.session().activity, Activity::Idle);
+}
+
+#[test]
+fn a_turn_that_says_interrupted_is_still_a_finished_turn() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(
+        200,
+        HookKind::TurnEnded {
+            last_message: "interrupted".into(),
+        },
+    );
+    assert_eq!(r.whats(), [EventWhat::Finished]);
+}
+
+#[test]
+fn a_turn_id_is_forgotten_when_the_tab_ends() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    assert_eq!(r.rows("turn.started"), 1);
+    feed(
+        &r.b,
+        &mut r.st,
+        TmuxIn::Notification(Notification::Message("moa:hook pane-exited %9".into())),
+    );
+    assert_eq!(r.session().lifecycle, Lifecycle::Ended);
+    r.at(400, prompted(T1, "carry on"));
+    assert_eq!(r.rows("turn.started"), 2);
 }

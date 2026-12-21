@@ -732,13 +732,7 @@ pub(crate) fn transition(before: &Session, env: &HookEnvelope) -> Session {
             }
         }
         HookKind::SessionEnded { .. } => s.lifecycle = Lifecycle::Ended,
-        HookKind::TurnStarted { prompt } => {
-            let prompt = cut_middle(prompt);
-            s.activity = Activity::Working;
-            s.last_prompt = Some(prompt.clone());
-            s.activity_why = Some(prompt);
-        }
-        HookKind::Steered { prompt } => {
+        HookKind::TurnStarted { prompt } | HookKind::Steered { prompt } => {
             let prompt = cut_middle(prompt);
             s.activity = Activity::Working;
             s.last_prompt = Some(prompt.clone());

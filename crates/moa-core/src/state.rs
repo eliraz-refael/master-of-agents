@@ -1146,6 +1146,10 @@ impl State {
                 self.suggestions.insert(r.id, r.clone());
             }
             Change::Session(r) => {
+                // Asleep or ended, a Codex session's turn and need are over with its tab.
+                if r.lifecycle == Lifecycle::Ended {
+                    self.codex.remove(&r.id);
+                }
                 self.sessions.insert(r.id, r.clone());
             }
             Change::Conversation(r) => {

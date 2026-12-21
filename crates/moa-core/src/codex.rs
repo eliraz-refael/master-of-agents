@@ -136,9 +136,10 @@ pub(crate) fn remember(
 }
 
 /// Whether the change to `after` tells the console nothing: an interrupt, which isn't a
-/// turn finishing.
-pub(crate) fn tells_nothing(_before: &Session, after: &Session) -> bool {
+/// turn finishing. An interrupt leaves `last_turn_end_at` alone, as a turn's end moves it.
+pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
     after.agent_kind == AgentKind::Codex
         && after.activity == Activity::Idle
         && after.activity_why.as_deref() == Some(INTERRUPTED)
+        && after.last_turn_end_at == before.last_turn_end_at
 }
