@@ -206,10 +206,7 @@ pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
             .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
         "{fx:?}"
     );
-    match replies(&fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
+    refusal(&fx)
 }
 
 /// The commands of the one tokened `Open`, and its session.
@@ -360,4 +357,29 @@ pub fn unsets(fx: &[Effect]) -> Vec<&Cmd> {
 /// What tab `pane` loses when its adopted agent left: the session tag, then the mark.
 pub fn untagged(pane: &str) -> Vec<Cmd> {
     vec![unset(pane, "@moa_session"), unset(pane, "@moa_adopted")]
+}
+
+/// Whether `fx` asks tmux a pane query.
+pub fn queried(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Tmux {
+                token: Some(TmuxToken::Query(_)),
+                ..
+            }
+        )
+    })
+}
+
+pub fn any_tmux(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| matches!(e, Effect::Tmux { .. }))
+}
+
+/// The one reply in `fx`, which is a refusal: its text.
+pub fn refusal(fx: &[Effect]) -> String {
+    match replies(fx).as_slice() {
+        [(_, Err(e))] => e.0.clone(),
+        other => panic!("one refusal, got {other:?}"),
+    }
 }

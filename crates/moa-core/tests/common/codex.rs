@@ -43,6 +43,20 @@ store = "~/.codex-n"
 
 pub const MOA_EXE: &str = "/opt/moa/bin/moa";
 
+/// The hook flags of a Codex launch, written out: one `-c` per event, each hook's command
+/// the quoted moa program and `hook codex`.
+pub const FLAGS: &str = "--no-daemon --no-alt-screen --dangerously-bypass-hook-trust \
+    -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",timeout=5}]}]' \
+    -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.PermissionRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.PreToolUse=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.PostToolUse=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.PreModelRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.PostModelRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
+    -c 'hooks.Interrupt=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",timeout=3}]}]' \
+    -c check_for_update_on_startup=false";
+
 /// [`TOML`] with `open_account` set to `account` and Codex's flags in the deps, which
 /// `tweak` may change; linked.
 pub fn world_with(account: &str, tweak: impl FnOnce(&mut Deps)) -> (TypicalBrain, State) {

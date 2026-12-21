@@ -15,6 +15,10 @@ use crate::{Now, UtcMs};
 /// What a Codex tab moa launched shows until its first event.
 pub const NOT_STARTED: &str = "not started yet";
 
+/// The `-c` setting a resume carries: Codex runs in the folder the session has, not in one
+/// it picks from the conversation.
+pub const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
+
 /// What an Esc'd turn shows.
 pub const INTERRUPTED: &str = "interrupted";
 

@@ -1,0 +1,442 @@
+//! A Codex session resumed on its conversation (slice 2, design §6): `resume`, `focus` of a
+//! sleeping session, a `send` to one and `restart` launch Codex's own `resume <id>`, under the
+//! account whose folder holds the conversation, and a session with no conversation is
+//! started fresh. The folders are real, under the brain's temp home.
+
+mod common;
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::Path;
+
+use moa_core::change::Change;
+use moa_core::effect::{Effect, Input, TmuxIn, TmuxToken, handle_checked};
+use moa_core::hook::{HookKind, StartSource};
+use moa_core::live::{DisplayState, display_state};
+use moa_core::model::{Activity, Lifecycle, PaneAgent, Trust};
+use moa_core::op::Op;
+use moa_core::state::Deps;
+use moa_core::tmux::cmd::Cmd;
+
+use common::codex::{
+    FLAGS, MOA_EXE, add_codex, codex_agent, codex_conversation, codex_hook, inspect_pids,
+    nothing_runs, runs,
+};
+use common::rig::*;
+use common::*;
+
+const HEAD: &str = r#"
+[brains.default]
+folders = ["~/work"]
+open_account = "acct-a"
+
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+
+[accounts.acct-c]
+kind = "codex"
+store = "~/.codex-c"
+launcher = "/opt/codex"
+"#;
+
+const ACCT_D: &str = r#"
+[accounts.acct-d]
+kind = "codex"
+store = "~/.codex-d"
+launcher = "/opt/codex"
+"#;
+
+const TRUST_NEED: &str = "Codex is asking whether to trust this folder";
+const WRONG_ACCOUNT: &str = "its conversation is in acct-d's folder, not acct-c's; moa won't resume it under the wrong account";
+const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
+
+thread_local! {
+    /// The stores (their last folder name) whose folder `codex_rollout` finds the name in.
+    static HAS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    /// The stores `codex_rollout` was asked about, in order.
+    static LOOKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn rollout(store: &Path, _: &str) -> bool {
+    let name = store.file_name().unwrap().to_string_lossy().into_owned();
+    LOOKED.with(|l| l.borrow_mut().push(name.clone()));
+    HAS.with(|h| h.borrow().iter().any(|s| *s == name))
+}
+
+/// The name is found in the folders of the stores `has` (`.codex-c`, `.codex-d`), and nothing
+/// has been looked up yet.
+fn found_in(has: &[&'static str]) {
+    HAS.with(|h| *h.borrow_mut() = has.to_vec());
+    LOOKED.with(|l| l.borrow_mut().clear());
+}
+
+fn looked() -> Vec<String> {
+    LOOKED.with(|l| l.borrow().clone())
+}
+
+/// The brain with Claude's `acct-a`, Codex's `acct-c` and, when `with_d`, `acct-d`.
+fn world(with_d: bool) -> World {
+    nothing_runs();
+    found_in(&[]);
+    let toml = if with_d {
+        format!("{HEAD}{ACCT_D}")
+    } else {
+        HEAD.to_string()
+    };
+    let mut w = World::under(Box::leak(toml.into_boxed_str()));
+    let at = earlier(&w.b);
+    let store = w.b.home.join(".codex-c");
+    fs::create_dir_all(cwd(&w.b, D)).unwrap();
+    let s = add_codex(&mut w, D, "acct-c");
+    s.lifecycle = Lifecycle::Ended;
+    s.asleep_at = Some(at);
+    s.activity_why = None;
+    w.snap.conversations.push(codex_conversation(D, &store, at));
+    w
+}
+
+/// `w` loaded, linked and reconciled: tabs %1 to %3 are A, B and C.
+fn ready(w: World, tweak: impl FnOnce(&mut Deps)) -> Rig {
+    ready_with(w, Vec::new(), tweak)
+}
+
+/// [`ready`], with the tabs `more` listed too.
+fn ready_with(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> Rig {
+    let mut deps = Deps {
+        inspect: inspect_pids,
+        codex_rollout: rollout,
+        is_dir: Path::is_dir,
+        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
+        ..Deps::default()
+    };
+    tweak(&mut deps);
+    let mut r = w.load_with(deps);
+    r.input(Input::StartDrained);
+    r.connect(G1);
+    let lines = [abc(&r.b), more].concat();
+    r.listed(&lines, &[]);
+    assert!(r.st.tmux().reconciled());
+    r
+}
+
+fn resume_d() -> Op {
+    Op::SessionResume {
+        q: tag(D),
+        bg: false,
+    }
+}
+
+fn send_to_d(text: &str) -> Op {
+    Op::Send {
+        session: tag(D),
+        text: text.into(),
+        task: None,
+    }
+}
+
+/// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
+fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
+    let fx = send(&r.b, &mut r.st, 1, op);
+    assert!(queried(&fx), "{fx:?}");
+    let mut lines = abc(&r.b);
+    lines.extend(more.iter().cloned());
+    r.listed(&lines, &[])
+}
+
+/// tmux says the launch's tab is `%9`.
+fn bound(r: &mut Rig) -> Vec<Effect> {
+    feed(
+        &r.b,
+        &mut r.st,
+        TmuxIn::Replies {
+            conn: 1,
+            token: TmuxToken::Open(id(D)),
+            results: vec![Ok(vec!["P %9 4242".into()])],
+        },
+    )
+}
+
+/// The one `new-window` in `fx`.
+fn window(fx: &[Effect]) -> &Cmd {
+    let (session, cmds) = the_open(fx);
+    assert_eq!(session, id(D));
+    assert_eq!(cmds.len(), 1);
+    &cmds[0]
+}
+
+/// The launch of session D's conversation, written out.
+fn resume_line(b: &moa_testkit::brain::TypicalBrain, tail: &str) -> String {
+    let home = b.home.display();
+    format!(
+        "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n s4 -c {home}/work/s4 -t =moa: \
+         -e CODEX_HOME={home}/.codex-c -e MOA_SESSION={} -e MOA_BRAIN=default \
+         /opt/codex resume {} {FLAGS} -c 'tui.resume_cwd=\"session\"'{tail}",
+        id(D),
+        conv(D)
+    )
+}
+
+/// `resume` refused at once with nothing launched: its sentence and what it saved.
+fn refused_with(r: &mut Rig, op: Op) -> (String, Vec<Change>) {
+    let fx = send(&r.b, &mut r.st, 1, op);
+    assert!(!any_tmux(&fx), "{fx:?}");
+    (refusal(&fx), changes(&fx).into_iter().cloned().collect())
+}
+
+/// The one thing saved is D marked `resume_failed`, and it is still asleep.
+fn marked_failed(r: &Rig, saved: &[Change]) {
+    assert!(
+        matches!(saved, [Change::Session(s)] if s.id == id(D) && s.resume_failed),
+        "{saved:?}"
+    );
+    assert!(r.session(D).resume_failed);
+    assert_eq!(r.session(D).lifecycle, Lifecycle::Ended);
+}
+
+#[test]
+fn a_sleeping_codex_session_resumes_on_its_conversation() {
+    let mut r = ready(world(false), |_| {});
+    let fx = launched(&mut r, resume_d(), &[]);
+    let cmd = window(&fx);
+    assert_eq!(cmd.line(), resume_line(&r.b, ""));
+    assert_eq!(cmd.check(), Ok(()));
+    let argv = cmd.argv();
+    let folder = cwd(&r.b, D);
+    // tmux's own `-c` is the session's folder; Codex gets no `-C` and no trust flag.
+    assert_eq!(
+        argv[argv.iter().position(|a| a == "-c").unwrap() + 1],
+        folder
+    );
+    assert!(
+        !argv.iter().any(|a| a == "-C" || a.contains("trust=")),
+        "{argv:?}"
+    );
+    assert!(argv.contains(&RESUME_CWD.to_string()));
+    assert!(replies(&fx).is_empty(), "{fx:?}");
+
+    let saved = changes(&fx);
+    let Some(Change::Session(s)) = saved.first() else {
+        panic!("{saved:?}")
+    };
+    assert_eq!(s.lifecycle, Lifecycle::Live);
+    assert_eq!(s.asleep_at, None);
+    assert_eq!(
+        (s.activity, s.activity_why.as_deref()),
+        (Activity::Idle, Some("not started yet"))
+    );
+    assert_eq!(s.cwd.as_deref(), Some(folder.as_str()));
+
+    // The tab comes up: the reply names the folder.
+    let fx = bound(&mut r);
+    let answers = replies(&fx);
+    let [(_, Ok(done))] = answers.as_slice() else {
+        panic!("{answers:?}")
+    };
+    assert_eq!(done.text, format!("resumed s4 in {folder}"));
+    assert_eq!(
+        display_state(r.session(D), r.b.now().wall),
+        (DisplayState::Idle, "not started yet".to_string())
+    );
+}
+
+#[test]
+fn a_resume_with_text_ends_with_the_prompt() {
+    let mut r = ready(world(false), |_| {});
+    let fx = launched(&mut r, send_to_d("Carry on."), &[]);
+    let cmd = window(&fx);
+    assert_eq!(cmd.line(), resume_line(&r.b, " -- 'Carry on.'"));
+    assert_eq!(cmd.argv().last().map(String::as_str), Some("Carry on."));
+}
+
+#[test]
+fn a_codex_session_with_no_conversation_resumes_fresh() {
+    let mut w = world(false);
+    w.snap.conversations.retain(|c| c.session_id != id(D));
+    let mut r = ready(w, |_| {});
+    let fx = launched(&mut r, resume_d(), &[]);
+    let cmd = window(&fx);
+    let home = r.b.home.display();
+    assert_eq!(
+        cmd.line(),
+        format!(
+            "new-window -d -P -F 'P #{{pane_id}} #{{pane_pid}}' -n s4 -c {home}/work/s4 -t =moa: \
+             -e CODEX_HOME={home}/.codex-c -e MOA_SESSION={} -e MOA_BRAIN=default \
+             /opt/codex -C {home}/work/s4 {FLAGS}",
+            id(D)
+        )
+    );
+    assert!(
+        !changes(&fx)
+            .iter()
+            .any(|c| matches!(c, Change::Conversation(_)))
+    );
+    assert_eq!(r.st.conversations_of(id(D)).count(), 0);
+    assert_eq!(looked(), Vec::<String>::new());
+}
+
+#[test]
+fn a_resume_shows_the_trust_need() {
+    let mut r = ready(world(false), |d| d.codex_trust = |_, _| Trust::NoEntry);
+    launched(&mut r, resume_d(), &[]);
+    bound(&mut r);
+    assert_eq!(
+        display_state(r.session(D), r.b.now().wall),
+        (DisplayState::Waiting, TRUST_NEED.to_string())
+    );
+}
+
+#[test]
+fn the_first_event_after_a_resume_is_the_same_conversation() {
+    let mut r = ready(world(false), |_| {});
+    launched(&mut r, resume_d(), &[]);
+    bound(&mut r);
+    let hook = codex_hook(
+        &r.b,
+        id(D),
+        &conv(D),
+        1,
+        1_000,
+        HookKind::SessionStarted {
+            source: StartSource::Resume,
+        },
+    );
+    let now = r.later(1_000);
+    handle_checked(&mut r.st, hook, now);
+    assert_eq!(r.st.conversations_of(id(D)).count(), 1);
+    assert_eq!(r.session(D).activity, Activity::Idle);
+    assert_eq!(r.session(D).lifecycle, Lifecycle::Live);
+}
+
+#[test]
+fn a_name_in_another_codex_accounts_folder_refuses() {
+    // Only acct-d's folder has it: refused, marked, nothing launched. Its own is looked at
+    // first.
+    let mut r = ready(world(true), |_| {});
+    found_in(&[".codex-d"]);
+    let (text, saved) = refused_with(&mut r, resume_d());
+    assert_eq!(text, WRONG_ACCOUNT);
+    marked_failed(&r, &saved);
+    assert_eq!(looked(), [".codex-c", ".codex-d"]);
+
+    // Both have it: it launches, the own folder alone asked.
+    let mut r = ready(world(true), |_| {});
+    found_in(&[".codex-c", ".codex-d"]);
+    let fx = launched(&mut r, resume_d(), &[]);
+    assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
+    // (The checks run again when the tabs are listed: each time the same.)
+    assert!(looked().iter().all(|s| s == ".codex-c"), "{:?}", looked());
+
+    // Neither has it (Codex may be moving its layout): it launches.
+    let mut r = ready(world(true), |_| {});
+    found_in(&[]);
+    let fx = launched(&mut r, resume_d(), &[]);
+    assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
+    assert_eq!(looked()[..2], [".codex-c", ".codex-d"]);
+
+    // One Codex account: nothing is listed at all, though the name is nowhere.
+    let mut r = ready(world(false), |_| {});
+    found_in(&[".codex-d"]);
+    let fx = launched(&mut r, resume_d(), &[]);
+    assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
+    assert_eq!(looked(), Vec::<String>::new());
+}
+
+#[test]
+fn an_unsafe_id_is_never_looked_for() {
+    let mut w = world(true);
+    w.conversation(D).conversation_id = "../../etc".into();
+    let mut r = ready(w, |_| {});
+    found_in(&[".codex-d"]);
+    let (text, saved) = refused_with(&mut r, resume_d());
+    assert_eq!(text, "that conversation's id isn't one moa can resume");
+    assert!(saved.is_empty(), "{saved:?}");
+    assert_eq!(looked(), Vec::<String>::new());
+}
+
+#[test]
+fn the_kinds_must_match() {
+    let mut w = world(false);
+    let claude_store = w.b.home.join(".claude-a").display().to_string();
+    w.conversation(D).store_dir = Some(claude_store);
+    let mut r = ready(w, |_| {});
+    let (text, saved) = refused_with(&mut r, resume_d());
+    assert_eq!(
+        text,
+        "acct-a isn't a Codex account, so it can't resume a Codex conversation"
+    );
+    assert!(saved.is_empty(), "{saved:?}");
+}
+
+/// Tab %9, in session D's folder and bound to nobody, runs `agent`: the answer to the
+/// resume's pane query.
+fn resume_beside(agent: impl FnOnce(&Path) -> PaneAgent) -> (Rig, Vec<Effect>) {
+    let w = world(false);
+    runs(pid(9), agent(&w.b.home));
+    let mut r = ready(w, |_| {});
+    let own = cwd(&r.b, D);
+    let fx = launched(&mut r, resume_d(), &[pane(9, "", &own)]);
+    (r, fx)
+}
+
+#[test]
+fn a_codex_already_running_its_conversation_refuses() {
+    let (_, fx) =
+        resume_beside(|home| codex_agent(Some(&home.join(".codex-c")), Some(&conv(D)), None, None));
+    assert_eq!(
+        refusal(&fx),
+        "it's already running in tab %9; adopt it with moactl adopt %9"
+    );
+    assert!(!any_tmux(&fx), "{fx:?}");
+}
+
+#[test]
+fn a_claude_naming_the_same_id_does_not_refuse() {
+    let (r, fx) = resume_beside(|_| claude(Some(conv(D)), None));
+    assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
+}
+
+#[test]
+fn a_restart_resumes_codex_under_moa() {
+    let mut w = world(false);
+    let at = earlier(&w.b);
+    let s = w.snap.sessions.last_mut().unwrap();
+    s.lifecycle = Lifecycle::Live;
+    s.asleep_at = None;
+    s.last_seen_at = Some(at);
+    w.snap.pane_bindings.push(binding(D, G1, 4, false));
+    let home = w.b.home.clone();
+    runs(
+        pid(4),
+        codex_agent(Some(&home.join(".codex-c")), Some(&conv(D)), None, None),
+    );
+    let tab = adopted(4, &tag(D), &cwd(&w.b, D));
+    let mut r = ready_with(w, vec![tab], |_| {});
+    let fx = send(&r.b, &mut r.st, 1, Op::SessionRestart { q: tag(D) });
+    assert!(queried(&fx), "{fx:?}");
+    let lines = [abc(&r.b), vec![adopted(4, &tag(D), &cwd(&r.b, D))]].concat();
+    let fx = r.listed(&lines, &[]);
+    // The old tab is killed, then the resume launches.
+    let sent: Vec<&Cmd> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let kill = sent
+        .iter()
+        .position(|c| c.line() == "kill-pane -t %4")
+        .unwrap();
+    let open = sent.iter().position(|c| c.name() == "new-window").unwrap();
+    assert!(kill < open, "{sent:?}");
+    assert_eq!(sent[open].line(), resume_line(&r.b, ""));
+    let fx = bound(&mut r);
+    let answers = replies(&fx);
+    let [(_, Ok(done))] = answers.as_slice() else {
+        panic!("{answers:?}")
+    };
+    assert_eq!(done.text, "restarted s4 under moa");
+}

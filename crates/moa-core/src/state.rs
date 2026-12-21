@@ -210,6 +210,9 @@ pub struct Deps {
     pub codex_flags: Vec<String>,
     /// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
     pub codex_trust: fn(&Path, &Path) -> Trust,
+    /// Whether store `store` holds a rollout file named for Codex conversation `id`
+    /// (`moa_agents::codex::has_rollout`): file names only, no file is read.
+    pub codex_rollout: fn(&Path, &str) -> bool,
     /// The agent a pane runs, from its process (and children) and its start command
     /// (the daemon reads them in-process), or that none does, or that the reads failed.
     /// Called only where a pane is checked, never per event.
@@ -295,6 +298,7 @@ impl Default for Deps {
             session_plugin: PathBuf::new(),
             codex_flags: Vec::new(),
             codex_trust: |_, _| Trust::Unknown,
+            codex_rollout: |_, _| false,
             inspect: |_, _| Inspected::Gone,
             process_name: |_| None,
             transcript: |_, _| TranscriptCheck::Present(PathBuf::new()),

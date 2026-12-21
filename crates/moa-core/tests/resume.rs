@@ -263,23 +263,6 @@ impl Rig {
     }
 }
 
-/// Whether `fx` asks tmux a pane query.
-fn queried(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| {
-        matches!(
-            e,
-            Effect::Tmux {
-                token: Some(TmuxToken::Query(_)),
-                ..
-            }
-        )
-    })
-}
-
-fn any_tmux(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| matches!(e, Effect::Tmux { .. }))
-}
-
 fn selects(fx: &[Effect]) -> Vec<&Cmd> {
     fx.iter()
         .filter_map(|e| match e {
@@ -303,14 +286,6 @@ fn done(text: String) -> Result<Done, OpError> {
         text,
         data: json!({ "id": s_id(), "title": TITLE }),
     })
-}
-
-/// The one reply in `fx`, which is a refusal: its text.
-fn refusal(fx: &[Effect]) -> String {
-    match replies(fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
 }
 
 /// `w` reconciled, then `resume S`, refused at once with no tab asked for: the text.
@@ -750,7 +725,7 @@ fn resume_refuses_a_codex_store() {
     w.conv().store_dir = Some(store);
     assert_eq!(
         refused_unsaved(w),
-        "moa can't resume a Codex session yet; start a new one with moactl open"
+        "acct-x isn't a Claude account, so it can't resume a Claude conversation"
     );
 }
 

@@ -285,19 +285,6 @@ impl Rig {
     }
 }
 
-/// Whether `fx` asks tmux a pane query.
-fn queried(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| {
-        matches!(
-            e,
-            Effect::Tmux {
-                token: Some(TmuxToken::Query(_)),
-                ..
-            }
-        )
-    })
-}
-
 /// Every tmux command sent, untokened or not.
 fn sent(fx: &[Effect]) -> Vec<&Cmd> {
     fx.iter()

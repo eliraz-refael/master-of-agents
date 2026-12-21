@@ -4,22 +4,17 @@
 
 mod common;
 
-use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Input, handle_checked};
 use moa_core::live::{DisplayState, display_state};
-use moa_core::model::{Activity, AgentKind, Conversation, Lifecycle, Session};
+use moa_core::model::{Activity, AgentKind, Lifecycle};
 use moa_core::op::{Op, TaskAdd};
-use moa_core::state::{Deps, EventWhat, State};
+use moa_core::state::{EventWhat, State};
 use moa_testkit::brain::TypicalBrain;
 
-use common::asks;
-use common::codex::{TOML, lantern, open_with, world_with};
+use common::codex::{FLAGS, lantern, open_with, world_with};
 use common::*;
 
 const NO_LAUNCHER: &str = "can't find codex for acct-n: set its launcher in moa.toml";
-const IDLE_ID: &str = "01b00000-0000-7000-8000-000000000001";
-const C1: &str = "01b0c000-0000-7000-8000-000000000001";
 
 fn world_opening(account: &str) -> (TypicalBrain, State) {
     world_with(account, |_| {})
@@ -28,20 +23,6 @@ fn world_opening(account: &str) -> (TypicalBrain, State) {
 fn world() -> (TypicalBrain, State) {
     world_opening("acct-a")
 }
-
-/// The hook flags of a Codex launch, written out: one `-c` per event, each hook's command
-/// the quoted moa program and `hook codex`.
-const FLAGS: &str = "--no-daemon --no-alt-screen --dangerously-bypass-hook-trust \
-    -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",timeout=5}]}]' \
-    -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.PermissionRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.PreToolUse=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.PostToolUse=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.PreModelRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.PostModelRequest=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",async=true}]}]' \
-    -c 'hooks.Interrupt=[{hooks=[{type=\"command\",command=\"/opt/moa/bin/moa hook codex\",timeout=3}]}]' \
-    -c check_for_update_on_startup=false";
 
 #[test]
 fn a_codex_open_sends_codex_with_its_flags() {
@@ -257,44 +238,5 @@ fn the_worktree_popup_lists_codex_accounts() {
     assert_eq!(
         done.data["accounts"],
         serde_json::json!(["acct-a", "acct-c", "acct-h"])
-    );
-}
-
-#[test]
-fn resuming_a_codex_session_says_not_yet() {
-    let b = TypicalBrain::new();
-    let at = UtcMs(b.now().wall.0 - 3_600_000);
-    let mut snap = b.snapshot();
-    snap.sessions.push(Session {
-        agent_kind: AgentKind::Codex,
-        account: Some("acct-c".into()),
-        lifecycle: Lifecycle::Ended,
-        activity_at: Some(at),
-        activity_why: None,
-        asleep_at: Some(at),
-        last_seen_at: Some(at),
-        ..asks::session(IDLE_ID, "boards", "lantern", Activity::Idle)
-    });
-    snap.conversations.push(Conversation {
-        agent_kind: AgentKind::Codex,
-        conversation_id: C1.into(),
-        store_dir: Some(b.home.join(".codex-c").display().to_string()),
-        ..asks::conversation(IDLE_ID)
-    });
-    let deps = Deps {
-        home: b.home.clone(),
-        ..Deps::default()
-    };
-    let mut st = loaded_with(&b, TOML, deps, snap);
-    link_up(&b, &mut st);
-    handle_checked(&mut st, Input::StartDrained, b.now());
-    listed(&mut st, &b, &[], &[]);
-    let op = Op::SessionResume {
-        q: IDLE_ID.into(),
-        bg: false,
-    };
-    assert_eq!(
-        refused(&b, &mut st, op),
-        "moa can't resume a Codex session yet; start a new one with moactl open"
     );
 }

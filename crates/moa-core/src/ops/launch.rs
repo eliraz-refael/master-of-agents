@@ -12,7 +12,7 @@ use crate::Now;
 use crate::change::Change;
 use crate::cockpit::build::tab_name;
 use crate::cockpit::run::{CockpitOp, Held, queue, through_queue};
-use crate::codex::{self, NOT_STARTED};
+use crate::codex::{self, NOT_STARTED, RESUME_CWD};
 use crate::config::{AccountConfig, AccountName};
 use crate::conversations::{Found, IndexRow, find};
 use crate::core::{Tx, finish_op, post_commit};
@@ -42,9 +42,6 @@ pub(super) const WINDOW_NAME_CUT: usize = 24;
 
 const NOT_FULL: &str = "open needs a full path";
 pub(crate) const NO_ACCOUNT: &str = "no account to open with: set open_account in moa.toml";
-/// What a resume says of a Codex session until slice 2 gives it Codex's own resume.
-const NO_CODEX_RESUME: &str =
-    "moa can't resume a Codex session yet; start a new one with moactl open";
 const NO_TAB: &str = "couldn't open a tab for it; see moa's log";
 pub(super) const WENT_AWAY: &str = "moa's terminal went away before it opened";
 const NOT_SAVED: &str = "moa couldn't save that session; nothing was opened, try again";
@@ -151,6 +148,8 @@ pub(crate) struct CodexSpec<'a> {
     pub folder: &'a str,
     pub store: &'a Path,
     pub launcher: &'a Path,
+    /// The conversation to resume; `None` starts a fresh one.
+    pub resume: Option<&'a str>,
     pub prompt: Option<&'a str>,
 }
 
@@ -164,9 +163,18 @@ pub(crate) fn codex_window(state: &State, conn: u64, spec: &CodexSpec) -> Effect
         .args(["-e", &format!("CODEX_HOME={}", spec.store.display())])
         .args(["-e", &format!("MOA_SESSION={}", spec.id)])
         .args(["-e", &format!("MOA_BRAIN={}", state.brain())])
-        .arg(spec.launcher.display().to_string())
-        .args(["-C", spec.folder])
-        .args(deps.codex_flags.iter().cloned());
+        .arg(spec.launcher.display().to_string());
+    // A resume names its conversation right after the launcher and lets Codex run in the
+    // folder the session has; a fresh start names the folder.
+    cmd = match spec.resume {
+        Some(conv) => cmd
+            .args(["resume", conv])
+            .args(deps.codex_flags.iter().cloned())
+            .args(["-c", RESUME_CWD]),
+        None => cmd
+            .args(["-C", spec.folder])
+            .args(deps.codex_flags.iter().cloned()),
+    };
     if let Some(p) = spec.prompt.filter(|p| !p.is_empty()) {
         cmd = cmd.args(["--", p]);
     }
@@ -234,11 +242,23 @@ pub(crate) struct OpenArgs<'a> {
     pub project: Option<ProjectId>,
 }
 
-/// What `open` starts: Claude in a conversation moa names, or Codex, whose conversation its
-/// first event binds.
-enum OpenAgent {
+/// Which agent a launch starts: Claude on a conversation moa names (new for an `open`, old
+/// for a resume), or Codex on an old conversation, or on none: a fresh start, whose
+/// conversation its first event binds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Starts {
     Claude(String),
-    Codex,
+    Codex(Option<String>),
+}
+
+impl Starts {
+    /// The agent's kind and the conversation the launch names, if it names one.
+    fn conversation(&self) -> Option<(AgentKind, &str)> {
+        match self {
+            Starts::Claude(c) => Some((AgentKind::Claude, c)),
+            Starts::Codex(c) => c.as_deref().map(|c| (AgentKind::Codex, c)),
+        }
+    }
 }
 
 /// What `open`'s checks found: the link's connection, the account and its launcher, and the
@@ -342,8 +362,8 @@ pub(crate) fn open(
     let id = SessionId(new_uuid(now.wall));
     // Only Claude's conversation is ours to name; Codex's is bound by its first event.
     let launch = match acct.kind {
-        AgentKind::Claude => OpenAgent::Claude(new_uuid(now.wall).to_string()),
-        AgentKind::Codex => OpenAgent::Codex,
+        AgentKind::Claude => Starts::Claude(new_uuid(now.wall).to_string()),
+        AgentKind::Codex => Starts::Codex(None),
     };
     let path = a.path.display().to_string();
     let store = acct.store.display().to_string();
@@ -375,14 +395,10 @@ pub(crate) fn open(
         last_seen_at: Some(now.wall),
     };
     let mut changes = vec![Change::Session(session)];
-    let named = match &launch {
-        OpenAgent::Claude(c) => Some(c),
-        OpenAgent::Codex => None,
-    };
-    changes.extend(named.map(|c| {
+    changes.extend(launch.conversation().map(|(agent_kind, c)| {
         Change::Conversation(Conversation {
-            agent_kind: AgentKind::Claude,
-            conversation_id: c.clone(),
+            agent_kind,
+            conversation_id: c.to_string(),
             session_id: id,
             store_dir: Some(store),
             spike_account: None,
@@ -404,7 +420,7 @@ pub(crate) fn open(
     tx.ui(state, changes, format!("opened {title} with {name}"))?;
 
     let window = match &launch {
-        OpenAgent::Claude(c) => {
+        Starts::Claude(c) => {
             let spec = LaunchSpec {
                 id,
                 title: &title,
@@ -416,13 +432,14 @@ pub(crate) fn open(
             };
             new_window(state, conn, &spec)
         }
-        OpenAgent::Codex => {
+        Starts::Codex(resume) => {
             let spec = CodexSpec {
                 id,
                 title: &title,
                 folder: &path,
                 store: &acct.store,
                 launcher: &launcher,
+                resume: resume.as_deref(),
                 prompt: a.prompt,
             };
             codex_window(state, conn, &spec)
@@ -491,7 +508,7 @@ pub(crate) fn launcher_of(name: &str, acct: &AccountConfig) -> Result<PathBuf, O
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Checked {
     pub id: SessionId,
-    pub conv: String,
+    pub starts: Starts,
     pub folder: String,
     pub store: PathBuf,
     pub launcher: PathBuf,
@@ -751,6 +768,139 @@ pub(crate) fn import_found(
     Ok(id)
 }
 
+/// What a conversation's agent is called in a sentence.
+fn kind_word(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "Claude",
+        AgentKind::Codex => "Codex",
+    }
+}
+
+/// The folder a Codex launch runs in: where the session began, else where it is.
+fn start_folder(s: &Session) -> Option<String> {
+    let known = |f: &Option<String>| f.clone().filter(|f| !f.is_empty());
+    known(&s.start_cwd).or_else(|| known(&s.cwd))
+}
+
+/// The listed Codex account a session with no conversation was opened with.
+fn own_codex_account(state: &State, s: &Session) -> Result<(AccountName, AccountConfig), OpError> {
+    s.account
+        .as_deref()
+        .and_then(|n| AccountName::parse(n).ok())
+        .and_then(|name| {
+            let acct = state.config().accounts.get(&name)?;
+            (acct.kind == AgentKind::Codex).then(|| (name, acct.clone()))
+        })
+        .ok_or_else(|| OpError(NOT_LISTED.into()))
+}
+
+/// A resume whose conversation can't be found where it belongs: the session is marked
+/// `resume_failed` (the next open asks "start fresh or pick a conversation"; a refused write
+/// leaves the refusal, which still holds), and the refusal `text` comes back.
+fn refuse_resume(
+    state: &mut State,
+    tx: &mut Tx,
+    logs: &mut Vec<Effect>,
+    s: &Session,
+    text: String,
+) -> OpError {
+    let failed = Session {
+        resume_failed: true,
+        ..s.clone()
+    };
+    if tx.commit(state, vec![Change::Session(failed)]).is_err() {
+        logs.push(warn(format!(
+            "the resume_failed mark of session {} was not saved",
+            s.id
+        )));
+    }
+    OpError(text)
+}
+
+/// The refusal of a conversation found in another account's folder.
+fn in_other_folder(other: &AccountName, name: &str) -> String {
+    format!(
+        "its conversation is in {other}'s folder, not {name}'s; moa won't resume it under the wrong account"
+    )
+}
+
+/// R13 step 5 for Claude: the transcript in the account's store. An id that isn't safe is
+/// refused here too, whatever the lookup says: it goes on the command line after `--resume`.
+fn claude_transcript(
+    state: &mut State,
+    tx: &mut Tx,
+    logs: &mut Vec<Effect>,
+    s: &Session,
+    acct: &AccountConfig,
+    name: &str,
+    conv: &Conversation,
+) -> Result<(), OpError> {
+    let deps = state.deps().clone();
+    if !safe_id(&conv.conversation_id) {
+        return Err(OpError(UNSAFE_ID.into()));
+    }
+    match (deps.transcript)(&acct.store, &conv.conversation_id) {
+        TranscriptCheck::Present(_) => Ok(()),
+        TranscriptCheck::UnsafeId => Err(OpError(UNSAFE_ID.into())),
+        TranscriptCheck::Missing | TranscriptCheck::NotChecked => {
+            let store = (deps.canonical)(&acct.store);
+            let elsewhere = state.config().accounts.iter().find(|(_, a)| {
+                a.kind == AgentKind::Claude
+                    && (deps.canonical)(&a.store) != store
+                    && matches!(
+                        (deps.transcript)(&a.store, &conv.conversation_id),
+                        TranscriptCheck::Present(_)
+                    )
+            });
+            let text = match elsewhere {
+                Some((other, _)) => in_other_folder(other, name),
+                None => format!(
+                    "its conversation isn't in {name}'s folder any more, so it can't be resumed"
+                ),
+            };
+            Err(refuse_resume(state, tx, logs, s, text))
+        }
+    }
+}
+
+/// R13 step 5 for Codex: its id must be one moa can put on the command line. Codex finds a
+/// conversation by id in the account's own folder, so a name is looked for only to tell a
+/// wrong account: when the brain lists another Codex account, a name that is in that one's
+/// folder and not in this one's is refused. A name found nowhere goes on (Codex may keep
+/// its files somewhere moa doesn't look), and with one Codex account nothing is listed.
+fn codex_rollout(
+    state: &mut State,
+    tx: &mut Tx,
+    logs: &mut Vec<Effect>,
+    s: &Session,
+    acct: &AccountConfig,
+    name: &str,
+    conv_id: &str,
+) -> Result<(), OpError> {
+    if !safe_id(conv_id) {
+        return Err(OpError(UNSAFE_ID.into()));
+    }
+    let deps = state.deps().clone();
+    let store = (deps.canonical)(&acct.store);
+    let others: Vec<_> = state
+        .config()
+        .accounts
+        .iter()
+        .filter(|(_, a)| a.kind == AgentKind::Codex && (deps.canonical)(&a.store) != store)
+        .collect();
+    if others.is_empty() || (deps.codex_rollout)(&acct.store, conv_id) {
+        return Ok(());
+    }
+    let Some((other, _)) = others
+        .into_iter()
+        .find(|(_, a)| (deps.codex_rollout)(&a.store, conv_id))
+    else {
+        return Ok(());
+    };
+    let text = in_other_folder(other, name);
+    Err(refuse_resume(state, tx, logs, s, text))
+}
+
 /// Steps 1–5 for session `id`, the link up and reconciled. A restart skips step 1: its own
 /// tab is the one it replaces. An untracked binding's agent is read again at step 1: one
 /// that left its tab puts the session to sleep (in `tx`), and the resume goes on.
@@ -788,20 +938,35 @@ fn check(
     {
         return Err(OpError(OTHER_TERMINAL.into()));
     }
-    let Some(conv) = state.current_conversation(id).cloned() else {
-        return Err(OpError(NO_CONVERSATION.into()));
-    };
-    // 3. The account the conversation was recorded in.
-    let (account, acct) = account_of(state, &conv)?;
-    let name = account.to_string();
-    if conv.agent_kind != AgentKind::Claude || acct.kind != AgentKind::Claude {
-        return Err(OpError(NO_CODEX_RESUME.into()));
-    }
-    let launcher = launcher_of(&name, &acct)?;
-    // 4. The folder it began in, there, and this brain's.
     let deps = state.deps().clone();
-    let folder =
-        resume_folder(&s, &conv, deps.canonical).ok_or_else(|| OpError(NO_FOLDER.into()))?;
+    let current = state.current_conversation(id).cloned();
+    // 3. The account the conversation was recorded in; a Codex session that has none runs
+    // in its own.
+    let (account, acct) = match &current {
+        Some(conv) => {
+            let (account, acct) = account_of(state, conv)?;
+            if conv.agent_kind != acct.kind {
+                let kind = kind_word(conv.agent_kind);
+                return Err(OpError(format!(
+                    "{account} isn't a {kind} account, so it can't resume a {kind} conversation"
+                )));
+            }
+            (account, acct)
+        }
+        None if s.agent_kind == AgentKind::Codex => own_codex_account(state, &s)?,
+        None => return Err(OpError(NO_CONVERSATION.into())),
+    };
+    let name = account.to_string();
+    let launcher = launcher_of(&name, &acct)?;
+    // 4. The folder it began in, there, and this brain's. Claude finds a conversation by
+    // the folder it began in; Codex by its id.
+    let folder = match &current {
+        Some(conv) if conv.agent_kind == AgentKind::Claude => {
+            resume_folder(&s, conv, deps.canonical)
+        }
+        _ => start_folder(&s),
+    }
+    .ok_or_else(|| OpError(NO_FOLDER.into()))?;
     if !(deps.is_dir)(Path::new(&folder)) {
         return Err(OpError(format!("its folder {folder} is gone")));
     }
@@ -817,46 +982,18 @@ fn check(
             return Err(OpError(format!("{name} can't run sessions in that folder")));
         }
     }
-    // 5. Its transcript, in that account's store. An id that isn't safe is refused here too,
-    // whatever the lookup says: it goes on the command line after `--resume`.
-    if !safe_id(&conv.conversation_id) {
-        return Err(OpError(UNSAFE_ID.into()));
-    }
-    match (deps.transcript)(&acct.store, &conv.conversation_id) {
-        TranscriptCheck::Present(_) => {}
-        TranscriptCheck::UnsafeId => return Err(OpError(UNSAFE_ID.into())),
-        TranscriptCheck::Missing | TranscriptCheck::NotChecked => {
-            let store = (deps.canonical)(&acct.store);
-            let elsewhere = state.config().accounts.iter().find(|(_, a)| {
-                a.kind == AgentKind::Claude
-                    && (deps.canonical)(&a.store) != store
-                    && matches!(
-                        (deps.transcript)(&a.store, &conv.conversation_id),
-                        TranscriptCheck::Present(_)
-                    )
-            });
-            let text = match elsewhere {
-                Some((other, _)) => format!(
-                    "its conversation is in {other}'s folder, not {name}'s; moa won't resume it under the wrong account"
-                ),
-                None => format!(
-                    "its conversation isn't in {name}'s folder any more, so it can't be resumed"
-                ),
-            };
-            // The next open asks "start fresh or pick a conversation". A refused write
-            // leaves the refusal, which still holds.
-            let failed = Session {
-                resume_failed: true,
-                ..s
-            };
-            if tx.commit(state, vec![Change::Session(failed)]).is_err() {
-                logs.push(warn(format!(
-                    "the resume_failed mark of session {id} was not saved"
-                )));
-            }
-            return Err(OpError(text));
+    // 5. Its conversation, in that account's store.
+    let starts = match &current {
+        Some(conv) if conv.agent_kind == AgentKind::Claude => {
+            claude_transcript(state, tx, logs, &s, &acct, &name, conv)?;
+            Starts::Claude(conv.conversation_id.clone())
         }
-    }
+        Some(conv) => {
+            codex_rollout(state, tx, logs, &s, &acct, &name, &conv.conversation_id)?;
+            Starts::Codex(Some(conv.conversation_id.clone()))
+        }
+        None => Starts::Codex(None),
+    };
     let title = named(&s)
         .or_else(|| {
             Path::new(&folder)
@@ -866,7 +1003,7 @@ fn check(
         .unwrap_or_else(|| "agent".to_string());
     Ok(Resume::Check(Checked {
         id,
-        conv: conv.conversation_id,
+        starts,
         folder,
         store: acct.store,
         launcher,
@@ -1110,8 +1247,9 @@ pub(crate) fn resumed(
                 !p.dead
                     && free(p)
                     && inspect(p.pid, &p.start).agent().is_some_and(|a| {
-                        a.kind == AgentKind::Claude
-                            && a.conversation.as_deref() == Some(checked.conv.as_str())
+                        checked.starts.conversation().is_some_and(|(kind, conv)| {
+                            a.kind == kind && a.conversation.as_deref() == Some(conv)
+                        })
                     })
             });
             if let Some(p) = running {
@@ -1158,7 +1296,9 @@ pub(crate) fn resumed(
                 location: Location::Here,
                 resume_failed: false,
                 activity: Activity::Idle,
-                activity_why: None,
+                // A Codex tab says so until its first event.
+                activity_why: matches!(checked.starts, Starts::Codex(_))
+                    .then(|| NOT_STARTED.to_string()),
                 activity_at: Some(now.wall),
                 last_seen_at: Some(now.wall),
                 // The folder it runs in, which the reply names.
@@ -1200,16 +1340,32 @@ pub(crate) fn resumed(
             said: None,
         },
     );
-    let spec = LaunchSpec {
-        id,
-        title: &checked.title,
-        folder: &checked.folder,
-        store: &checked.store,
-        launcher: &checked.launcher,
-        conv: Conv::Resume(&checked.conv),
-        prompt: prompt.as_deref(),
+    let window = match &checked.starts {
+        Starts::Claude(conv) => {
+            let spec = LaunchSpec {
+                id,
+                title: &checked.title,
+                folder: &checked.folder,
+                store: &checked.store,
+                launcher: &checked.launcher,
+                conv: Conv::Resume(conv),
+                prompt: prompt.as_deref(),
+            };
+            new_window(state, link, &spec)
+        }
+        Starts::Codex(resume) => {
+            let spec = CodexSpec {
+                id,
+                title: &checked.title,
+                folder: &checked.folder,
+                store: &checked.store,
+                launcher: &checked.launcher,
+                resume: resume.as_deref(),
+                prompt: prompt.as_deref(),
+            };
+            codex_window(state, link, &spec)
+        }
     };
-    let window = new_window(state, link, &spec);
     // Held before `post_commit` queues the vacate, so its end always finds the window
     // waiting. With the link up, the vacate first asks its listing: it ends in a later input.
     if let Some(pane) = held {
