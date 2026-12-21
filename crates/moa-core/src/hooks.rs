@@ -670,8 +670,9 @@ fn lost_agents(state: &mut State, tx: &mut Tx, lost: Vec<(SessionId, Vec<Change>
 /// once the tabs are reconciled): every binding of this server (`generation`) whose pane the
 /// topology hasn't, and whose session has no launch waiting, is treated as a pane exit is
 /// ([`pane_gone`]), in one commit. Never for a listing that didn't parse or came before the
-/// reconcile: the caller passes only one that did. Returns how many tabs were gone and
-/// whether the write was saved (`true` when none was).
+/// reconcile: the caller passes only one that did. Returns how many live sessions it put to
+/// sleep (a session a clean quit already ended only loses its binding) and whether the write
+/// was saved (`true` when none was).
 pub(crate) fn tabs_gone_from_listing(
     state: &mut State,
     tx: &mut Tx,
@@ -689,12 +690,20 @@ pub(crate) fn tabs_gone_from_listing(
         })
         .map(|b| b.session_id)
         .collect();
-    let n = gone.len();
+    let slept = gone
+        .iter()
+        .filter(|id| {
+            state
+                .session(**id)
+                .is_some_and(|s| s.lifecycle == Lifecycle::Live)
+        })
+        .count();
     let lost = gone
         .into_iter()
         .map(|id| (id, vec![Change::DeletePaneBinding(id)]))
-        .collect();
-    (n, n == 0 || lost_agents(state, tx, lost))
+        .collect::<Vec<_>>();
+    let saved = lost.is_empty() || lost_agents(state, tx, lost);
+    (slept, saved)
 }
 
 fn source_word(source: StartSource) -> &'static str {

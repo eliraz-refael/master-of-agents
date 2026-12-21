@@ -8,7 +8,7 @@ use std::path::Path;
 
 use moa_core::UtcMs;
 use moa_core::effect::Effect;
-use moa_core::model::{Lifecycle, PaneAgent, PaneBinding};
+use moa_core::model::{Lifecycle, PaneAgent, PaneBinding, Session};
 use moa_core::op::Op;
 use serde_json::json;
 
@@ -24,9 +24,14 @@ const GONE: &str = "1 tabs were gone from the listing; their sessions were put t
 /// Sessions A, B and C (Claude, bound to %1 to %3) and Codex session D of `acct-c` with no
 /// conversation, bound to %4: connected, and reconciled against their tabs.
 fn with_d_bound() -> Rig {
+    with_d_bound_as(|_| {})
+}
+
+/// [`with_d_bound`], D's session changed by `tweak` first.
+fn with_d_bound_as(tweak: impl FnOnce(&mut Session)) -> Rig {
     nothing_runs();
     let mut w = World::under(RIG_TOML);
-    add_codex(&mut w, D, "acct-c");
+    tweak(add_codex(&mut w, D, "acct-c"));
     w.snap.pane_bindings.push(binding(D, G1, 4, true));
     let mut r = w.drained(inspect_pids);
     r.connect(G1);
@@ -315,4 +320,34 @@ fn a_listing_that_cant_be_trusted_sleeps_nobody() {
     r.connect_on(1, G2);
     let fx = refresh(&mut r, &abc_panes());
     unchanged(&r, &fx);
+}
+
+#[test]
+fn two_bound_tabs_gone_in_one_listing_go_to_sleep_in_one_commit() {
+    let mut r = with_d_bound();
+    let fx = refresh(&mut r, &[(1, tag(A)), (2, tag(B))]);
+    for n in [C, D] {
+        assert!(r.is_asleep(n) && r.bound_to(n).is_none(), "session {n}");
+    }
+    assert!(r.is_live(A) && r.is_live(B));
+    assert!(has_log(
+        &fx,
+        "2 tabs were gone from the listing; their sessions were put to sleep"
+    ));
+    let commits = fx
+        .iter()
+        .filter(|e| matches!(e, Effect::Persist(_)))
+        .count();
+    assert_eq!(commits, 1, "{fx:?}");
+}
+
+#[test]
+fn a_session_a_clean_quit_already_ended_only_loses_its_binding() {
+    let mut r = with_d_bound_as(|s| s.lifecycle = Lifecycle::Ended);
+    assert!(r.bound_to(D).is_some());
+    let fx = refresh(&mut r, &abc_panes());
+    assert!(r.bound_to(D).is_none());
+    let s = r.session(D);
+    assert!(s.lifecycle == Lifecycle::Ended && s.asleep_at.is_none());
+    assert!(!logs(&fx).iter().any(|l| l.contains("were gone")), "{fx:?}");
 }

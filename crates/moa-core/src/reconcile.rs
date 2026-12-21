@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::change::Change;
+use crate::config::AccountName;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel};
 use crate::hooks::asleep;
@@ -878,12 +879,8 @@ fn session_store(state: &State, id: SessionId) -> Option<PathBuf> {
     if session.agent_kind != AgentKind::Codex {
         return None;
     }
-    let account = state
-        .config()
-        .accounts
-        .iter()
-        .find(|(name, _)| Some(name.to_string()) == session.account)?
-        .1;
+    let name = AccountName::parse(session.account.as_deref()?).ok()?;
+    let account = state.config().accounts.get(&name)?;
     Some((state.deps().canonical)(&account.store))
 }
 
