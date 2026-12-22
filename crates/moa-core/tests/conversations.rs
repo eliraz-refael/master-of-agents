@@ -91,6 +91,53 @@ fn models(fx: &[Effect]) -> usize {
         .count()
 }
 
+thread_local! {
+    /// The folders `counted` was asked for.
+    static CANONICAL_CALLS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The shell's canonical form, counted: `Deps.canonical` is a `fn`, so the count is a static.
+fn counted(p: &Path) -> PathBuf {
+    CANONICAL_CALLS.with(|c| c.borrow_mut().push(p.to_path_buf()));
+    p.to_path_buf()
+}
+
+#[test]
+fn each_conversations_folder_is_made_canonical_once() {
+    let b = TypicalBrain::new();
+    let toml = OPEN;
+    let (mut st, _) = started_at(
+        &b,
+        toml,
+        Deps {
+            canonical: counted,
+            ..deps(&b)
+        },
+        b.snapshot(),
+        b.now(),
+    );
+    let o = store(&b, ".claude-o");
+    told(
+        &b,
+        &mut st,
+        vec![
+            found(&o, "one", "/f/one", "one", 5),
+            found(&o, "two", "/f/two", "two", 6),
+        ],
+    );
+    CANONICAL_CALLS.with(|c| c.borrow_mut().clear());
+    assert_eq!(ids(&st.conversation_index()), ["two", "one"]);
+    let calls = CANONICAL_CALLS.with(|c| c.borrow().clone());
+    for folder in ["/f/one", "/f/two"] {
+        let n = calls
+            .iter()
+            .filter(|p| p.as_path() == Path::new(folder))
+            .count();
+        assert_eq!(n, 1, "{folder}: {calls:?}");
+    }
+}
+
 #[test]
 fn startup_scans_at_once_then_every_30s() {
     let (b, mut st, fx) = start(TOML);

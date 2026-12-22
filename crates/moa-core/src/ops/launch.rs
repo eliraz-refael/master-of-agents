@@ -712,7 +712,7 @@ fn routed_here(state: &State, account: &AccountName, routed: &Path) -> Result<()
 
 /// The kind of agent whose conversation `row` of the index is: its account's. A Codex row is
 /// always held by its session, so it is never imported, and never taken for a Claude one that
-/// shares its id.
+/// shares its id. A safeguard: `resolve` matches a session by any conversation id first.
 fn kind_of(state: &State, row: &IndexRow) -> AgentKind {
     AccountName::parse(&row.account)
         .ok()

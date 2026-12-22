@@ -273,16 +273,19 @@ fn a_row_resolves_to_its_own_kinds_session() {
     assert_eq!(rows[0].session, Some(r.st.handle_of(id(D))));
     // The id names two sessions, as it always has: `resume` says so and starts neither,
     // and never takes Claude's session A for the row.
-    let said = refused(
+    let fx = send(
         &r.b,
         &mut r.st,
+        2,
         Op::SessionResume {
             q: same,
-            bg: false,
             account: None,
+            bg: false,
         },
     );
+    let said = refusal(&fx);
     assert!(said.starts_with("2 sessions match"), "{said}");
+    assert!(!any_tmux(&fx), "{fx:?}");
 }
 
 #[test]

@@ -998,7 +998,6 @@ impl State {
             .max_by_key(|c| (c.last_seen_at, c.first_seen_at))
     }
 
-    /// The conversation row for an agent's conversation id, whichever session owns it.
     /// Every conversation `agent` has, by id: what the index lists of Codex.
     pub(crate) fn conversations_by(
         &self,
@@ -1009,6 +1008,7 @@ impl State {
             .filter(move |c| c.agent_kind == agent)
     }
 
+    /// The conversation row for an agent's conversation id, whichever session owns it.
     pub(crate) fn conversation_of_agent(
         &self,
         agent: crate::model::AgentKind,

@@ -150,9 +150,11 @@ impl State {
             let Some(account) = account else {
                 continue;
             };
-            if self.is_unlisted(&f.folder, &moas) {
+            // Canonical once, as a resume routes it: the config's folders are too. A
+            // transcript's `cwd` may be a symlink's spelling.
+            let Some(routed) = self.listed_folder(&f.folder, &moas) else {
                 continue;
-            }
+            };
             // A conversation this brain has a session on is its own. Any other is routed as
             // the hook routes a session started outside moa, with no opener: an account with
             // no `brain` goes to `default`, so no two brains list it.
@@ -160,9 +162,6 @@ impl State {
                 .conversation_of_agent(AgentKind::Claude, &f.id)
                 .is_some();
             if !held {
-                // Routed as a resume routes it: the canonical folder, which the config's
-                // folders are too. A transcript's `cwd` may be a symlink's spelling.
-                let routed = (self.deps().canonical)(&f.folder);
                 match route(config, Some(&account), &routed, None) {
                     Route::Brain(b) if b == *brain => {}
                     _ => continue,
@@ -209,21 +208,24 @@ impl State {
         rows
     }
 
-    /// Whether `folder` is one the index never lists: hidden (`[conversations] hide`), or in
-    /// moa's own agents' folders (`moas`, [`moas_own`] resolved once).
-    fn is_unlisted(&self, folder: &Path, moas: &OnceCell<Option<PathBuf>>) -> bool {
+    /// `folder` made canonical, unless it is one the index never lists (`None`): hidden
+    /// (`[conversations] hide`), or in moa's own agents' folders (`moas`, [`moas_own`]
+    /// resolved once).
+    fn listed_folder(&self, folder: &Path, moas: &OnceCell<Option<PathBuf>>) -> Option<PathBuf> {
         if is_under_any(folder, &self.config().conversations.hide) {
-            return true;
+            return None;
         }
         let moas = moas.get_or_init(|| moas_own(self.deps()));
         let routed = (self.deps().canonical)(folder);
-        moas.as_deref()
-            .is_some_and(|data| is_moas_own(data, &routed))
+        match moas.as_deref() {
+            Some(data) if is_moas_own(data, &routed) => None,
+            _ => Some(routed),
+        }
     }
 
     /// A row for each conversation of a Codex session of this brain: on the listed Codex
     /// account whose store holds it (else it isn't listed), in its session's start folder, else
-    /// its folder (a session with neither isn't listed), unless that folder is unlisted.
+    /// its folder (a session with neither isn't listed), unless that folder isn't listed ([`State::listed_folder`]).
     fn codex_rows(&self, moas: &OnceCell<Option<PathBuf>>) -> Vec<IndexRow> {
         let mut rows = Vec::new();
         for c in self.conversations_by(AgentKind::Codex) {
@@ -243,7 +245,7 @@ impl State {
                 continue;
             };
             let folder = Path::new(folder);
-            if self.is_unlisted(folder, moas) {
+            if self.listed_folder(folder, moas).is_none() {
                 continue;
             }
             rows.push(IndexRow {
