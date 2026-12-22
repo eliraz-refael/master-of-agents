@@ -7,7 +7,7 @@
 **Architecture:**
 - **When a Codex tab can take text** is one question, asked of the session's row and its binding: moa started the tab, and the last event moa applied since the tab was bound was a turn's end or an interrupt. It replaces slice 1's "a Codex session is never free". The row and the binding are saved, so the answer survives a restart of moa's daemon.
 - **Asks move on the events Codex sends,** in `asks::hooked`, beside Claude's rules: a steer is read as a prompt is (its marker is a receipt, any other message into a turn that is answering an ask ends that ask), an interrupt ends the ask its turn was answering, and a question's reply changes no ask.
-- **The note a Codex agent gets at its start** is its own text in `moa_agents::codex`, since there is no skill behind it. `peers_note` picks by the session's kind.
+- **The note a Codex agent gets at its start** is its own text beside Claude's in `moa_core::peers`, since there is no skill behind it. `peers_note` picks by the session's kind. (The design puts each kind's text in `moa_agents`; `moa-agents` depends on `moa-core`, not the reverse, so the core can't read it from there.)
 - **moa's rules file** (`<store>/rules/moa.rules`) is written through the core's existing `Effect::WriteFile`, before the launch that needs it, and only when its text differs from what is there.
 - **`fake-codex` learns to answer what is pasted and to run a command,** sharing fake-claude's code for both, so the end-to-end tests run asks both ways in real tmux.
 
@@ -33,7 +33,7 @@
   - `{label}'s turn was interrupted`: the reason of a `failed` ask whose turn the user stopped with Esc
   - `{label} moved on before answering`: the existing sentence, now also when another message comes into the turn that was answering
   - Kept as they are: `stayed busy`, `no receipt (a dialog or copy mode had the pane)`, `{label}'s turn failed`, every other ask sentence.
-- **The Codex note** (`moa_agents::codex::PEERS_NOTE`), verbatim:
+- **The Codex note** (`moa_core::peers::CODEX_PEERS_NOTE`), verbatim:
   ```
   moa: you can message the other agents in this cockpit, and moa itself, with `moactl`.
   moa's rules let `moactl peers`, `ask`, `asks` and `reply` run outside the sandbox without
@@ -55,7 +55,7 @@
     Don't ask NAME anything back while you answer.
   ```
   It says nothing of a Bash timeout: Codex's shell tool has none to set (S8).
-- **The rules file** (`moa_agents::codex::MOA_RULES`), verbatim, at `<store>/rules/moa.rules`:
+- **The rules file** (`moa_core::codex::MOA_RULES`), verbatim, at `<store>/rules/moa.rules`:
   ```
   # moa's own rules: they let a Codex agent in a moa tab message its peers without an
   # approval each time. moa rewrites this file when its text changes; yours is default.rules.
@@ -89,12 +89,11 @@
 ### Task 1: Each kind has its own peers note
 
 **Files:**
-- Create: `crates/moa-agents/src/codex/note.rs` (exported from `codex/mod.rs`).
-- Modify: `crates/moa-agents/src/claude/mod.rs` (the Claude note's text moves here), `crates/moa-core/src/peers.rs`, `crates/moa-core/src/hooks.rs` (`run`).
+- Modify: `crates/moa-core/src/peers.rs`, `crates/moa-core/src/hooks.rs` (`run`).
 - Test: `crates/moa-core/tests/codex.rs`, unit tests in `peers.rs`.
 
 **Interfaces:**
-- Produces: `pub const moa_agents::claude::PEERS_NOTE: &str` (today's text, byte for byte) and `pub const moa_agents::codex::PEERS_NOTE: &str` (Global Constraints). `moa_core::peers::PEERS_NOTE` stays, as a re-export of Claude's, so every test that reads it compiles untouched.
+- Produces: `pub const moa_core::peers::CODEX_PEERS_NOTE: &str` (Global Constraints), beside `PEERS_NOTE`, which stays Claude's, untouched.
 - `pub(crate) fn peers_note(kind: AgentKind, launched: bool) -> Option<String>`: the kind's note when moa launched the agent, else none.
 - `hooks::run` answers a `SessionStarted` of either kind: the `!codex::is_codex` filter goes, and the kind is the resolved session's.
 - The compile-time checks in `peers.rs` stay for Claude's note. For Codex's, a unit test: the note says `9 minutes` and `8000`, which are `ASK_WAIT_DEFAULT_MS` and `ASK_TEXT_MAX`.
@@ -186,13 +185,12 @@
 ### Task 5: moa's rules file in a Codex account's folder
 
 **Files:**
-- Create: `crates/moa-agents/src/codex/rules.rs` (exported from `codex/mod.rs`).
 - Modify: `crates/moa-core/src/codex.rs`, `crates/moa-core/src/ops/launch.rs` (every place a Codex agent is launched: open, resume, restart; find them through `Starts::Codex`).
 - Modify: `docs/superpowers/specs/2026-12-20-moa-codex-sessions-design.md` (section 5: the rules are four, one a verb).
-- Test: `crates/moa-core/tests/codex_open.rs`, `crates/moa-core/tests/codex_resume.rs`; unit tests in `rules.rs`.
+- Test: `crates/moa-core/tests/codex_open.rs`, `crates/moa-core/tests/codex_resume.rs`; unit tests in `codex.rs`.
 
 **Interfaces:**
-- Produces: `pub const moa_agents::codex::MOA_RULES: &str` (Global Constraints) and `pub fn moa_agents::codex::rules_file(store: &Path) -> PathBuf` (`<store>/rules/moa.rules`).
+- Produces: `pub const moa_core::codex::MOA_RULES: &str` (Global Constraints) and `pub fn moa_core::codex::rules_file(store: &Path) -> PathBuf` (`<store>/rules/moa.rules`), beside `RESUME_CWD`.
 - Produces: `pub(crate) fn codex::rules_write(state: &State, store: &Path) -> Option<Effect>`: reads the file with `Deps::read_text`; `None` when it holds `MOA_RULES` exactly; else `Effect::WriteFile { path, text: MOA_RULES, req: None }`. A read that fails is treated as a file that differs.
 - A Codex launch puts that effect before the launch's own effects, so the file is there when Codex starts (the daemon runs a `WriteFile` before the effects after it, creates the folder, and follows a symlink). A write that fails is logged by the daemon as any `WriteFile`'s is, and the launch goes on.
 - Nothing is written for a Claude launch, for an adopt (moa starts nothing), or when no Codex session is launched.
@@ -204,8 +202,8 @@
   - `rules_that_cant_be_read_are_written`: the read fails: written, and the launch's effects are all there.
   - `a_resume_writes_them_too`, in `codex_resume.rs`.
   - `a_claude_launch_writes_no_rules`: `open` on `acct-a` has no `WriteFile`.
-  - In `rules.rs`: every line of `MOA_RULES` is a comment or one `prefix_rule(pattern=["moactl", "<verb>"], decision="allow")`, the verbs are exactly `peers`, `ask`, `asks`, `reply`, and each is a verb the Codex note names.
-- [ ] **Step 2: Run them and see them fail.** `nix develop --command cargo nextest run -p moa-core -p moa-agents -E 'binary(codex_open) | binary(codex_resume) | test(rules)'`. Paste the failing output in the report.
+  - In `codex.rs`'s unit tests: every line of `MOA_RULES` is a comment or one `prefix_rule(pattern=["moactl", "<verb>"], decision="allow")`, the verbs are exactly `peers`, `ask`, `asks`, `reply`, and each is a verb the Codex note names.
+- [ ] **Step 2: Run them and see them fail.** `nix develop --command cargo nextest run -p moa-core -E 'binary(codex_open) | binary(codex_resume) | test(rules)'`. Paste the failing output in the report.
 - [ ] **Step 3: Implement.** In the design's section 5, the sentence on the file's rule becomes: one `prefix_rule` for each of `moactl`'s peer verbs.
 - [ ] **Step 4: Run them and see them pass,** then `nix develop --command cargo nextest run -p moa-core -p moa-agents -p moa-daemon`, clippy, fmt and `scripts/io-crates`.
 - [ ] **Step 5: Commit.** `v1: moa's own rules file lets a Codex agent ask its peers without an approval`.
