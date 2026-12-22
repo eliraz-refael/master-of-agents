@@ -35,7 +35,7 @@ use crate::core::{Tx, finish_op, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, TimerKey, rearm};
 use crate::hook::{HookKind, StartSource};
 use crate::live::{display_state, spike_state};
-use crate::model::{Activity, Ask, AskId, AskStatus, AskTarget, Session, SessionId};
+use crate::model::{Ask, AskId, AskStatus, AskTarget, Session, SessionId};
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::ops::term::with_tilde;
 use crate::state::{Caller, State, Table};
@@ -948,13 +948,11 @@ fn drop_sends(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     fold_in(fx, post_commit(state, tx));
 }
 
-/// Whether session `to` is where a pasted text's Enter goes in as a prompt: idle, or its turn
-/// failed, as its claim found it. At a menu an Enter would answer it, and mid-turn one may
+/// Whether session `to` is where a pasted text's Enter goes in as a prompt: where its claim
+/// found it ([`State::takes_text`]). At a menu an Enter would answer it, and mid-turn one may
 /// still be up (a parallel tool's).
 fn takes_enter(state: &State, to: SessionId) -> bool {
-    state
-        .session(to)
-        .is_some_and(|s| matches!(s.activity, Activity::Idle | Activity::Failed))
+    state.takes_text(to)
 }
 
 /// Every text entered [`ASK_RECEIPT_MS`] ago with no turn started since ends (an open

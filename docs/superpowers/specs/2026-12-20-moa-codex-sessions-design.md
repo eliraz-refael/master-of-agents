@@ -800,6 +800,11 @@ tab, and resize it; quit with `/quit` and see it asleep.
 
 Where a Codex session is still not like a Claude one, after this design:
 
+- **A Codex moa didn't start takes no ask or send.** It runs without moa's hooks, so moa
+  never sees a turn end in it. `moactl restart` brings it under moa.
+- **An ask to a Codex tab waits for a turn to end there.** A tab just opened or resumed
+  takes none until its first turn is over; an ask whose wait runs out first is dropped
+  (`stayed busy`).
 - **An in-tab `/resume` makes the tab go silent.** Codex sends no event for the resumed
   conversation, nor for any turn in it, nor at the quit (S16). moa can't notice it: the
   session keeps the last state moa heard, usually finished. The only hint comes if an ask is

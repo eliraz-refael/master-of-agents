@@ -1,6 +1,5 @@
 //! A Codex session in the core: its first event binds its conversation, any later start
-//! rotates it, an end is history only, its store defaults to `~/.codex`, it is never free for
-//! an ask or a send, and moa puts an idle one to sleep as it does a Claude one. The sessions
+//! rotates it, an end is history only, its store defaults to `~/.codex`, and moa puts an idle one to sleep as it does a Claude one. The sessions
 //! are loaded from a snapshot.
 
 mod common;
@@ -11,8 +10,8 @@ use moa_core::effect::{Effect, Input, LogLevel, TimerKey, TmuxIn, handle_checked
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{
-    Activity, AgentKind, AskStatus, AskTarget, Conversation, ConversationReason, Lifecycle,
-    Location, PaneBinding, Session, SessionId,
+    Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, PaneBinding,
+    Session, SessionId,
 };
 use moa_core::op::{ConnId, Op, ReqId};
 use moa_core::state::{Deps, EventWhat, State};
@@ -408,46 +407,6 @@ fn a_codex_event_under_a_claude_slot_is_dropped() {
             if l.level == LogLevel::Info && l.message == FOREIGN)),
         "{fx:?}"
     );
-}
-
-#[test]
-fn a_codex_session_takes_no_ask_or_send_yet() {
-    let (b, mut st, x) = codex_brain();
-    go(
-        &b,
-        &mut st,
-        1000,
-        codex_hook(&b, x, C1, 1, 1000, turn_ended()),
-    );
-    assert!(!st.is_free(x));
-
-    let ask = Op::Ask {
-        to: X.into(),
-        text: "How is it going?".into(),
-        timeout_s: 60,
-    };
-    let input = Input::Client {
-        conn: ConnId(1),
-        req: ReqId(1),
-        caller: asks::moa(),
-        op: ask,
-    };
-    let fx = handle_checked(&mut st, input, b.now());
-    assert!(asks::typed(&fx).is_empty(), "{fx:?}");
-    let rows: Vec<_> = st
-        .asks()
-        .filter(|a| a.to_session == Some(AskTarget::Session(x)))
-        .collect();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, AskStatus::Pending);
-
-    let op = Op::Send {
-        session: X.into(),
-        text: "Carry on.".into(),
-        task: None,
-    };
-    let fx = send(&b, &mut st, 2, op);
-    assert!(asks::typed(&fx).is_empty(), "{fx:?}");
 }
 
 /// moa's own timer sleeps an idle Codex session as it does a Claude one: live, idle, heard

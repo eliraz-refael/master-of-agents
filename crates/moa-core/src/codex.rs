@@ -7,7 +7,7 @@ use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, TimerKey, rearm};
 use crate::hook::{HookEnvelope, HookKind, StartSource};
-use crate::model::{Activity, AgentKind, Lifecycle, Session, SessionId, Trust};
+use crate::model::{Activity, AgentKind, Lifecycle, PaneBinding, Session, SessionId, Trust};
 use crate::state::State;
 use crate::worktree::main_checkout;
 use crate::{Now, UtcMs};
@@ -234,6 +234,21 @@ pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
         && after.activity == Activity::Idle
         && after.activity_why.as_deref() == Some(NOT_STARTED);
     codex && (interrupted || trusted || not_started)
+}
+
+/// Whether Codex session `s`, in its tab `b`, sits at its prompt after a turn, so text pasted
+/// there is a prompt: moa started the tab (`tracked`, so its hooks reach moa), it is `Idle`
+/// (a failed request is not a turn's end for Codex), the last event applied was a turn's end
+/// or an interrupt, and that event is not older than the binding (a tab slept and resumed
+/// has not ended a turn yet). Read from the saved row and binding alone.
+pub(crate) fn at_prompt(s: &Session, b: &PaneBinding) -> bool {
+    let last = s.activity_at;
+    let ended = last.is_some() && last == s.last_turn_end_at;
+    let interrupted = s.activity_why.as_deref() == Some(INTERRUPTED);
+    b.tracked
+        && s.activity == Activity::Idle
+        && (ended || interrupted)
+        && last.is_some_and(|t| t >= b.bound_at)
 }
 
 /// Whether `s` shows the trust need: a live Codex session that waits on Codex's question.
