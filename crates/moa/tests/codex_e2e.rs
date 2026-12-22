@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use moa_testkit::{
     FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_RUN, FAKE_CODEX_UNKNOWN, FakeStep,
-    fake_claude_named_claude, fake_codex_named_codex, wait_for, write_codex_script, write_script,
+    fake_claude_named_claude, fake_codex_named_codex, wait_for, write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -613,19 +613,7 @@ fn a_codex_tab_killed_with_tmux_goes_to_sleep() {
     let r = codex_rig();
     let codex = opened_and_done(&r, "lantern", &one_turn_then_gate());
 
-    let dir = folder(&r, "kiln");
-    write_script(&dir, &[start_hook(), FakeStep::Hang]);
-    let path = dir.display().to_string();
-    let data: Value = serde_json::from_str(&moactl_ok(
-        &r.tb,
-        &r.term,
-        &["--json", "open", "--bg", &path, "--account", "acct-a"],
-    ))
-    .unwrap();
-    let claude = data["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{data}"))
-        .to_string();
+    let claude = open_claude(&r, "kiln", "Kiln", &[FakeStep::Hang]).id;
     shows_state(&r, &claude, "idle", Some(""));
 
     for id in [&codex.id, &claude] {
@@ -644,35 +632,11 @@ const QUESTION: &str = "Where did you put the notes?";
 /// `steps` after its start; once moa has that start.
 #[track_caller]
 fn open_claude(r: &Rig, name: &str, title: &str, steps: &[FakeStep]) -> Opened {
-    let dir = folder(r, name);
     let mut all = vec![start_hook()];
     all.extend_from_slice(steps);
-    write_script(&dir, &all);
-    let path = dir.display().to_string();
-    let args = [
-        "--json",
-        "open",
-        "--bg",
-        &path,
-        "--account",
-        "acct-a",
-        "--title",
-        title,
-    ];
-    let data: Value = serde_json::from_str(&moactl_ok(&r.tb, &r.term, &args)).unwrap();
-    let id = data["id"].as_str().unwrap_or_else(|| panic!("{data}"));
-    let started = wait_for(SHOWS, || {
-        (events(&r.tb, id, "session.started") > 0).then_some(())
-    });
-    assert!(
-        started.is_some(),
-        "{title}'s start never came\n{}",
-        what_happened(&r.tb, &r.term)
-    );
-    Opened {
-        id: id.to_string(),
-        dir,
-    }
+    let opened = open_session_account(&r.tb, &r.term, name, title, None, Some("acct-a"), &all);
+    started(&r.tb, &r.term, &opened, title);
+    opened
 }
 
 /// A trusted Codex session "Lamp" whose first turn is `prompt` and its end, then `steps`;
@@ -817,9 +781,28 @@ fn an_ask_waits_until_the_codex_tab_ends_a_turn() {
             moactl_step(&r.tb, &["ask", "Lamp", QUESTION, "--timeout", "30"]),
         ],
     );
+    let moss = open_claude(
+        &r,
+        "moss",
+        "Moss",
+        &[gate("list"), moactl_step(&r.tb, &["asks"])],
+    );
     open_gate(&kite.dir, "ask");
 
+    // The ask is saved. Another session's `asks` is a round trip through the daemon after
+    // that save; once it has come back, the ask is still unclaimed.
     assert_eq!(ask_becomes(&r, 1, "pending"), "");
+    open_gate(&moss.dir, "list");
+    let listed = ran(&moss.dir, CLAUDE_RUN_RECORD, 0);
+    assert_eq!(listed["code"], 0, "{listed}");
+    assert_eq!(
+        sql(
+            &r.tb,
+            "SELECT status, claimed_at IS NULL FROM asks WHERE id = 1"
+        ),
+        ["pending\t1"],
+        "{listed}"
+    );
     let pane = session_pane(&r.tb, &r.term, &lamp.id);
     let tab = tab_shows(&r.tb, &pane);
     assert!(!tab.contains("[moa · message from"), "{tab}");
@@ -830,6 +813,17 @@ fn an_ask_waits_until_the_codex_tab_ends_a_turn() {
     assert_eq!(ask_becomes(&r, 1, "answered"), CODEX_SAYS);
     let asked = ran(&kite.dir, CLAUDE_RUN_RECORD, 0);
     assert_eq!(asked["stdout"], format!("{CODEX_SAYS}\n"), "{asked}");
+    // It was typed to the tab when the turn had ended, not before: an eager paste would have
+    // claimed the ask before the first `turn.ended` the session saved.
+    let times = sql(
+        &r.tb,
+        &format!(
+            "SELECT a.claimed_at >= min(e.at), count(e.id) > 0 FROM asks a, events e \
+             WHERE a.id = 1 AND e.session_id = '{}' AND e.kind = 'turn.ended'",
+            lamp.id
+        ),
+    );
+    assert_eq!(times, ["1\t1"], "{times:?}");
 }
 
 /// `moactl send` to a Codex session that has ended a turn: its prompt gets the text, and the

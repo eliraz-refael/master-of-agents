@@ -996,15 +996,21 @@ pub fn open_session(
         group,
         &[start_hook(), FakeStep::Hang],
     );
-    let started = wait_for(SHOWS, || {
+    started(tb, term, &opened, title);
+    opened
+}
+
+/// Waits until moa has `opened`'s start hook.
+#[track_caller]
+pub fn started(tb: &TempBrain, term: &Terminal, opened: &Opened, title: &str) {
+    let seen = wait_for(SHOWS, || {
         (events(tb, &opened.id, "session.started") > 0).then_some(())
     });
     assert!(
-        started.is_some(),
+        seen.is_some(),
         "{title}'s start hook never came\n{}",
         what_happened(tb, term)
     );
-    opened
 }
 
 /// How many `events` rows of `kind` session `id` has, read as `moa sql` reads them.
@@ -1026,6 +1032,20 @@ pub fn open_session_with(
     group: Option<&str>,
     steps: &[FakeStep],
 ) -> Opened {
+    open_session_account(tb, term, name, title, group, None, steps)
+}
+
+/// [`open_session_with`] under `account` when given, else the brain's default.
+#[track_caller]
+pub fn open_session_account(
+    tb: &TempBrain,
+    term: &Terminal,
+    name: &str,
+    title: &str,
+    group: Option<&str>,
+    account: Option<&str>,
+    steps: &[FakeStep],
+) -> Opened {
     let dir = tb.root().join("work").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     write_script(&dir, steps);
@@ -1033,6 +1053,9 @@ pub fn open_session_with(
     let mut args = vec!["--json", "open", "--bg", &path, "--title", title];
     if let Some(group) = group {
         args.extend(["--group", group]);
+    }
+    if let Some(account) = account {
+        args.extend(["--account", account]);
     }
     let data: Value = serde_json::from_str(&moactl_ok(tb, term, &args)).unwrap();
     let id = data["id"].as_str().unwrap_or_else(|| panic!("{data}"));
