@@ -57,6 +57,7 @@ impl Here {
             moa_session: var("MOA_SESSION"),
             claude_session: var("CLAUDE_CODE_SESSION_ID"),
             cwd: Some(self.folder()),
+            codex_thread: var("CODEX_THREAD_ID"),
         }
     }
 

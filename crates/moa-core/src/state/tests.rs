@@ -488,7 +488,57 @@ fn info(moa: Option<&str>, claude: Option<&str>, cwd: Option<&str>) -> CallerInf
         moa_session: moa.map(Into::into),
         claude_session: claude.map(Into::into),
         cwd: cwd.map(PathBuf::from),
+        ..CallerInfo::default()
     }
+}
+
+fn codex_conv(session: u128, id: &str) -> Conversation {
+    Conversation {
+        agent_kind: AgentKind::Codex,
+        ..conv(session, id, 30)
+    }
+}
+
+fn codex_info(moa: Option<&str>, thread: &str) -> CallerInfo {
+    CallerInfo {
+        codex_thread: Some(thread.into()),
+        ..info(moa, None, Some("/x/Quartz"))
+    }
+}
+
+#[test]
+fn a_codex_thread_id_names_its_session() {
+    let mut s = state();
+    s.apply(&Change::Conversation(codex_conv(2, "019c-codex-thread")));
+    let who = s.caller(&codex_info(None, "019c-codex-thread"));
+    assert_eq!(who, Caller::Session(sid(2), "019c-cod".into()));
+}
+
+#[test]
+fn moa_session_wins_over_a_codex_thread_id() {
+    let mut s = state();
+    s.apply(&Change::Conversation(codex_conv(2, "019c-codex-thread")));
+    let who = s.caller(&codex_info(Some(&sid(3).to_string()), "019c-codex-thread"));
+    assert_eq!(who, Caller::Session(sid(3), "cccccccc".into()));
+}
+
+#[test]
+fn a_codex_thread_id_nobody_has_names_nobody() {
+    let s = state();
+    let quartz = Caller::Unknown {
+        folder: "Quartz".into(),
+    };
+    assert_eq!(s.caller(&codex_info(None, "no-such-thread")), quartz);
+    // a Claude session's conversation id is not a Codex thread
+    assert_eq!(s.caller(&codex_info(None, "aaaaaaaa-1111")), quartz);
+}
+
+#[test]
+fn a_caller_info_without_the_codex_field_still_parses() {
+    let c: CallerInfo =
+        serde_json::from_str(r#"{"moa_session":null,"claude_session":"x","cwd":null}"#).unwrap();
+    assert_eq!(c.codex_thread, None);
+    assert_eq!(c.claude_session.as_deref(), Some("x"));
 }
 
 #[test]
