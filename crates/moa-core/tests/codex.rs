@@ -18,6 +18,7 @@ use moa_core::op::{ConnId, Op, ReqId};
 use moa_core::state::{Deps, EventWhat, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
+use serde_json::Value;
 
 use common::codex::codex_hook;
 use common::*;
@@ -505,19 +506,46 @@ fn timers_armed(fx: &[Effect]) -> Vec<&Effect> {
         .collect()
 }
 
-#[test]
-fn a_codex_start_gets_no_peers_note_yet() {
-    let (b, mut st, x) = codex_brain();
-    let mut input = codex_hook(&b, x, C1, 1, 1000, start(StartSource::Startup));
+/// The answer to a Codex start under `conv`, sent as a request.
+fn start_answer(b: &TypicalBrain, st: &mut State, x: SessionId, conv: &str, n: u32) -> Value {
+    let mut input = codex_hook(
+        b,
+        x,
+        conv,
+        n,
+        1000 * i64::from(n),
+        start(StartSource::Startup),
+    );
     if let Input::Hook { reply, .. } = &mut input {
         *reply = Some((ConnId(5), ReqId(7)));
     }
-    let fx = go(&b, &mut st, 1000, input);
+    let fx = go(b, st, 1000 * i64::from(n), input);
     let replies = replies(&fx);
     let [(_, Ok(done))] = &replies[..] else {
         panic!("one answer: {fx:?}");
     };
-    assert_eq!(done.data, serde_json::json!({ "context": null }));
+    done.data.clone()
+}
+
+#[test]
+fn a_codex_start_gets_the_codex_note() {
+    let (b, mut st, x) = codex_brain();
+    assert_eq!(
+        start_answer(&b, &mut st, x, C1, 1),
+        serde_json::json!({ "context": moa_core::peers::CODEX_PEERS_NOTE })
+    );
+}
+
+#[test]
+fn every_codex_start_gets_the_note() {
+    let (b, mut st, x) = codex_brain();
+    for (n, conv) in [(1, C1), (2, C2)] {
+        assert_eq!(
+            start_answer(&b, &mut st, x, conv, n),
+            serde_json::json!({ "context": moa_core::peers::CODEX_PEERS_NOTE }),
+            "{conv}"
+        );
+    }
 }
 
 /// What the user asks for by name is not moa's own timer: `sleep` puts a live Codex session

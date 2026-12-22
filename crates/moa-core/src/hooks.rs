@@ -71,13 +71,13 @@ pub(crate) fn run(
         fx.extend(crate::wake::look(state, id, env));
     }
     if let Some((conn, req)) = reply {
-        // Only a start has anything to say: the peers note, to a Claude agent moa launched,
-        // which names its session in `MOA_SESSION` (Codex's own note is a later slice's).
+        // Only a start has anything to say: the peers note of the session's kind, to an agent
+        // moa launched, which names its session in `MOA_SESSION`.
         let note = match env.kind {
-            HookKind::SessionStarted { .. } => resolve(state, env)
-                .ok()
-                .filter(|id| !codex::is_codex(state, *id))
-                .and_then(|id| peers_note(slot_of(env) == Some(id))),
+            HookKind::SessionStarted { .. } => resolve(state, env).ok().and_then(|id| {
+                let kind = state.session(id)?.agent_kind;
+                peers_note(kind, slot_of(env) == Some(id))
+            }),
             _ => None,
         };
         fx.push(Effect::Reply {
