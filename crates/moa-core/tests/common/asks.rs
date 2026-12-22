@@ -336,9 +336,20 @@ impl Rig {
 
     /// Codex session `who`'s turn `turn` starts at `ms`.
     pub fn codex_prompted(&mut self, ms: i64, who: &str, turn: &str) -> Vec<Effect> {
+        self.codex_prompted_with(ms, who, turn, "Go on.")
+    }
+
+    /// [`Rig::codex_prompted`] with the prompt `prompt`.
+    pub fn codex_prompted_with(
+        &mut self,
+        ms: i64,
+        who: &str,
+        turn: &str,
+        prompt: &str,
+    ) -> Vec<Effect> {
         let kind = HookKind::Prompted {
             turn: turn.into(),
-            prompt: "Go on.".into(),
+            prompt: prompt.into(),
         };
         self.codex_hook(ms, who, kind)
     }

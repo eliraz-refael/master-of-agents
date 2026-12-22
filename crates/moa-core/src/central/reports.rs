@@ -60,6 +60,8 @@ pub(crate) fn queued(
         HookKind::TurnEnded { .. } if asks::answering(state, session.id).is_some() => {
             return None;
         }
+        // A Codex question held over the turn's end: its `needs_you` report says it.
+        HookKind::TurnEnded { .. } if session.activity == Activity::NeedsAnswer => return None,
         // Whole from the hook: its head and tail, as the history row keeps it.
         HookKind::TurnEnded { last_message } => (ReportKind::TurnEnded, cut_middle(last_message)),
         HookKind::NeedsPermission { tool } => (ReportKind::NeedsYou, format!("permission: {tool}")),

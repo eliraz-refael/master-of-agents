@@ -6,9 +6,11 @@ mod common;
 
 use moa_core::UtcMs;
 use moa_core::asks::ASK_ENTER_MS;
+use moa_core::change::Change;
 use moa_core::effect::Effect;
 use moa_core::hook::HookKind;
-use moa_core::model::{Activity, AskStatus};
+use moa_core::model::{Activity, AskStatus, ReportKind};
+use moa_core::op::ConnId;
 use moa_core::op::Op;
 use moa_core::state::Snapshot;
 use moa_core::tmux::cmd::Cmd;
@@ -184,4 +186,139 @@ fn the_enter_is_held_while_a_codex_turn_runs() {
     assert_eq!(keys, [Cmd::enter(pane())]);
     all += keys.iter().filter(|c| c.name() == "paste-buffer").count();
     assert_eq!(all, 1);
+}
+
+// ---------- what only Codex sends: a steer, an interrupt, a question's reply ----------
+
+/// Kite (Codex, at its prompt after a turn) is asked #1 by Beacon, and pastes it; the user's
+/// own prompt starts turn `t2`, which is running.
+fn kite_running_with_the_ask() -> Rig {
+    let mut r = Rig::codex_linked(codex_after_a_turn());
+    let fx = ask_kite(&mut r);
+    assert_eq!(pastes(&fx), 1, "{fx:?}");
+    assert_eq!(status_of(&r, 1), AskStatus::Sent);
+    r.codex_prompted_with(T0 + SEC, KITE, "t2", "Look at the tide tables");
+    assert_eq!(status_of(&r, 1), AskStatus::Sent);
+    r
+}
+
+/// [`kite_running_with_the_ask`], then a steer under `t2` with the ask's marker: received.
+fn kite_answering() -> Rig {
+    let mut r = kite_running_with_the_ask();
+    r.codex_prompted_with(T0 + 2 * SEC, KITE, "t2", &framed(1, "Beacon", TEXT));
+    assert_eq!(status_of(&r, 1), AskStatus::Received);
+    r
+}
+
+fn ended_with(r: &mut Rig, ms: i64, message: &str) -> Vec<Effect> {
+    let kind = HookKind::TurnEnded {
+        last_message: message.into(),
+    };
+    r.codex_hook(ms, KITE, kind)
+}
+
+fn reports(fx: &[Effect]) -> Vec<&Change> {
+    common::changes(fx)
+        .into_iter()
+        .filter(|c| matches!(c, Change::Report(_)))
+        .collect()
+}
+
+#[test]
+fn a_marker_in_a_steer_is_the_asks_receipt() {
+    let mut r = kite_answering();
+    let fx = ended_with(&mut r, T0 + 9 * SEC, "Going fine.");
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Answered);
+    assert_eq!(row.reply.as_deref(), Some("Going fine."));
+    assert!(
+        matches!(&replies(&fx)[..], [(ConnId(1), _, Ok(_))]),
+        "{fx:?}"
+    );
+}
+
+#[test]
+fn another_message_into_the_turn_ends_the_ask() {
+    let mut r = kite_answering();
+    r.codex_prompted_with(T0 + 3 * SEC, KITE, "t2", "Actually, do this instead");
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Failed);
+    assert_eq!(row.reply.as_deref(), Some("Kite moved on before answering"));
+    ended_with(&mut r, T0 + 9 * SEC, "Done differently.");
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Failed);
+    assert_eq!(row.reply.as_deref(), Some("Kite moved on before answering"));
+}
+
+#[test]
+fn a_questions_reply_changes_no_ask() {
+    let mut r = kite_answering();
+    let reply = format!("{}Use main.", moa_core::codex::REPLY_MARK);
+    r.codex_prompted_with(T0 + 3 * SEC, KITE, "t2", &reply);
+    assert_eq!(status_of(&r, 1), AskStatus::Received);
+    ended_with(&mut r, T0 + 9 * SEC, "Going fine.");
+    assert_eq!(status_of(&r, 1), AskStatus::Answered);
+}
+
+#[test]
+fn a_steer_with_the_asks_own_marker_changes_nothing() {
+    let mut r = kite_answering();
+    r.codex_prompted_with(T0 + 3 * SEC, KITE, "t2", &framed(1, "Beacon", TEXT));
+    assert_eq!(status_of(&r, 1), AskStatus::Received);
+}
+
+#[test]
+fn an_interrupt_leaves_the_ask_unanswered() {
+    let mut r = kite_answering();
+    let fx = r.codex_hook(T0 + 3 * SEC, KITE, interrupted());
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Failed);
+    assert_eq!(row.reply.as_deref(), Some("Kite's turn was interrupted"));
+    assert!(
+        the_error(&fx).ends_with("Kite's turn was interrupted"),
+        "{fx:?}"
+    );
+}
+
+#[test]
+fn an_ask_a_failed_request_ended_stays_ended() {
+    let mut r = kite_answering();
+    let failed = HookKind::TurnFailed {
+        error: "rate limited".into(),
+    };
+    r.codex_hook(T0 + 3 * SEC, KITE, failed);
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Failed);
+    assert_eq!(row.reply.as_deref(), Some("Kite's turn failed"));
+    r.codex_hook(T0 + 4 * SEC, KITE, HookKind::NeedsCleared);
+    ended_with(&mut r, T0 + 5 * SEC, "Done.");
+    assert_eq!(r.row(1), row);
+}
+
+fn question() -> HookKind {
+    HookKind::NeedsAnswer {
+        what: "Which branch?".into(),
+    }
+}
+
+#[test]
+fn a_turns_end_over_a_held_question_queues_no_turn_report() {
+    let mut r = Rig::codex_linked(codex_after_a_turn());
+    r.codex_prompted_with(T0 + SEC, KITE, "t2", "Pick a branch");
+    let fx = r.codex_hook(T0 + 2 * SEC, KITE, question());
+    assert_eq!(reports(&fx).len(), 1, "{fx:?}");
+    let fx = ended_with(&mut r, T0 + 3 * SEC, "I asked you.");
+    assert!(reports(&fx).is_empty(), "{fx:?}");
+    let kinds: Vec<_> = r.st.reports().map(|x| x.kind).collect();
+    assert_eq!(kinds, [ReportKind::NeedsYou]);
+}
+
+#[test]
+fn a_turn_that_asked_a_question_still_answers_its_ask() {
+    let mut r = kite_answering();
+    r.codex_hook(T0 + 3 * SEC, KITE, question());
+    ended_with(&mut r, T0 + 9 * SEC, "I asked the user, too.");
+    let row = r.row(1);
+    assert_eq!(row.status, AskStatus::Answered);
+    assert_eq!(row.reply.as_deref(), Some("I asked the user, too."));
 }
