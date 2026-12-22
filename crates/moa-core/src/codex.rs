@@ -19,6 +19,36 @@ pub const NOT_STARTED: &str = "not started yet";
 /// it picks from the conversation.
 pub const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
 
+/// moa's own rules file for a Codex account: one `prefix_rule` for each of `moactl`'s peer
+/// verbs, so a Codex agent in a moa tab runs them outside its sandbox without an approval.
+pub const MOA_RULES: &str = "\
+# moa's own rules: they let a Codex agent in a moa tab message its peers without an
+# approval each time. moa rewrites this file when its text changes; yours is default.rules.
+prefix_rule(pattern=[\"moactl\", \"peers\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"ask\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"asks\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"reply\"], decision=\"allow\")
+";
+
+/// Where moa's rules file is in the account whose store folder is `store`.
+pub fn rules_file(store: &Path) -> PathBuf {
+    store.join("rules").join("moa.rules")
+}
+
+/// The write that puts [`MOA_RULES`] in `store`, before the Codex launch that needs it; `None`
+/// when the file already holds exactly that. A read that fails counts as a file that differs.
+pub(crate) fn rules_write(state: &State, store: &Path) -> Option<Effect> {
+    let path = rules_file(store);
+    match (state.deps().read_text)(&path) {
+        Ok(Some(text)) if text == MOA_RULES => None,
+        _ => Some(Effect::WriteFile {
+            path,
+            text: MOA_RULES.to_string(),
+            req: None,
+        }),
+    }
+}
+
 /// What an Esc'd turn shows.
 pub const INTERRUPTED: &str = "interrupted";
 
@@ -344,6 +374,36 @@ mod tests {
     use crate::hooks::event_of;
     use crate::live::tests::session;
     use crate::state::EventWhat;
+
+    #[test]
+    fn moas_rules_allow_the_peer_verbs_the_note_names() {
+        let verbs: Vec<&str> = MOA_RULES
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                l.strip_prefix("prefix_rule(pattern=[\"moactl\", \"")
+                    .and_then(|r| r.strip_suffix("\"], decision=\"allow\")"))
+                    .unwrap_or_else(|| panic!("not a rule or a comment: {l}"))
+            })
+            .collect();
+        assert_eq!(verbs, ["peers", "ask", "asks", "reply"]);
+        assert!(MOA_RULES.ends_with(")\n") && !MOA_RULES.ends_with("\n\n"));
+        for v in verbs {
+            let named = crate::peers::CODEX_PEERS_NOTE;
+            assert!(
+                named.contains(&format!("`moactl {v}`")) || named.contains(&format!("`{v}`")),
+                "the Codex note doesn't name {v}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rules_file_is_in_the_stores_rules_folder() {
+        assert_eq!(
+            rules_file(Path::new("/h/.codex-c")),
+            Path::new("/h/.codex-c/rules/moa.rules")
+        );
+    }
 
     #[test]
     fn a_session_coming_back_live_not_started_is_still_announced() {

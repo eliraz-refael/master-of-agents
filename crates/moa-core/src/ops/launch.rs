@@ -433,6 +433,10 @@ pub(crate) fn open(
             new_window(state, conn, &spec)
         }
         Starts::Codex(resume) => {
+            // Queued before the window, which the caller sends after the commit's effects.
+            if let Some(rules) = codex::rules_write(state, &acct.store) {
+                tx.after(rules);
+            }
             let spec = CodexSpec {
                 id,
                 title: &title,
@@ -1357,6 +1361,10 @@ pub(crate) fn resumed(
             new_window(state, link, &spec)
         }
         Starts::Codex(resume) => {
+            // Queued before the window, which goes after the commit's effects.
+            if let Some(rules) = codex::rules_write(state, &checked.store) {
+                tx.after(rules);
+            }
             let spec = CodexSpec {
                 id,
                 title: &checked.title,

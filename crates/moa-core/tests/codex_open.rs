@@ -5,13 +5,17 @@
 mod common;
 
 use moa_core::change::Change;
+use moa_core::codex::MOA_RULES;
+use moa_core::effect::Effect;
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{Activity, AgentKind, Lifecycle};
 use moa_core::op::{Op, TaskAdd};
 use moa_core::state::{EventWhat, State};
 use moa_testkit::brain::TypicalBrain;
 
-use common::codex::{FLAGS, lantern, open_with, world_with};
+use common::codex::{
+    FLAGS, lantern, open_with, read_rules, rules_hold, rules_unreadable, world_with, writes,
+};
 use common::*;
 
 const NO_LAUNCHER: &str = "can't find codex for acct-n: set its launcher in moa.toml";
@@ -239,4 +243,75 @@ fn the_worktree_popup_lists_codex_accounts() {
         done.data["accounts"],
         serde_json::json!(["acct-a", "acct-c", "acct-h"])
     );
+}
+
+/// A world on `account` whose rules file reads as `rules_hold` / `rules_unreadable` set.
+fn world_reading(account: &str) -> (TypicalBrain, State) {
+    world_with(account, |d| d.read_text = read_rules)
+}
+
+fn open_lantern(b: &TypicalBrain, st: &mut State, account: &str) -> Vec<Effect> {
+    send(b, st, 1, open_with(&lantern(b), Some(account), None))
+}
+
+#[test]
+fn a_codex_launch_writes_moas_rules_first() {
+    rules_hold(None);
+    let (b, mut st) = world_reading("acct-a");
+    let fx = open_lantern(&b, &mut st, "acct-c");
+    let home = b.home.display();
+    let wrote = writes(&fx);
+    assert_eq!(wrote.len(), 1, "{fx:?}");
+    let (path, text, at) = wrote[0];
+    assert_eq!(
+        path.display().to_string(),
+        format!("{home}/.codex-c/rules/moa.rules")
+    );
+    assert_eq!(text, MOA_RULES);
+    let window = fx
+        .iter()
+        .position(|e| matches!(e, Effect::Tmux { token: Some(_), .. }))
+        .unwrap();
+    assert!(at < window, "{fx:?}");
+}
+
+#[test]
+fn rules_already_there_are_not_written_again() {
+    rules_hold(Some(MOA_RULES));
+    let (b, mut st) = world_reading("acct-a");
+    let fx = open_lantern(&b, &mut st, "acct-c");
+    assert!(writes(&fx).is_empty(), "{fx:?}");
+    the_open(&fx);
+}
+
+#[test]
+fn older_rules_are_rewritten() {
+    rules_hold(Some(
+        "prefix_rule(pattern=[\"moactl\", \"peers\"], decision=\"allow\")\n",
+    ));
+    let (b, mut st) = world_reading("acct-a");
+    let fx = open_lantern(&b, &mut st, "acct-c");
+    let wrote = writes(&fx);
+    assert_eq!(wrote.len(), 1, "{fx:?}");
+    assert_eq!(wrote[0].1, MOA_RULES);
+}
+
+#[test]
+fn rules_that_cant_be_read_are_written() {
+    rules_unreadable();
+    let (b, mut st) = world_reading("acct-a");
+    let fx = open_lantern(&b, &mut st, "acct-c");
+    assert_eq!(writes(&fx).len(), 1, "{fx:?}");
+    let (_, cmds) = the_open(&fx);
+    assert_eq!(cmds.len(), 1);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Persist(_))), "{fx:?}");
+}
+
+#[test]
+fn a_claude_launch_writes_no_rules() {
+    rules_hold(None);
+    let (b, mut st) = world_reading("acct-a");
+    let fx = open_lantern(&b, &mut st, "acct-a");
+    assert!(writes(&fx).is_empty(), "{fx:?}");
+    the_open(&fx);
 }

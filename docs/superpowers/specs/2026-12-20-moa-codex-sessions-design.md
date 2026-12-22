@@ -488,7 +488,7 @@ a rule for that exact command line (S8), and the next ask's text differs.
 
 So moa adds its own rules file to each Codex account's folder (call 21, question 2):
 `<store>/rules/moa.rules`, a file moa owns beside the user's `default.rules`, with one
-`prefix_rule` that allows `moactl`'s peer verbs (`peers`, `ask`, `asks`, `reply`, the ones
+`prefix_rule` for each of `moactl`'s peer verbs (`peers`, `ask`, `asks`, `reply`, the ones
 the note teaches) with `decision = "allow"`, which runs them outside the sandbox without a
 prompt (Q6). moa writes it when it first launches a session on the account, rewrites it only
 when its own text changes, and never touches another file there. The reason: asks exist so

@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
@@ -149,6 +150,37 @@ thread_local! {
     static AGENTS: RefCell<BTreeMap<i64, Inspected>> = const { RefCell::new(BTreeMap::new()) };
     /// How many reads there have been.
     static READS: Cell<usize> = const { Cell::new(0) };
+    /// What a read of moa's rules file finds: `Ok(None)` is no file, `Err` a read that fails.
+    static RULES: RefCell<Result<Option<String>, ()>> = const { RefCell::new(Ok(None)) };
+}
+
+/// A `Deps::read_text` that answers what [`rules_hold`] or [`rules_unreadable`] set, whatever
+/// the path.
+pub fn read_rules(_: &Path) -> io::Result<Option<String>> {
+    RULES
+        .with(|f| f.borrow().clone())
+        .map_err(|()| io::Error::other("unreadable"))
+}
+
+/// moa's rules file holds `text` from now on; `None` is no file.
+pub fn rules_hold(text: Option<&str>) {
+    RULES.with(|f| *f.borrow_mut() = Ok(text.map(str::to_string)));
+}
+
+/// A read of moa's rules file fails from now on.
+pub fn rules_unreadable() {
+    RULES.with(|f| *f.borrow_mut() = Err(()));
+}
+
+/// The `WriteFile`s in `fx`: path, text and place in `fx`.
+pub fn writes(fx: &[Effect]) -> Vec<(&Path, &str, usize)> {
+    fx.iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            Effect::WriteFile { path, text, .. } => Some((path.as_path(), text.as_str(), i)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A `Deps::inspect` that answers what [`runs`] set.
