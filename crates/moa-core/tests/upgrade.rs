@@ -17,8 +17,8 @@ use moa_core::model::{AgentKind, Inspected, Lifecycle, Location};
 use moa_core::op::OpError;
 use moa_core::state::{Deps, LoadNote, Snapshot, State};
 use moa_core::upgrade::{
-    BUILD_KEY, NOTICE_NOTHING, NOTICE_REATTACH, NOTICE_RESTARTED, UPGRADING, UpgradeFacts, WAITING,
-    Why, notice_hooks, question_since, status,
+    BUILD_KEY, CODEX_FLAGS_KEY, NOTICE_NOTHING, NOTICE_REATTACH, NOTICE_RESTARTED, UPGRADING,
+    UpgradeFacts, WAITING, Why, notice_hooks, question_since, status,
 };
 use moa_testkit::brain::TypicalBrain;
 
@@ -614,4 +614,124 @@ fn a_notice_that_cant_be_saved_is_logged_once() {
     assert!(builds(&fx).is_empty() && activity(&fx).is_empty(), "{fx:?}");
     let unsaved = logs(&fx).into_iter().filter(|l| *l == UNSAVED).count();
     assert_eq!(unsaved, 1, "{fx:?}");
+}
+
+// --- Codex sessions and their hook flags (slice 2) -----------------------------------------
+
+/// The flags this start's Codex sessions are launched with.
+fn flags(list: &[&str]) -> Deps {
+    Deps {
+        codex_flags: list.iter().map(|f| f.to_string()).collect(),
+        ..Deps::default()
+    }
+}
+
+/// [`snapshot`] with `claude` Claude and `codex` Codex sessions live (kinds assigned as
+/// needed), the rest ended, and `saved` as the flags the last start saved.
+fn with_live(b: &TypicalBrain, claude: usize, codex: usize, saved: Option<&[&str]>) -> Snapshot {
+    let mut snap = snapshot(b, Some(OLD), true, 0);
+    assert!(snap.sessions.len() >= claude + codex, "enough sessions");
+    for (i, s) in snap.sessions.iter_mut().enumerate() {
+        if i < claude + codex {
+            s.agent_kind = if i < claude {
+                AgentKind::Claude
+            } else {
+                AgentKind::Codex
+            };
+            s.lifecycle = Lifecycle::Live;
+            s.location = Location::Elsewhere;
+            s.archived_at = None;
+        }
+    }
+    snap.meta
+        .extend(saved.map(|f| (CODEX_FLAGS_KEY.to_string(), f.join("\n"))));
+    snap
+}
+
+/// [`started`] on `snap`, with `deps`.
+fn started_with(
+    b: &TypicalBrain,
+    snap: Snapshot,
+    deps: Deps,
+    facts: UpgradeFacts,
+) -> (State, Vec<Effect>) {
+    let mut st = fresh(b, deps, facts);
+    let mut fx = handle_checked(&mut st, Input::Startup(Box::new(snap)), b.now());
+    link_up(b, &mut st);
+    fx.extend(handle_checked(&mut st, Input::StartDrained, b.now()));
+    fx.extend(listed(&mut st, b, &[], &[]));
+    (st, fx)
+}
+
+/// The hooks of a Codex session ride on its command line: a changed command line leaves the
+/// live ones on the old hooks, and the plugin is not what counts them.
+#[test]
+fn changed_codex_flags_count_the_codex_sessions() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 1, 2, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, false));
+    said_once(&fx, &notice_hooks(2));
+}
+
+#[test]
+fn both_changed_counts_both() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 1, 2, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, true, false));
+    said_once(&fx, &notice_hooks(3));
+}
+
+#[test]
+fn unchanged_flags_count_none() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 1, 2, Some(&["-c", "same"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "same"]), facts(true, false, false));
+    said_once(&fx, NOTICE_NOTHING);
+}
+
+/// The flags are saved in the commit that saves the build, said or not.
+#[test]
+fn the_flags_are_saved_with_the_build() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 0, 0, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, false));
+    let saved = build_commit(&fx).iter().any(|c| {
+        matches!(c, Change::Meta { key, value }
+            if key == CODEX_FLAGS_KEY && value.as_deref() == Some("-c\nnew"))
+    });
+    assert!(saved, "{fx:?}");
+}
+
+/// No saved flags: no start before this one saved them, so no Codex session counts.
+#[test]
+fn a_first_start_with_no_saved_flags_counts_none() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 0, 2, None);
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, false));
+    said_once(&fx, NOTICE_NOTHING);
+    assert!(
+        build_commit(&fx)
+            .iter()
+            .any(|c| matches!(c, Change::Meta { key, .. } if key == CODEX_FLAGS_KEY)),
+        "they are saved for the next upgrade"
+    );
+}
+
+/// An option tmux reads only when a terminal attaches still beats the hooks notice when the
+/// Codex flags alone changed.
+#[test]
+fn changed_codex_flags_still_say_reattach() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 0, 2, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, true));
+    said_once(&fx, NOTICE_REATTACH);
+}
+
+/// The flags are Codex's: live Claude sessions with the plugin unchanged are on current hooks.
+#[test]
+fn changed_flags_leave_live_claude_sessions_alone() {
+    let b = TypicalBrain::new();
+    let snap = with_live(&b, 2, 0, Some(&["-c", "old"]));
+    let (_, fx) = started_with(&b, snap, flags(&["-c", "new"]), facts(true, false, false));
+    said_once(&fx, NOTICE_NOTHING);
 }

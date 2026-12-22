@@ -191,11 +191,11 @@ pub(crate) fn ls_with(
     (fx, result)
 }
 
-/// The Claude agents in `panes` that moa doesn't track (R23): alive, held by no binding and
+/// The agents (Claude and Codex) in `panes` that moa doesn't track (R23): alive, held by no binding and
 /// not tagged, in the brain's folders (R22), and not the agent moa started for a session
 /// whose tab is known or opening, which `adopt` refuses (a `MOA_SESSION` this brain doesn't
 /// know, or naming a session with no tab, is listed: `adopt` takes it). A terminal moa
-/// opened counts when Claude runs in it: that is where one is typed by hand. Each with its
+/// opened counts when an agent runs in it: that is where one is typed by hand. Each with its
 /// agent and its account: the listed account of its store (R32), else the store folder's
 /// name.
 pub(crate) fn untracked(state: &State, panes: &[PaneInfo]) -> Vec<(PaneInfo, PaneAgent, String)> {
@@ -212,20 +212,20 @@ pub(crate) fn untracked(state: &State, panes: &[PaneInfo]) -> Vec<(PaneInfo, Pan
         .filter(|p| !p.dead && p.tag == Tag::Unset && !held.contains(&p.pane))
         .filter(|p| brains_folder(state, &(deps.canonical)(Path::new(&p.cwd))))
         .filter_map(|p| {
-            let agent = (deps.inspect)(p.pid, &p.start).into_agent().filter(|a| {
-                a.kind == AgentKind::Claude
-                    && moa_session_of(state, a).is_none_or(|id| !has_tab(id))
-            })?;
-            let account = account_label(state, agent.store_dir.as_deref());
+            let agent = (deps.inspect)(p.pid, &p.start)
+                .into_agent()
+                .filter(|a| moa_session_of(state, a).is_none_or(|id| !has_tab(id)))?;
+            let account = account_label(state, agent.kind, agent.store_dir.as_deref());
             Some((p.clone(), agent, account))
         })
         .collect()
 }
 
-/// How the store a `CLAUDE_CONFIG_DIR` value names is shown (R23): the listed account whose
-/// store it is (R32), else the store folder's name.
-pub(crate) fn account_label(state: &State, dir: Option<&str>) -> String {
-    let store = state.store_of(dir);
+/// How the store a `CLAUDE_CONFIG_DIR` (or, for Codex, `CODEX_HOME`) value names is shown
+/// (R23): the listed account whose store it is (R32), else the store folder's name. No value
+/// is the kind's own default store.
+pub(crate) fn account_label(state: &State, kind: AgentKind, dir: Option<&str>) -> String {
+    let store = state.store_of_kind(kind, dir);
     if let Some(account) = state.account_of_store(&store) {
         return account.to_string();
     }

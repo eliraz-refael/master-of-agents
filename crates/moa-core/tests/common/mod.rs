@@ -2,10 +2,12 @@
 //! the ops on tabs are tested against.
 #![allow(dead_code)]
 
+pub mod adopt;
 pub mod asks;
 pub mod central;
 pub mod codex;
 pub mod layouts;
+pub mod rig;
 pub mod world;
 
 use std::collections::BTreeMap;
@@ -205,10 +207,7 @@ pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
             .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
         "{fx:?}"
     );
-    match replies(&fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
+    refusal(&fx)
 }
 
 /// The commands of the one tokened `Open`, and its session.
@@ -359,4 +358,53 @@ pub fn unsets(fx: &[Effect]) -> Vec<&Cmd> {
 /// What tab `pane` loses when its adopted agent left: the session tag, then the mark.
 pub fn untagged(pane: &str) -> Vec<Cmd> {
     vec![unset(pane, "@moa_session"), unset(pane, "@moa_adopted")]
+}
+
+/// Whether `fx` asks tmux a pane query.
+pub fn queried(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Tmux {
+                token: Some(TmuxToken::Query(_)),
+                ..
+            }
+        )
+    })
+}
+
+pub fn any_tmux(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| matches!(e, Effect::Tmux { .. }))
+}
+
+/// The one reply in `fx`, which is a refusal: its text.
+pub fn refusal(fx: &[Effect]) -> String {
+    match replies(fx).as_slice() {
+        [(_, Err(e))] => e.0.clone(),
+        other => panic!("one refusal, got {other:?}"),
+    }
+}
+
+/// Every tmux command sent, untokened or not.
+pub fn sent(fx: &[Effect]) -> Vec<&Cmd> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// tmux says the launch of session `id` opened tab `pane`.
+pub fn bound(b: &TypicalBrain, st: &mut State, id: SessionId, pane: &str) -> Vec<Effect> {
+    feed(
+        b,
+        st,
+        TmuxIn::Replies {
+            conn: 1,
+            token: TmuxToken::Open(id),
+            results: vec![Ok(vec![format!("P {pane} 4242")])],
+        },
+    )
 }

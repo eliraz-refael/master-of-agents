@@ -1,7 +1,7 @@
 //! A Codex session in the core: its first event binds its conversation, any later start
 //! rotates it, an end is history only, its store defaults to `~/.codex`, it is never free for
-//! an ask or a send, and moa never puts it to sleep on its own. The sessions are loaded from
-//! a snapshot: opening a Codex session is a later slice.
+//! an ask or a send, and moa puts an idle one to sleep as it does a Claude one. The sessions
+//! are loaded from a snapshot.
 
 mod common;
 
@@ -449,37 +449,46 @@ fn a_codex_session_takes_no_ask_or_send_yet() {
     assert!(asks::typed(&fx).is_empty(), "{fx:?}");
 }
 
-/// moa's own timer never sleeps a Codex session: sleep closes the tab, and Codex can't be
-/// resumed yet. A Claude one in the same state beside it goes.
+/// moa's own timer sleeps an idle Codex session as it does a Claude one: live, idle, heard
+/// from after its bind, off screen and past the threshold.
 #[test]
-fn moa_never_sleeps_a_codex_session_yet() {
+fn moa_sleeps_an_idle_codex_session() {
     // Five hours idle: due in an hour, which the timer finds at two.
     let both = [Spec::codex(true).idle_for(5), Spec::claude().idle_for(5)];
     let (b, mut st) = world(&both);
     let due = UtcMs(b.now().wall.0 + 2 * HOUR);
-    assert!(
-        moa_core::sleep::why_not(&st, id(X), due, 6 * HOUR).is_some(),
-        "a Codex session always has a reason"
-    );
-    assert_eq!(moa_core::sleep::why_not(&st, id(K), due, 6 * HOUR), None);
+    for who in [X, K] {
+        assert_eq!(moa_core::sleep::why_not(&st, id(who), due, 6 * HOUR), None);
+    }
     handle_checked(&mut st, Input::Timer(TimerKey::Sleep), at(due));
-    assert_eq!(session(&st, id(X)).lifecycle, Lifecycle::Live);
-    assert_eq!(session(&st, id(K)).lifecycle, Lifecycle::Ended);
-    // Its tab is kept and the Claude one's is gone.
-    assert!(st.binding(id(X)).is_some());
-    assert!(st.binding(id(K)).is_none());
-    assert!(session(&st, id(K)).asleep_at.is_some());
+    for who in [X, K] {
+        assert_eq!(session(&st, id(who)).lifecycle, Lifecycle::Ended);
+        assert!(session(&st, id(who)).asleep_at.is_some());
+        assert!(st.binding(id(who)).is_none());
+    }
 
-    // Idle for an hour, it is no deadline: a Claude session in that state arms the timer,
-    // and a Codex one arms none.
-    for (spec, armed) in [
-        (Spec::claude().idle_for(1), 1),
-        (Spec::codex(true).idle_for(1), 0),
-    ] {
+    // Idle for an hour, it is a deadline: the timer is armed for a Codex session as for a
+    // Claude one.
+    for spec in [Spec::claude().idle_for(1), Spec::codex(true).idle_for(1)] {
         let (b, mut st) = world(&[spec]);
         let fx = handle_checked(&mut st, Input::Timer(TimerKey::Sleep), b.now());
-        assert_eq!(timers_armed(&fx).len(), armed, "{fx:?}");
+        assert_eq!(timers_armed(&fx).len(), 1, "{fx:?}");
     }
+}
+
+/// A Codex tab moa launched and hasn't heard from may be working: it is kept, as a Claude
+/// one is.
+#[test]
+fn a_codex_tab_not_started_yet_is_never_slept() {
+    let (b, mut st) = world(&[Spec::codex(false).idle_for(12)]);
+    let due = UtcMs(b.now().wall.0 + 2 * HOUR);
+    assert_eq!(
+        moa_core::sleep::why_not(&st, id(X), due, 6 * HOUR),
+        Some("never heard from")
+    );
+    handle_checked(&mut st, Input::Timer(TimerKey::Sleep), at(due));
+    assert_eq!(session(&st, id(X)).lifecycle, Lifecycle::Live);
+    assert!(st.binding(id(X)).is_some());
 }
 
 fn timers_armed(fx: &[Effect]) -> Vec<&Effect> {
@@ -967,4 +976,61 @@ fn an_interrupt_or_a_new_conversation_forgets_the_question() {
     go(&r.b, &mut r.st, 300, input);
     r.at(400, HookKind::NeedsCleared);
     assert_ne!(r.session().activity, Activity::NeedsAnswer);
+}
+
+/// A Claude `kind` start in the tab `%9` of the link's server, with no slot.
+fn claude_start_in_tab(r: &mut Run, seq: u32, kind: HookKind) -> Vec<Effect> {
+    let at = UtcMs(r.b.now().wall.0 + 200);
+    let mut env = envelope("", C2, at, seq, kind);
+    env.slot = None;
+    env.pane = Some("%9".into());
+    env.tmux_socket = Some("moa".into());
+    go(
+        &r.b,
+        &mut r.st,
+        200,
+        Input::Hook {
+            reply: None,
+            envelope: env,
+        },
+    )
+}
+
+#[test]
+fn a_claude_start_in_a_codex_tab_never_rotates_it() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    let before = r.session();
+    let rows = r.st.conversations_of(r.x).count();
+    let fx = claude_start_in_tab(&mut r, 90, start(StartSource::Clear));
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert_eq!(r.session(), before);
+    assert_eq!(r.st.conversations_of(r.x).count(), rows);
+    assert_eq!(current(&r.st, r.x).conversation_id, C1);
+}
+
+#[test]
+fn a_compaction_keeps_the_open_question() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, needs_permission("Bash"));
+    r.at(400, start(StartSource::Compact));
+    r.at(500, HookKind::NeedsCleared);
+    assert_eq!(
+        r.shown(500),
+        (DisplayState::Question, "Red or blue?".into())
+    );
+}
+
+#[test]
+fn a_reply_clears_the_open_question() {
+    let mut r = Run::bound();
+    r.at(100, prompted(T1, "tidy the notes"));
+    r.at(200, needs_answer("Red or blue?"));
+    r.at(300, prompted(T1, REPLY));
+    r.at(400, turn_ended());
+    let s = r.session();
+    assert_eq!(s.activity, Activity::Idle);
+    assert_ne!(r.shown(400).0, DisplayState::Question);
 }

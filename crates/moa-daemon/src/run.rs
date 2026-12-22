@@ -400,6 +400,7 @@ async fn bring_up(
             session_plugin,
             codex_flags: moa_agents::codex::launch_flags(exe),
             codex_trust,
+            codex_rollout: moa_agents::codex::has_rollout,
             inspect: crate::inspect::inspect_pane,
             process_name: moa_platform::proc::name,
             transcript: moa_agents::claude::find_transcript,

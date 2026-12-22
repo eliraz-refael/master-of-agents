@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep, fake_codex, wait_for, write_codex_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, Owned, ended_within,
+    fake_codex, wait_for, write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -44,7 +45,7 @@ fn hook_arg(dir: &Path, event: &str) -> [String; 2] {
 
 /// fake-codex in `dir`, with `-C <dir>`, the flags Codex gets, a hook on each of `events`
 /// and `extra` after them.
-fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Child {
+fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Owned {
     let mut cmd = Command::new(fake_codex());
     cmd.arg("-C").arg(dir).arg("--no-daemon");
     for event in events {
@@ -57,16 +58,28 @@ fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Child {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
+        .map(Owned::from)
         .expect("start fake-codex")
 }
 
-/// Waits for `child` to exit on its own.
-fn finish(mut child: Child) {
-    let end = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < end, "fake-codex didn't exit");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// Waits for `child` to exit on its own, for 10 seconds at most: the one bounded wait every
+/// test goes through.
+fn finish(child: Owned) -> Output {
+    ended_within(child, Duration::from_secs(10))
+}
+
+/// `cmd` (a fake-codex) run to its end, with its stdout and stderr, in `dir`'s sandbox.
+fn run_within(cmd: &mut Command, dir: &Path) -> Output {
+    let child = cmd
+        .current_dir(dir)
+        .env("CODEX_HOME", dir.join("store"))
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start fake-codex");
+    finish(Owned::from(child))
 }
 
 /// What the hooks saw, one payload per line.
@@ -208,14 +221,7 @@ fn a_launch_prompt_fires_start_then_prompt() {
 #[test]
 fn bad_flags_and_bad_hooks_exit_non_zero() {
     let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        Command::new(fake_codex())
-            .args(args)
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| run_within(Command::new(fake_codex()).args(args), dir.path());
     let out = run(&["--frobnicate"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown flag"));
@@ -245,19 +251,13 @@ fn with_no_script_it_sends_nothing() {
         "it hangs, as idle Codex"
     );
     assert!(!dir.path().join("seen.jsonl").exists());
-    child.kill().unwrap();
-    child.wait().unwrap();
 }
 
 #[test]
 fn a_step_it_doesnt_do_yet_panics_saying_so() {
     let dir = tempfile::tempdir().unwrap();
     write_codex_script(dir.path(), &[FakeStep::Clear]);
-    let out = Command::new(fake_codex())
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = run_within(&mut Command::new(fake_codex()), dir.path());
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex doesn't do Clear"));
 }
@@ -312,4 +312,133 @@ fn an_explicit_turn_id_stays_out_of_the_count() {
     let seen = seen(dir.path());
     let turns: Vec<&str> = seen.iter().filter_map(|p| p["turn_id"].as_str()).collect();
     assert_eq!(turns, [other, TURN1, other, TURN1, other, TURN2]);
+}
+
+const RESUMED: &str = "01b00000-0000-7000-8000-0000000000c9";
+
+/// `fake-codex resume <id>` in `dir` as moa starts it: no `-C`, a hook on each of `events`,
+/// and `extra` last.
+fn spawn_resume(dir: &Path, id: &str, events: &[&str], extra: &[&str]) -> Owned {
+    let mut cmd = Command::new(fake_codex());
+    cmd.args(["resume", id, "--no-daemon", "--no-alt-screen"]);
+    for event in events {
+        cmd.args(hook_arg(dir, event));
+    }
+    cmd.args(["-c", "tui.resume_cwd=\"session\""])
+        .args(extra)
+        .current_dir(dir)
+        .env("CODEX_HOME", dir.join("store"))
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(Owned::from)
+        .expect("start fake-codex")
+}
+
+#[test]
+fn a_resume_starts_on_the_given_id_with_source_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[prompt("go on"), FakeStep::Exit]);
+    finish(spawn_resume(
+        dir.path(),
+        RESUMED,
+        &["SessionStart", "UserPromptSubmit"],
+        &[],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit"]);
+    assert_eq!(seen[0]["source"], "resume");
+    assert_eq!(seen[0]["session_id"], RESUMED);
+    assert_eq!(seen[1]["session_id"], RESUMED);
+    let launch: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join(FAKE_CODEX_LAUNCH)).unwrap())
+            .unwrap();
+    assert_eq!(launch["argv"][0], "resume");
+    assert_eq!(launch["argv"][1], RESUMED);
+}
+
+#[test]
+fn an_unknown_id_exits_1_and_fires_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(FAKE_CODEX_UNKNOWN),
+        format!("other\n{RESUMED}\n"),
+    )
+    .unwrap();
+    write_codex_script(dir.path(), &[prompt("go on"), FakeStep::Exit]);
+    let out = run_within(
+        Command::new(fake_codex())
+            .args(["resume", RESUMED, "--no-daemon"])
+            .args(hook_arg(dir.path(), "SessionStart")),
+        dir.path(),
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains(&format!("ERROR: No saved session found with ID {RESUMED}."))
+    );
+    assert!(dir.path().join(FAKE_CODEX_LAUNCH).exists());
+    assert!(seen(dir.path()).is_empty());
+}
+
+#[test]
+fn resume_with_a_prompt_runs_the_prompt_in_that_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[FakeStep::Exit]);
+    finish(spawn_resume(
+        dir.path(),
+        RESUMED,
+        &["SessionStart", "UserPromptSubmit"],
+        &["--", "carry on"],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit"]);
+    assert_eq!(seen[0]["source"], "resume");
+    assert_eq!(seen[1]["prompt"], "carry on");
+    assert_eq!(seen[1]["session_id"], RESUMED);
+}
+
+#[test]
+fn another_subcommand_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    for sub in ["fork", "exec"] {
+        let out = run_within(Command::new(fake_codex()).args([sub, RESUMED]), dir.path());
+        assert_eq!(out.status.code(), Some(2), "{sub}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown subcommand"));
+    }
+}
+
+/// A reader never sees the launch record partly written: no file, or the whole line.
+#[test]
+fn the_launch_record_is_never_seen_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FAKE_CODEX_UNKNOWN), format!("{RESUMED}\n")).unwrap();
+    let record = dir.path().join(FAKE_CODEX_LAUNCH);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut seen = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(text) = fs::read_to_string(&record) {
+                    let launch: Value = serde_json::from_str(&text)
+                        .unwrap_or_else(|e| panic!("a partial record {text:?}: {e}"));
+                    assert!(launch["argv"].is_array(), "{launch}");
+                    seen += 1;
+                }
+            }
+            seen
+        });
+        for _ in 0..100 {
+            let out = run_within(
+                Command::new(fake_codex()).args(["resume", RESUMED]),
+                dir.path(),
+            );
+            assert_eq!(out.status.code(), Some(1));
+            fs::remove_file(&record).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0, "the reader saw no record");
+    });
 }

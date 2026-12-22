@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::change::Change;
+use crate::codex;
+use crate::config::AccountName;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel};
 use crate::hooks::asleep;
@@ -224,12 +226,19 @@ fn reconcile(state: &mut State, now: &Now, panes: &[PaneInfo]) -> Vec<Effect> {
     let mut slept = 0usize;
     for s in state.sessions() {
         if bound.contains_key(&s.id) {
-            sessions.push(Session {
+            let live = Session {
                 lifecycle: Lifecycle::Live,
                 asleep_at: None,
                 location: Location::Here,
                 ..s.clone()
-            });
+            };
+            // A Codex tab of moa's own, bound late, may be asking whether to trust its
+            // folder: the need goes on the row saved here, as the session will be.
+            let trusting = bound[&s.id]
+                .tracked
+                .then(|| codex::on_bind(state, &live))
+                .flatten();
+            sessions.push(trusting.unwrap_or(live));
         } else if !kept.contains(&s.id)
             && !left_alone.contains(&s.id)
             && !(unread_unnamed && state.binding(s.id).is_none())
@@ -444,7 +453,7 @@ fn tag_proves(
         return agent_runs(state, id, agent, Some(cwd), Some(now));
     }
     agent.is_some_and(|a| {
-        a.kind == AgentKind::Claude
+        state.session(id).is_some_and(|s| s.agent_kind == a.kind)
             && (moa_session_of(state, a) == Some(id)
                 || (a.conversation.is_some() && agent_runs(state, id, Some(a), Some(cwd), None)))
     })
@@ -755,13 +764,17 @@ fn last_part(path: &str) -> &str {
 }
 
 /// The session this brain knows that `agent`'s `MOA_SESSION` names: moa started it for
-/// that session.
+/// that session. One of another kind is not the agent's.
 pub(crate) fn moa_session_of(state: &State, agent: &PaneAgent) -> Option<SessionId> {
     agent
         .moa_session
         .as_deref()
         .and_then(|s| s.parse::<SessionId>().ok())
-        .filter(|id| state.session(*id).is_some())
+        .filter(|id| {
+            state
+                .session(*id)
+                .is_some_and(|s| s.agent_kind == agent.kind)
+        })
 }
 
 /// How much earlier than its binding an agent's start time may read and still count as
@@ -807,13 +820,19 @@ pub(crate) fn untracked_agent_runs(
     }
 }
 
-/// Whether `agent` is session `id`'s agent (R31): a Claude running one of the session's
-/// conversations, or naming none on the store of the session's current conversation (R32:
-/// no `CLAUDE_CONFIG_DIR` is `<home>/.claude`). With `cwd` (reconcile and `ls` have the
-/// listed folder), a Claude naming no conversation must also be in the session's folder or
-/// one inside the other (the spike's `related`). A kill passes `None`. With `started_by`, a
+/// Whether `agent` is session `id`'s agent (R31). It must be of the session's kind
+/// (`agent_kind`), else `false`. A Claude running one of the session's conversations, or
+/// naming none on the store of the session's current conversation (R32: no
+/// `CLAUDE_CONFIG_DIR` is `<home>/.claude`). With `cwd` (reconcile and `ls` have the listed
+/// folder), a Claude naming no conversation must also be in the session's folder or one
+/// inside the other (the spike's `related`). A kill passes `None`. With `started_by`, a
 /// Claude naming no conversation must also have started by then (a start time it can't
 /// read proves nothing).
+///
+/// A Codex that names a conversation is the session's when the session has it. One whose
+/// `MOA_SESSION` names the session is too: a session whose first prompt hasn't come has no
+/// conversation. Else, as a Claude naming none, by start time, store (the session's
+/// current conversation's, or its account's when it has none) and folder.
 pub(crate) fn agent_runs(
     state: &State,
     id: SessionId,
@@ -821,13 +840,19 @@ pub(crate) fn agent_runs(
     cwd: Option<&str>,
     started_by: Option<UtcMs>,
 ) -> bool {
-    let Some(agent) = agent.filter(|a| a.kind == AgentKind::Claude) else {
+    let Some(agent) = agent else {
         return false;
     };
+    if state.session(id).is_none_or(|s| s.agent_kind != agent.kind) {
+        return false;
+    }
     if let Some(conv) = &agent.conversation {
         return state
             .conversations_of(id)
             .any(|c| c.agent_kind == agent.kind && c.conversation_id == *conv);
+    }
+    if agent.kind == AgentKind::Codex && moa_session_of(state, agent) == Some(id) {
+        return true;
     }
     if let Some(by) = started_by
         && agent
@@ -836,10 +861,10 @@ pub(crate) fn agent_runs(
     {
         return false;
     }
-    let Some(current) = state.current_conversation(id) else {
+    let Some(own_store) = session_store(state, id) else {
         return false;
     };
-    if state.store_of(agent.store_dir.as_deref()) != state.store_of(current.store_dir.as_deref()) {
+    if state.store_of_kind(agent.kind, agent.store_dir.as_deref()) != own_store {
         return false;
     }
     let Some(cwd) = cwd else {
@@ -850,6 +875,21 @@ pub(crate) fn agent_runs(
         let canonical = state.deps().canonical;
         related(&canonical(Path::new(cwd)), &canonical(Path::new(own)))
     })
+}
+
+/// The store session `id`'s agent runs on, canonical: its current conversation's, else
+/// (a Codex that has none yet) its account's.
+fn session_store(state: &State, id: SessionId) -> Option<PathBuf> {
+    let session = state.session(id)?;
+    if let Some(current) = state.current_conversation(id) {
+        return Some(state.store_of_kind(session.agent_kind, current.store_dir.as_deref()));
+    }
+    if session.agent_kind != AgentKind::Codex {
+        return None;
+    }
+    let name = AccountName::parse(session.account.as_deref()?).ok()?;
+    let account = state.config().accounts.get(&name)?;
+    Some((state.deps().canonical)(&account.store))
 }
 
 /// The same place: equal, or one inside the other (an agent may `cd` into a subfolder).

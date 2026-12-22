@@ -285,30 +285,6 @@ impl Rig {
     }
 }
 
-/// Whether `fx` asks tmux a pane query.
-fn queried(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| {
-        matches!(
-            e,
-            Effect::Tmux {
-                token: Some(TmuxToken::Query(_)),
-                ..
-            }
-        )
-    })
-}
-
-/// Every tmux command sent, untokened or not.
-fn sent(fx: &[Effect]) -> Vec<&Cmd> {
-    fx.iter()
-        .filter_map(|e| match e {
-            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
-}
-
 fn kill(pane: &str) -> Cmd {
     Cmd::new("kill-pane").args(["-t", pane])
 }
@@ -332,14 +308,6 @@ fn restarted() -> Result<Done, OpError> {
         text: format!("restarted {TITLE} under moa"),
         data: json!({ "id": s_id(), "title": TITLE }),
     })
-}
-
-/// The one reply in `fx`, which is a refusal: its text.
-fn refusal(fx: &[Effect]) -> String {
-    match replies(fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
 }
 
 fn activity_rows(fx: &[Effect]) -> Vec<String> {

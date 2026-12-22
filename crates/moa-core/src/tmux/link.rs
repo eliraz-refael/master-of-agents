@@ -106,6 +106,9 @@ pub struct TmuxState {
     pinging: Option<u64>,
     next_ping: u64,
     refresh: Refresh,
+    /// Whether the refresh lists that just came back rebuilt the topology (the three lists
+    /// parsed): read once by [`Tmux::take_rebuilt`].
+    rebuilt: bool,
     /// The last server generation the link connected to.
     generation: Option<Generation>,
     /// The socket of the last server the link connected to: the one a `NoServer` means
@@ -345,6 +348,7 @@ impl Default for TmuxState {
             pinging: None,
             next_ping: 0,
             refresh: Refresh::Idle,
+            rebuilt: false,
             generation: None,
             socket: None,
             tmux: None,
@@ -819,6 +823,13 @@ impl TmuxState {
         self.generation
     }
 
+    /// Whether the refresh lists that came back since the last call rebuilt the topology:
+    /// a pane the topology hasn't is then gone from the server. `false` for a listing that
+    /// failed, and when none came.
+    pub(crate) fn take_rebuilt(&mut self) -> bool {
+        std::mem::take(&mut self.rebuilt)
+    }
+
     /// Whether this connection's panes have been reconciled.
     pub fn reconciled(&self) -> bool {
         self.reconciled
@@ -1145,7 +1156,9 @@ impl TmuxState {
     fn listed(&mut self, results: &[Result<Vec<String>, String>]) -> Vec<Effect> {
         let again = self.refresh == Refresh::Again;
         self.refresh = Refresh::Idle;
-        let mut fx = self.rebuild(results).unwrap_or_else(|| {
+        let rebuilt = self.rebuild(results);
+        self.rebuilt = rebuilt.is_some();
+        let mut fx = rebuilt.unwrap_or_else(|| {
             vec![log(
                 LogLevel::Warn,
                 "listing the terminal server failed".into(),

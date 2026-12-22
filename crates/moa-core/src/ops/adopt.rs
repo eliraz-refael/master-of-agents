@@ -33,6 +33,8 @@ const TERMINAL: &str = "that tab is a terminal, not an agent";
 const NOT_AN_AGENT: &str = "that tab isn't running an agent moa recognizes";
 const NO_ACCOUNT: &str = "moa doesn't know the account that agent runs under; add it to moa.toml";
 const NO_CONVERSATION: &str = "no conversation it wrote yet; ask it one thing first, or pass --id";
+const NO_CODEX_CONVERSATION: &str =
+    "moa can't tell which conversation that Codex runs; pass its id with --id";
 const LOST: &str = "moa lost that session; try again";
 const UNREAD: &str = "moa couldn't read what runs in that tab; try again in a moment";
 const NO_START: &str =
@@ -184,7 +186,6 @@ pub(crate) fn adopt(
         Inspected::Unknown => return Err(OpError(UNREAD.into())),
         found => found.into_agent(),
     }
-    .filter(|a| a.kind == AgentKind::Claude)
     .ok_or_else(|| OpError(if info.term { TERMINAL } else { NOT_AN_AGENT }.into()))?;
     // An agent moa started for a session it knows is that session's, not one to adopt. Its
     // tab is on its way to being bound, or is bound already; or its binding was never saved,
@@ -230,19 +231,14 @@ pub(crate) fn adopt(
     if !brains_folder(state, &folder) {
         return Err(OpError(format!("{cwd} isn't in this brain's folders")));
     }
-    let store = state.store_of(agent.store_dir.as_deref());
+    let store = state.store_of_kind(agent.kind, agent.store_dir.as_deref());
     // The account, and its store as moa.toml spells it (`open` records it so).
     let (account, acct_store) = state
         .account_of_store(&store)
         .and_then(|name| {
-            let acct_store = state
-                .config()
-                .accounts
-                .get(&name)?
-                .store
-                .display()
-                .to_string();
-            Some((name, acct_store))
+            let account = state.config().accounts.get(&name)?;
+            // An agent whose store belongs to an account of the other kind is refused.
+            (account.kind == agent.kind).then(|| (name, account.store.display().to_string()))
         })
         .ok_or_else(|| OpError(NO_ACCOUNT.into()))?;
     let name = account.to_string();
@@ -276,14 +272,27 @@ pub(crate) fn adopt(
     if named.as_deref().is_some_and(|c| !safe_id(c)) {
         return Err(OpError(UNSAFE_ID.into()));
     }
+    // Codex's is never guessed: its transcripts name no folder moa reads.
     let conv = named
         .or_else(|| {
+            // Only Claude's conversation is guessed from the start time.
+            if agent.kind != AgentKind::Claude {
+                return None;
+            }
             let since = agent.started_at?;
             (deps.newest_conversation)(&store, &folder, &held, Some(since))
         })
-        .ok_or_else(|| OpError(NO_CONVERSATION.into()))?;
+        .ok_or_else(|| {
+            OpError(
+                match agent.kind {
+                    AgentKind::Claude => NO_CONVERSATION,
+                    AgentKind::Codex => NO_CODEX_CONVERSATION,
+                }
+                .into(),
+            )
+        })?;
     let known = state
-        .conversation_of_agent(AgentKind::Claude, &conv)
+        .conversation_of_agent(agent.kind, &conv)
         .map(|c| c.session_id);
     if let Some(owner) = known.filter(|id| kept.contains(id)) {
         return Err(OpError(format!(
@@ -305,7 +314,7 @@ pub(crate) fn adopt(
         .filter(|c| *c != conv)
         .map(|c| {
             let owner = state
-                .conversation_of_agent(AgentKind::Claude, &c)
+                .conversation_of_agent(agent.kind, &c)
                 .map(|o| o.session_id);
             match owner {
                 Some(o) if Some(o) != known => Err(OpError(format!(
@@ -333,7 +342,7 @@ pub(crate) fn adopt(
             // The adopted conversation is the session's current one from now on, so `ls`
             // shows it and `restart` resumes it: the current one is the latest an agent
             // started on (`State::current_conversation`).
-            if let Some(c) = state.conversation_of_agent(AgentKind::Claude, &conv) {
+            if let Some(c) = state.conversation_of_agent(agent.kind, &conv) {
                 changes.push(Change::Conversation(Conversation {
                     last_seen_at: tx.wall,
                     ..c.clone()
@@ -370,7 +379,7 @@ pub(crate) fn adopt(
                 .unwrap_or_else(|| "agent".to_string());
             let id = SessionId((deps.new_uuid)(now.wall));
             changes.push(Change::Conversation(Conversation {
-                agent_kind: AgentKind::Claude,
+                agent_kind: agent.kind,
                 conversation_id: conv.clone(),
                 session_id: id,
                 store_dir: Some(acct_store),
@@ -384,7 +393,7 @@ pub(crate) fn adopt(
             }));
             Session {
                 id,
-                agent_kind: AgentKind::Claude,
+                agent_kind: agent.kind,
                 account: Some(name.clone()),
                 cwd: Some(cwd.clone()),
                 start_cwd: Some(cwd.clone()),
@@ -421,7 +430,7 @@ pub(crate) fn adopt(
         let before = UtcMs(tx.wall.0.saturating_sub(1));
         let at = agent.started_at.map_or(before, |t| t.min(before));
         changes.push(Change::Conversation(Conversation {
-            agent_kind: AgentKind::Claude,
+            agent_kind: agent.kind,
             conversation_id: c,
             session_id: id,
             store_dir: Some(store_text),
@@ -556,6 +565,12 @@ fn bind_own(
         asleep_at: None,
         location: Location::Here,
         ..s
+    };
+    // A Codex tab of moa's own, bound late, may be asking whether to trust its folder.
+    let session = if tab.untracked {
+        session
+    } else {
+        crate::codex::on_bind(state, &session).unwrap_or(session)
     };
     let current = args
         .id

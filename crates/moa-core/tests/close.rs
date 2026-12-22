@@ -228,17 +228,6 @@ fn kill(pane: &str) -> Cmd {
     Cmd::new("kill-pane").args(["-t", pane])
 }
 
-/// Every tmux command sent, untokened or not.
-fn sent(fx: &[Effect]) -> Vec<&Cmd> {
-    fx.iter()
-        .filter_map(|e| match e {
-            Effect::Tmux { cmds, .. } => Some(cmds.iter()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
-}
-
 fn kills(fx: &[Effect]) -> Vec<&Cmd> {
     sent(fx)
         .into_iter()

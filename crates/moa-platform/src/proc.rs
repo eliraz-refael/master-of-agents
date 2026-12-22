@@ -7,8 +7,9 @@ use std::time::SystemTime;
 use crate::sys;
 
 /// The only environment entries ever kept from a process. The rest can hold secrets.
-pub const ENV_KEPT: [&str; 5] = [
+pub const ENV_KEPT: [&str; 6] = [
     "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
     "MOA_SESSION",
     "MOA_BRAIN",
     "MOA_TITLE",
@@ -285,6 +286,7 @@ mod tests {
                 "SECRET=s",
                 "MOA_TITLE=t",
                 "CLAUDE_CONFIG_DIR=/s",
+                "CODEX_HOME=/c",
                 "",
                 "executable_path=/opt/bin/claude",
             ],
@@ -295,7 +297,8 @@ mod tests {
             args.env,
             [
                 ("MOA_TITLE".to_string(), "t".to_string()),
-                ("CLAUDE_CONFIG_DIR".to_string(), "/s".to_string())
+                ("CLAUDE_CONFIG_DIR".to_string(), "/s".to_string()),
+                ("CODEX_HOME".to_string(), "/c".to_string())
             ]
         );
     }

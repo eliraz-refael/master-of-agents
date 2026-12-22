@@ -6,7 +6,7 @@ use crate::change::Change;
 use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, TimerKey, rearm};
-use crate::hook::{HookEnvelope, HookKind};
+use crate::hook::{HookEnvelope, HookKind, StartSource};
 use crate::model::{Activity, AgentKind, Lifecycle, Session, SessionId, Trust};
 use crate::state::State;
 use crate::worktree::main_checkout;
@@ -14,6 +14,10 @@ use crate::{Now, UtcMs};
 
 /// What a Codex tab moa launched shows until its first event.
 pub const NOT_STARTED: &str = "not started yet";
+
+/// The `-c` setting a resume carries: Codex runs in the folder the session has, not in one
+/// it picks from the conversation.
+pub const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
 
 /// What an Esc'd turn shows.
 pub const INTERRUPTED: &str = "interrupted";
@@ -40,6 +44,36 @@ pub(crate) struct CodexMem {
     pub need_thread: Option<String>,
     /// The text of the question that is open: it is held until the user's next message.
     pub question: Option<String>,
+    /// A resume by id opened the session's tab and nothing has been heard since: if the tab
+    /// goes by itself now, Codex had no such conversation to serve.
+    pub resuming: bool,
+}
+
+/// Whether session `id`'s tab is a resume by id that nothing has been heard from.
+pub(crate) fn resuming(state: &State, id: SessionId) -> bool {
+    state.codex.get(&id).is_some_and(|m| m.resuming)
+}
+
+/// Marks session `id` as resuming by id: [`remember`] clears it with the first event, and a
+/// session put to sleep or ended drops its memory altogether.
+pub(crate) fn mark_resuming(state: &mut State, id: SessionId) {
+    state.codex.entry(id).or_default().resuming = true;
+}
+
+/// Takes the resuming mark off session `id`: its launch never happened (a reload dropped the
+/// commit, and the window with it), so the tab it still has is not a resume's.
+pub(crate) fn unmark_resuming(state: &mut State, id: SessionId) {
+    if let Some(mem) = state.codex.get_mut(&id) {
+        mem.resuming = false;
+    }
+}
+
+/// What the activity row of a resume that Codex couldn't serve says, for session `s`.
+pub(crate) fn resume_failed_text(s: &Session) -> String {
+    let name = s.account.as_deref().unwrap_or("its account");
+    format!(
+        "Codex stopped before the conversation came back: it may have no such conversation in {name}'s folder; start it fresh with moactl open"
+    )
 }
 
 /// The question session `id` holds open, if any.
@@ -139,6 +173,15 @@ pub(crate) fn remember(
     after: &Session,
 ) {
     let mem = state.codex.entry(id).or_default();
+    mem.resuming = false;
+    // A compaction keeps the activity (the turn goes on), so the question and the turn it
+    // rests on are kept too.
+    let compacted = matches!(
+        applied,
+        HookKind::SessionStarted {
+            source: StartSource::Compact
+        }
+    );
     match (original, applied) {
         (HookKind::Prompted { turn, .. }, HookKind::TurnStarted { .. }) => {
             mem.turn = Some(turn.clone());
@@ -149,15 +192,14 @@ pub(crate) fn remember(
         _ => {}
     }
     if matches!(original, HookKind::Prompted { .. })
-        || matches!(
-            applied,
-            HookKind::TurnInterrupted | HookKind::SessionStarted { .. }
-        )
+        || matches!(applied, HookKind::TurnInterrupted)
+        || (matches!(applied, HookKind::SessionStarted { .. }) && !compacted)
     {
         mem.question = None;
     }
     match applied {
         HookKind::NeedsAnswer { what } => mem.question = Some(what.clone()),
+        HookKind::SessionStarted { .. } if compacted => {}
         HookKind::TurnEnded { .. }
         | HookKind::TurnInterrupted
         | HookKind::SessionStarted { .. } => mem.turn = None,
@@ -222,10 +264,10 @@ fn read_trust(state: &State, s: &Session) -> Option<Trust> {
     ))
 }
 
-/// The change that gives a tab just bound to its session `s` the trust need, when it is a
+/// The session `s` as it is saved with its tab just bound, with the trust need, when it is a
 /// Codex tab not started yet and Codex has no entry for its folder: Codex asks, and sends
 /// no event while it does. Committed with the binding. No time moves.
-pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Change> {
+pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Session> {
     let fresh = s.agent_kind == AgentKind::Codex
         && s.lifecycle == Lifecycle::Live
         && s.activity == Activity::Idle
@@ -233,11 +275,11 @@ pub(crate) fn on_bind(state: &State, s: &Session) -> Option<Change> {
     if !fresh || read_trust(state, s)? != Trust::NoEntry {
         return None;
     }
-    Some(Change::Session(Session {
+    Some(Session {
         activity: Activity::NeedsPermission,
         activity_why: Some(TRUST_NEED.to_string()),
         ..s.clone()
-    }))
+    })
 }
 
 /// Runs at the end of every input. When `fired` (the trust timer), reads `config.toml` again

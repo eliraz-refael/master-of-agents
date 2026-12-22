@@ -1,6 +1,7 @@
 //! Test support for moa: a throwaway tmux server in an isolated home and environment.
 
 pub mod brain;
+mod child;
 pub mod fake;
 mod git;
 pub mod recording;
@@ -11,6 +12,7 @@ pub mod stub;
 pub mod temp_brain;
 mod terminal;
 
+pub use child::{Owned, ended_within};
 pub use git::{git, git_repo, git_succeeds};
 pub use sandbox::{Sandbox, TMUX_NOT_FOUND, tmux_path, wait_for};
 pub use spike_fixture::{OLD_SCHEMA_SQL, Scenario, SpikeBrain, SpikeFixture, ids};
@@ -245,12 +247,22 @@ pub fn listed_by(
 /// `fake-claude` under the name `claude`: the symlink `<dir>/bin/claude`, so process reads
 /// recognise it as Claude by its argv (R9). Returns the symlink's path.
 pub fn fake_claude_named_claude(dir: &Path) -> PathBuf {
+    link_in_bin(dir, "claude", &fake_claude())
+}
+
+/// `fake-codex` under the name `codex`: the symlink `<dir>/bin/codex`, so process reads
+/// recognise it as Codex by its argv[0] (S14). Returns the symlink's path.
+pub fn fake_codex_named_codex(dir: &Path) -> PathBuf {
+    link_in_bin(dir, "codex", &fake_codex())
+}
+
+fn link_in_bin(dir: &Path, name: &str, target: &Path) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("make the bin folder");
-    let link = bin.join("claude");
+    let link = bin.join(name);
     // A second call replaces the link; a link that can't be replaced fails just below.
     let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(fake_claude(), &link).expect("link fake-claude as claude");
+    std::os::unix::fs::symlink(target, &link).expect("link the fake under its agent's name");
     link
 }
 
@@ -266,6 +278,9 @@ pub fn write_script(dir: &Path, steps: &[FakeStep]) {
 
 /// What fake-codex records about how it was launched, in its folder: one JSON line.
 pub const FAKE_CODEX_LAUNCH: &str = ".fake-codex.launch";
+
+/// The ids fake-codex's `resume` refuses as unknown, one a line, in its folder.
+pub const FAKE_CODEX_UNKNOWN: &str = ".fake-codex-unknown";
 
 /// The conversation id fake-codex uses when its folder has no `.fake-codex.id`.
 pub const FAKE_CODEX_FIRST_ID: &str = "01b00000-0000-7000-8000-000000000001";

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use moa_agents::claude::{find_transcript, project_slot};
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, TmuxToken, handle_checked};
+use moa_core::effect::{Effect, Input, handle_checked};
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, FoundConversation, Lifecycle, Location,
     Session, SessionId,
@@ -209,36 +209,11 @@ fn brain() -> TypicalBrain {
     b
 }
 
-/// Whether `fx` asks tmux a pane query.
-fn queried(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| {
-        matches!(
-            e,
-            Effect::Tmux {
-                token: Some(TmuxToken::Query(_)),
-                ..
-            }
-        )
-    })
-}
-
-fn any_tmux(fx: &[Effect]) -> bool {
-    fx.iter().any(|e| matches!(e, Effect::Tmux { .. }))
-}
-
 /// The argument after `flag` in `cmd`, the first time it comes.
 fn after<'a>(cmd: &'a Cmd, flag: &str) -> &'a str {
     let argv = cmd.argv();
     let at = argv.iter().position(|a| a == flag).unwrap();
     &argv[at + 1]
-}
-
-/// The one reply in `fx`, which is a refusal: its text.
-fn refusal(fx: &[Effect]) -> String {
-    match replies(fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
 }
 
 /// The new session and conversation `fx` saves, the only ones it saves.

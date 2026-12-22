@@ -762,18 +762,6 @@ fn pane_exited(b: &TypicalBrain, st: &mut State, pane: &str) -> Vec<Effect> {
     )
 }
 
-fn bound(b: &TypicalBrain, st: &mut State, id: SessionId, pane: &str) -> Vec<Effect> {
-    feed(
-        b,
-        st,
-        TmuxIn::Replies {
-            conn: 1,
-            token: TmuxToken::Open(id),
-            results: vec![Ok(vec![format!("P {pane} 4242")])],
-        },
-    )
-}
-
 fn activity_rows(fx: &[Effect]) -> Vec<String> {
     changes(fx)
         .into_iter()
