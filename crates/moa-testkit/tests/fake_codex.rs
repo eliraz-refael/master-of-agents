@@ -449,9 +449,11 @@ fn spawn_on_a_pty(dir: &Path, events: &[&str]) -> Terminal {
     for event in events {
         args.extend(hook_arg(dir, event).map(Into::into));
     }
+    // The pty's environment starts empty, and a hook's `cat` is found through `PATH`.
     let env = [
         ("CODEX_HOME".into(), dir.join("store").into()),
         ("HOME".into(), dir.into()),
+        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
     ];
     let tab = Terminal::spawn(&fake_codex(), &args, &env, 80, 24).expect("start fake-codex");
     // Its prompt box is up once bracketed paste is on: a paste before it would be cooked.
