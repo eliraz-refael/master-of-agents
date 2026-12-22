@@ -108,6 +108,7 @@ pub(crate) fn send(
         logs,
         &id.to_string(),
         LaunchKind::Resume,
+        None,
     );
     logs.extend(post_commit(state, checks));
     match checked? {

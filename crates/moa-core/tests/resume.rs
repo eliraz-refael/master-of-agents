@@ -229,7 +229,11 @@ impl Rig {
 
     /// `resume S` as request `req`.
     fn resume(&mut self, req: u64, bg: bool) -> Vec<Effect> {
-        let op = Op::SessionResume { q: S.into(), bg };
+        let op = Op::SessionResume {
+            q: S.into(),
+            bg,
+            account: None,
+        };
         send(&self.b, &mut self.st, req, op)
     }
 

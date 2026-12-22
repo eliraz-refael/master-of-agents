@@ -1182,6 +1182,7 @@ fn restart_resume_and_focus_refuse_when_the_tab_cant_be_read() {
         Op::SessionResume {
             q: S.into(),
             bg: false,
+            account: None,
         },
         Op::SessionFocus { q: S.into() },
     ];

@@ -464,6 +464,7 @@ fn op_methods_match_the_variants() {
         Op::SessionResume {
             q: "q".into(),
             bg: true,
+            account: None,
         },
         Op::SessionClose { q: "q".into() },
         Op::SessionSleep {

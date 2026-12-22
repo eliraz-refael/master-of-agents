@@ -517,6 +517,14 @@ expression: all
                   "bg": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "account": {
+                    "description": "The Codex account that holds a conversation moa has never seen: only for a full\nconversation id nobody knows.",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null
                   }
                 },
                 "required": [

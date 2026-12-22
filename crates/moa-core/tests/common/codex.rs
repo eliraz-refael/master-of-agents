@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, TmuxIn};
+use moa_core::effect::{Effect, Input, TmuxIn, handle_checked};
 use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::model::{AgentKind, Conversation, Inspected, PaneAgent, Session, SessionId};
-use moa_core::op::Op;
-use moa_core::state::{Deps, State};
+use moa_core::op::{ConnId, Op, ReqId};
+use moa_core::state::{CallerInfo, Deps, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
 
@@ -306,9 +306,79 @@ pub fn ready_rig(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> 
 
 /// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
 pub fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
-    let fx = send(&r.b, &mut r.st, 1, op);
+    launched_in(r, None, op, more).1
+}
+
+/// [`launched`] for `op` sent from `folder` (what `moactl` ran in; `None`: a client that sent
+/// none): the effects of the request and then the launch's.
+pub fn launched_in(
+    r: &mut Rig,
+    folder: Option<&Path>,
+    op: Op,
+    more: &[String],
+) -> (Vec<Effect>, Vec<Effect>) {
+    let fx = send_in(&r.b, &mut r.st, 1, folder, op);
     assert!(queried(&fx), "{fx:?}");
     let mut lines = abc(&r.b);
     lines.extend(more.iter().cloned());
-    r.listed(&lines, &[])
+    let launch = r.listed(&lines, &[]);
+    (fx, launch)
+}
+
+/// [`send`] from `folder`, the caller's working folder.
+pub fn send_in(
+    b: &TypicalBrain,
+    st: &mut State,
+    req: u64,
+    folder: Option<&Path>,
+    op: Op,
+) -> Vec<Effect> {
+    handle_checked(
+        st,
+        Input::Client {
+            conn: ConnId(1),
+            req: ReqId(req),
+            caller: CallerInfo {
+                cwd: folder.map(Path::to_path_buf),
+                ..CallerInfo::default()
+            },
+            op,
+        },
+        b.now(),
+    )
+}
+
+/// `op` from `folder` is refused with nothing saved and no tab asked for: its sentence.
+pub fn refused_in(r: &mut Rig, folder: Option<&Path>, op: Op) -> String {
+    let fx = send_in(&r.b, &mut r.st, 1, folder, op);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(!any_tmux(&fx), "{fx:?}");
+    refusal(&fx)
+}
+
+thread_local! {
+    /// The stores (their last folder name) whose folder [`rollout_in`] finds a name in.
+    static HAS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// What [`rollout_in`] was asked: store (its last folder name) and name, in order.
+    static ASKED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A `Deps::codex_rollout` that answers what [`rollouts_in`] set, and records what it was
+/// asked.
+pub fn rollout_in(store: &Path, name: &str) -> bool {
+    let store = store.file_name().unwrap().to_string_lossy().into_owned();
+    ASKED.with(|a| a.borrow_mut().push((store.clone(), name.to_string())));
+    HAS.with(|h| h.borrow().contains(&store))
+}
+
+/// From now on the name is in the folders of the stores `has` (`.codex-c`, ...); nothing has
+/// been asked yet.
+pub fn rollouts_in(has: &[&str]) {
+    HAS.with(|h| *h.borrow_mut() = has.iter().map(|s| s.to_string()).collect());
+    ASKED.with(|a| a.borrow_mut().clear());
+}
+
+/// What [`rollout_in`] was asked since [`rollouts_in`].
+pub fn rollouts_asked() -> Vec<(String, String)> {
+    ASKED.with(|a| a.borrow().clone())
 }

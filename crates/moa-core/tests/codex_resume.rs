@@ -115,6 +115,7 @@ fn resume_d() -> Op {
     Op::SessionResume {
         q: tag(D),
         bg: false,
+        account: None,
     }
 }
 

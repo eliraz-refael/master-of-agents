@@ -304,6 +304,7 @@ fn resume_by_conversation_id_imports_then_resumes() {
         Op::SessionResume {
             q: ID1.into(),
             bg: false,
+            account: None,
         },
     );
     // The index knows it as that session now.
@@ -323,6 +324,7 @@ fn an_8_char_prefix_works_too() {
         Op::SessionResume {
             q: PREFIX.into(),
             bg: false,
+            account: None,
         },
     );
 }
@@ -358,6 +360,7 @@ fn a_conversation_already_a_session_resumes_that_session() {
             Op::SessionResume {
                 q: q.into(),
                 bg: false,
+                account: None,
             },
         );
         assert!(queried(&fx), "{fx:?}");
@@ -395,6 +398,7 @@ fn an_ambiguous_prefix_is_refused_naming_both() {
             Op::SessionResume {
                 q: PREFIX.into(),
                 bg: false,
+                account: None,
             },
         ),
         (2, Op::SessionFocus { q: PREFIX.into() }),
@@ -425,6 +429,7 @@ fn a_missing_folder_or_transcript_is_refused_and_leaves_nothing() {
         Op::SessionResume {
             q: ID1.into(),
             bg: false,
+            account: None,
         },
     );
     let text = refusal(&fx);
@@ -445,6 +450,7 @@ fn a_missing_folder_or_transcript_is_refused_and_leaves_nothing() {
             Op::SessionResume {
                 q: ID1.into(),
                 bg: false,
+                account: None,
             },
         ),
         (2, Op::SessionFocus { q: ID1.into() }),
@@ -474,6 +480,7 @@ fn a_known_session_name_still_wins() {
         Op::SessionResume {
             q: PREFIX.into(),
             bg: false,
+            account: None,
         },
     );
     assert!(queried(&fx), "{fx:?}");
@@ -502,6 +509,7 @@ fn a_found_conversation_in_a_codex_accounts_store_is_not_resumable() {
     let op = Op::SessionResume {
         q: ID1.into(),
         bg: false,
+        account: None,
     };
     let fx = send(&r.b, &mut r.st, 1, op);
     assert_eq!(refusal(&fx), format!("no session matches '{ID1}'"));

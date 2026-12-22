@@ -14,7 +14,7 @@ use crate::cockpit::build::tab_name;
 use crate::cockpit::run::{CockpitOp, Held, queue, through_queue};
 use crate::codex::{self, NOT_STARTED, RESUME_CWD};
 use crate::config::{AccountConfig, AccountName};
-use crate::conversations::{Found, IndexRow, find};
+use crate::conversations::{Found, IndexRow, find, is_moas_own, moas_own};
 use crate::core::{Tx, finish_op, post_commit};
 use crate::effect::{Effect, LogLevel, TmuxToken};
 use crate::hooks::{asleep, lost_agent};
@@ -56,6 +56,9 @@ const NO_CONVERSATION: &str =
     "moa doesn't know which conversation it had; start it fresh with moactl open";
 const NOT_LISTED: &str =
     "the account its conversation was recorded in isn't in moa.toml; add it there to resume";
+const KNOWN: &str = "moa already knows that one; resume it without --account";
+const NO_CALLER_FOLDER: &str =
+    "run moactl resume from the conversation's folder; moa can't tell where it belongs";
 const NO_FOLDER: &str = "moa doesn't know which folder it ran in; start it fresh with moactl open";
 pub(crate) const UNSAFE_ID: &str = "that conversation's id isn't one moa can resume";
 /// A session's tab that closed before it could be brought to the screen.
@@ -288,6 +291,14 @@ pub(crate) fn open_account(state: &State) -> Option<String> {
         .map(|n| n.to_string())
 }
 
+/// The account moa.toml lists as `name`, or the refusal `open` gives for one it doesn't.
+fn listed_account(state: &State, name: &str) -> Result<(AccountName, AccountConfig), OpError> {
+    let no_such = || OpError(format!("there's no account called {name}"));
+    let account = AccountName::parse(name).map_err(|_| no_such())?;
+    let acct = state.config().accounts.get(&account).ok_or_else(no_such)?;
+    Ok((account, acct.clone()))
+}
+
 /// [`check_open`]'s checks, and what they found.
 fn opening(state: &State, a: &OpenArgs) -> Result<Opening, OpError> {
     let Link::Up { conn, .. } = state.tmux().link else {
@@ -300,14 +311,7 @@ fn opening(state: &State, a: &OpenArgs) -> Result<Opening, OpError> {
         Some(n) => n.to_string(),
         None => open_account(state).ok_or_else(|| OpError(NO_ACCOUNT.into()))?,
     };
-    let no_such = || OpError(format!("there's no account called {name}"));
-    let account = AccountName::parse(&name).map_err(|_| no_such())?;
-    let acct = state
-        .config()
-        .accounts
-        .get(&account)
-        .ok_or_else(no_such)?
-        .clone();
+    let (account, acct) = listed_account(state, &name)?;
     let launcher = launcher_of(&name, &acct)?;
     match route(state.config(), Some(&account), a.path, Some(state.brain())) {
         Route::Brain(b) if b != *state.brain() => {
@@ -609,9 +613,20 @@ pub(crate) fn resume(
     logs: &mut Vec<Effect>,
     q: &str,
     kind: LaunchKind,
+    unseen: Option<&Unseen>,
 ) -> Result<Resume, OpError> {
     ready(state)?;
+    // An account named is checked before anything else is looked at.
+    let named = match unseen.and_then(|u| u.account.as_deref()) {
+        Some(name) => Some(codex_account(state, name)?),
+        None => None,
+    };
     let id = match target(state, q)? {
+        Target::Nobody(none) => match unseen {
+            Some(unseen) => unseen_session(state, tx, q, unseen, named, none)?,
+            None => return Err(none),
+        },
+        _ if named.is_some() => return Err(OpError(KNOWN.into())),
         Target::Session(id) => id,
         Target::Found(row) => {
             importable(state, &row)?;
@@ -621,18 +636,29 @@ pub(crate) fn resume(
     check(state, tx, logs, id, kind)
 }
 
+/// The listed Codex account `--account` names, or why it can't hold a Codex conversation.
+fn codex_account(state: &State, name: &str) -> Result<(AccountName, AccountConfig), OpError> {
+    let (account, acct) = listed_account(state, name)?;
+    if acct.kind != AgentKind::Codex {
+        return Err(wrong_kind(&account, AgentKind::Codex));
+    }
+    Ok((account, acct))
+}
+
 /// What `resume` or `focus` was asked to bring back.
 enum Target {
     /// A session moa knows.
     Session(SessionId),
     /// A conversation of the index that no session holds yet.
     Found(IndexRow),
+    /// Neither: what naming no session says.
+    Nobody(OpError),
 }
 
 /// The session `q` names (C11). Failing any, the conversation of the index `q` names, by its
 /// id or a start of it ([`find`]): the session holding it, else the conversation. A start
-/// naming more than one conversation is refused, naming them all; one naming none says
-/// what naming no session says. Any other refusal of `q` (a name meaning two sessions) is
+/// naming more than one conversation is refused, naming them all; one naming none is
+/// [`Target::Nobody`], with what naming no session says. Any other refusal of `q` (a name meaning two sessions) is
 /// not the index's to answer.
 fn target(state: &State, q: &str) -> Result<Target, OpError> {
     let none = match state.resolve(q) {
@@ -665,7 +691,22 @@ fn target(state: &State, q: &str) -> Result<Target, OpError> {
             }
             Err(OpError(text))
         }
-        Found::None => Err(none),
+        Found::None => Ok(Target::Nobody(none)),
+    }
+}
+
+/// Whether `account` may run a session in the canonical folder `routed` for this brain: the
+/// refusal a resume gives when the folder is another brain's or the account's limits keep it
+/// out.
+fn routed_here(state: &State, account: &AccountName, routed: &Path) -> Result<(), OpError> {
+    match route(state.config(), Some(account), routed, Some(state.brain())) {
+        Route::Brain(b) if b != *state.brain() => Err(OpError(format!(
+            "that folder belongs to the {b} brain; resume it there"
+        ))),
+        Route::Brain(_) => Ok(()),
+        Route::NotAvailable => Err(OpError(format!(
+            "{account} can't run sessions in that folder"
+        ))),
     }
 }
 
@@ -699,17 +740,7 @@ fn importable(state: &State, row: &IndexRow) -> Result<(), OpError> {
     }
     let account = AccountName::parse(name).map_err(|_| OpError(NOT_LISTED.into()))?;
     let routed = (deps.canonical)(Path::new(&row.folder));
-    match route(state.config(), Some(&account), &routed, Some(state.brain())) {
-        Route::Brain(b) if b != *state.brain() => {
-            return Err(OpError(format!(
-                "that folder belongs to the {b} brain; resume it there"
-            )));
-        }
-        Route::Brain(_) => {}
-        Route::NotAvailable => {
-            return Err(OpError(format!("{name} can't run sessions in that folder")));
-        }
-    }
+    routed_here(state, &account, &routed)?;
     match (deps.transcript)(Path::new(&row.store), &row.id) {
         TranscriptCheck::Present(_) => Ok(()),
         TranscriptCheck::UnsafeId => Err(OpError(UNSAFE_ID.into())),
@@ -728,10 +759,38 @@ pub(crate) fn import_found(
     tx: &mut Tx,
     row: &IndexRow,
 ) -> Result<SessionId, OpError> {
+    let import = Import {
+        kind: AgentKind::Claude,
+        account: &row.account,
+        folder: &row.folder,
+        title: &row.title,
+        conversation: &row.id,
+        store: &row.store,
+        transcript: Some(&row.transcript),
+    };
+    import_asleep(state, tx, &import)
+}
+
+/// What a conversation moa didn't hold is imported as: one session and its conversation.
+struct Import<'a> {
+    kind: AgentKind,
+    account: &'a str,
+    folder: &'a str,
+    /// Its title as found; empty names it by its folder's last part.
+    title: &'a str,
+    conversation: &'a str,
+    store: &'a str,
+    /// Claude's transcript, found in the store; Codex's is never read.
+    transcript: Option<&'a str>,
+}
+
+/// Commits `import` as a new session asleep, with one conversation row (`Import`) and the
+/// feed line that says where it came from.
+fn import_asleep(state: &mut State, tx: &mut Tx, import: &Import) -> Result<SessionId, OpError> {
     let now = tx.wall;
-    let folder = Path::new(&row.folder);
+    let folder = Path::new(import.folder);
     // The index keeps a title as it is, and it may be a folder's name: one clean line.
-    let title = Some(clean_line(&row.title))
+    let title = Some(clean_line(import.title))
         .filter(|t| !t.is_empty())
         .or_else(|| folder.file_name().map(|f| clean_line(&f.to_string_lossy())))
         .filter(|t| !t.is_empty())
@@ -739,10 +798,10 @@ pub(crate) fn import_found(
     let id = SessionId((state.deps().new_uuid)(now));
     let session = Session {
         id,
-        agent_kind: AgentKind::Claude,
-        account: Some(row.account.clone()),
-        cwd: Some(row.folder.clone()),
-        start_cwd: Some(row.folder.clone()),
+        agent_kind: import.kind,
+        account: Some(import.account.to_string()),
+        cwd: Some(import.folder.to_string()),
+        start_cwd: Some(import.folder.to_string()),
         project_id: project_for(state, folder),
         title: Some(title.clone()),
         title_locked: false,
@@ -762,24 +821,136 @@ pub(crate) fn import_found(
         last_seen_at: Some(now),
     };
     let conversation = Conversation {
-        agent_kind: AgentKind::Claude,
-        conversation_id: row.id.clone(),
+        agent_kind: import.kind,
+        conversation_id: import.conversation.to_string(),
         session_id: id,
-        store_dir: Some(row.store.clone()),
+        store_dir: Some(import.store.to_string()),
         spike_account: None,
         reason: ConversationReason::Import,
         first_seen_at: now,
         last_seen_at: now,
-        transcript_path: Some(row.transcript.clone()),
-        transcript_present: Some(true),
-        transcript_checked_at: Some(now),
+        transcript_path: import.transcript.map(str::to_string),
+        transcript_present: import.transcript.map(|_| true),
+        transcript_checked_at: import.transcript.map(|_| now),
     };
     tx.ui(
         state,
         vec![Change::Session(session), Change::Conversation(conversation)],
-        format!("imported {title} from {}'s conversations", row.account),
+        format!("imported {title} from {}'s conversations", import.account),
     )?;
     Ok(id)
+}
+
+/// What a `resume` may make of a conversation id nobody knows: the folder `moactl` ran in,
+/// and the account it named.
+pub(crate) struct Unseen {
+    pub folder: Option<PathBuf>,
+    pub account: Option<String>,
+}
+
+/// A full conversation id `q` that no session and no row of the index names (`none` is what
+/// naming nothing says): made a Codex session on the account that holds it, in the folder
+/// the caller ran in, asleep, for a resume to wake. Anything that doesn't qualify is `none`;
+/// every other refusal comes before anything is saved.
+fn unseen_session(
+    state: &mut State,
+    tx: &mut Tx,
+    q: &str,
+    unseen: &Unseen,
+    named: Option<(AccountName, AccountConfig)>,
+    none: OpError,
+) -> Result<SessionId, OpError> {
+    let codex: Vec<(AccountName, AccountConfig)> = state
+        .config()
+        .accounts
+        .iter()
+        .filter(|(_, a)| a.kind == AgentKind::Codex)
+        .map(|(n, a)| (n.clone(), a.clone()))
+        .collect();
+    if !codex::full_id(q) || codex.is_empty() {
+        return Err(none);
+    }
+    let deps = state.deps().clone();
+    // A caller that gave no folder isn't asking to import: it hears what naming nothing says.
+    let Some(folder) = unseen.folder.as_deref().filter(|f| f.is_absolute()) else {
+        return Err(none);
+    };
+    let routed = (deps.canonical)(folder);
+    if moas_own(&deps).is_some_and(|data| is_moas_own(&data, &routed)) {
+        return Err(OpError(NO_CALLER_FOLDER.into()));
+    }
+    if !(deps.is_dir)(folder) {
+        return Err(OpError(format!("its folder {} is gone", folder.display())));
+    }
+    let (name, acct) = match named {
+        Some((name, acct)) => {
+            routed_here(state, &name, &routed)?;
+            (name, acct)
+        }
+        None => pick_account(state, q, &codex, &routed)?,
+    };
+    let account = name.to_string();
+    if let Some(other) = held_elsewhere(state, &acct, q) {
+        return Err(OpError(in_other_folder(&other, &account)));
+    }
+    launcher_of(&account, &acct)?;
+    let import = Import {
+        kind: AgentKind::Codex,
+        account: &account,
+        folder: &folder.display().to_string(),
+        title: "",
+        conversation: q,
+        store: &acct.store.display().to_string(),
+        transcript: None,
+    };
+    import_asleep(state, tx, &import)
+}
+
+/// The Codex account an id nobody knows belongs to, when none was named: of the accounts that
+/// may run a session in `routed`, the one whose folder holds it by name; failing that, the
+/// only one there is.
+fn pick_account(
+    state: &State,
+    q: &str,
+    codex: &[(AccountName, AccountConfig)],
+    routed: &Path,
+) -> Result<(AccountName, AccountConfig), OpError> {
+    let mut mine = Vec::new();
+    let mut first_refusal = None;
+    for (name, acct) in codex {
+        match routed_here(state, name, routed) {
+            Ok(()) => mine.push((name, acct)),
+            Err(e) => {
+                first_refusal.get_or_insert(e);
+            }
+        }
+    }
+    if mine.is_empty() {
+        return Err(first_refusal.unwrap_or_else(|| OpError(NO_CALLER_FOLDER.into())));
+    }
+    let holds = |acct: &AccountConfig| (state.deps().codex_rollout)(&acct.store, q);
+    let holders: Vec<_> = mine.iter().filter(|(_, a)| holds(a)).collect();
+    match (holders.as_slice(), mine.as_slice()) {
+        ([(name, acct)], _) | ([], [(name, acct)]) => Ok(((*name).clone(), (*acct).clone())),
+        ([], _) => Err(OpError(
+            "no Codex account's folder holds that conversation; name one with --account".into(),
+        )),
+        (many, _) => {
+            let names: Vec<String> = many.iter().map(|(n, _)| n.to_string()).collect();
+            Err(OpError(format!(
+                "{} each hold that conversation; name one with --account",
+                names.join(" and ")
+            )))
+        }
+    }
+}
+
+/// The refusal of an account that isn't of the kind of the conversation to resume.
+fn wrong_kind(account: &AccountName, kind: AgentKind) -> OpError {
+    let kind = kind_word(kind);
+    OpError(format!(
+        "{account} isn't a {kind} account, so it can't resume a {kind} conversation"
+    ))
 }
 
 /// What a conversation's agent is called in a sentence.
@@ -894,7 +1065,19 @@ fn codex_rollout(
     if !safe_id(conv_id) {
         return Err(OpError(UNSAFE_ID.into()));
     }
-    let deps = state.deps().clone();
+    match held_elsewhere(state, acct, conv_id) {
+        Some(other) => {
+            let text = in_other_folder(&other, name);
+            Err(refuse_resume(state, tx, logs, s, text))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The other listed Codex account whose folder holds conversation `conv_id` by name, when
+/// `acct`'s doesn't. With no other Codex account nothing is looked up.
+fn held_elsewhere(state: &State, acct: &AccountConfig, conv_id: &str) -> Option<AccountName> {
+    let deps = state.deps();
     let store = (deps.canonical)(&acct.store);
     let others: Vec<_> = state
         .config()
@@ -903,16 +1086,12 @@ fn codex_rollout(
         .filter(|(_, a)| a.kind == AgentKind::Codex && (deps.canonical)(&a.store) != store)
         .collect();
     if others.is_empty() || (deps.codex_rollout)(&acct.store, conv_id) {
-        return Ok(());
+        return None;
     }
-    let Some((other, _)) = others
+    others
         .into_iter()
         .find(|(_, a)| (deps.codex_rollout)(&a.store, conv_id))
-    else {
-        return Ok(());
-    };
-    let text = in_other_folder(other, name);
-    Err(refuse_resume(state, tx, logs, s, text))
+        .map(|(other, _)| other.clone())
 }
 
 /// Steps 1–5 for session `id`, the link up and reconciled. A restart skips step 1: its own
@@ -960,10 +1139,7 @@ fn check(
         Some(conv) => {
             let (account, acct) = account_of(state, conv)?;
             if conv.agent_kind != acct.kind {
-                let kind = kind_word(conv.agent_kind);
-                return Err(OpError(format!(
-                    "{account} isn't a {kind} account, so it can't resume a {kind} conversation"
-                )));
+                return Err(wrong_kind(&account, conv.agent_kind));
             }
             (account, acct)
         }
@@ -985,17 +1161,7 @@ fn check(
         return Err(OpError(format!("its folder {folder} is gone")));
     }
     let routed = (deps.canonical)(Path::new(&folder));
-    match route(state.config(), Some(&account), &routed, Some(state.brain())) {
-        Route::Brain(b) if b != *state.brain() => {
-            return Err(OpError(format!(
-                "that folder belongs to the {b} brain; resume it there"
-            )));
-        }
-        Route::Brain(_) => {}
-        Route::NotAvailable => {
-            return Err(OpError(format!("{name} can't run sessions in that folder")));
-        }
-    }
+    routed_here(state, &account, &routed)?;
     // 5. Its conversation, in that account's store.
     let starts = match &current {
         Some(conv) if conv.agent_kind == AgentKind::Claude => {
@@ -1110,12 +1276,19 @@ pub(crate) fn start_resume(
     conn: ConnId,
     req: ReqId,
     q: &str,
-    focus: bool,
-    via_focus: bool,
+    (focus, via_focus): (bool, bool),
+    unseen: Option<Unseen>,
 ) -> Vec<Effect> {
     let mut tx = Tx::new(now);
     let mut fx = Vec::new();
-    let checked = resume(state, &mut tx, &mut fx, q, LaunchKind::Resume);
+    let checked = resume(
+        state,
+        &mut tx,
+        &mut fx,
+        q,
+        LaunchKind::Resume,
+        unseen.as_ref(),
+    );
     fx.extend(post_commit(state, tx));
     let tell = Tell::Reply(conn, req);
     fx.extend(go_on(
@@ -1810,7 +1983,8 @@ pub(crate) fn focus(
     let id = match target(state, q) {
         Ok(Target::Session(id)) => id,
         // No session holds it yet: the resume imports it, and answers once its tab is there.
-        Ok(Target::Found(_)) => return start_resume(state, now, conn, req, q, true, true),
+        Ok(Target::Nobody(none)) => return vec![reply(Err(none))],
+        Ok(Target::Found(_)) => return start_resume(state, now, conn, req, q, (true, true), None),
         Err(e) => return vec![reply(Err(e))],
     };
     if let Some(launching) = state.tmux.launching(id) {
@@ -1823,7 +1997,7 @@ pub(crate) fn focus(
     let tracked = state.binding(id).is_some_and(|b| b.tracked);
     match (bound_pane(state, id).filter(|_| tracked), state.session(id)) {
         (Some(pane), Some(_)) => show(state, pane, Some(Tell::Reply(conn, req))),
-        _ => start_resume(state, now, conn, req, &id.to_string(), true, true),
+        _ => start_resume(state, now, conn, req, &id.to_string(), (true, true), None),
     }
 }
 

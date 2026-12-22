@@ -226,6 +226,7 @@ fn resume_takes_a_codex_conversations_id() {
             Op::SessionResume {
                 q: q.into(),
                 bg: false,
+                account: None,
             },
             &[],
         );
@@ -272,7 +273,15 @@ fn a_row_resolves_to_its_own_kinds_session() {
     assert_eq!(rows[0].session, Some(r.st.handle_of(id(D))));
     // The id names two sessions, as it always has: `resume` says so and starts neither,
     // and never takes Claude's session A for the row.
-    let said = refused(&r.b, &mut r.st, Op::SessionResume { q: same, bg: false });
+    let said = refused(
+        &r.b,
+        &mut r.st,
+        Op::SessionResume {
+            q: same,
+            bg: false,
+            account: None,
+        },
+    );
     assert!(said.starts_with("2 sessions match"), "{said}");
 }
 

@@ -387,6 +387,7 @@ fn close_refuses_while_a_resume_looks_at_the_tabs() {
     let op = Op::SessionResume {
         q: S.into(),
         bg: true,
+        account: None,
     };
     let fx = send(&r.b, &mut r.st, 1, op);
     assert!(
