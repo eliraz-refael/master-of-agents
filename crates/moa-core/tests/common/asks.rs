@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use moa_core::change::Change;
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, TmuxIn, TmuxToken, handle_checked};
-use moa_core::hook::HookKind;
+use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::model::{
     Activity, AgentKind, Ask, AskId, AskStatus, AskTarget, Conversation, ConversationReason,
     Lifecycle, Location, PaneBinding, Session, SessionId,
@@ -19,6 +19,7 @@ use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::ClientName;
 use moa_core::{Now, UtcMs};
 
+use super::codex::as_codex;
 use super::{envelope, generation, timers};
 
 pub const HOME: &str = "/tmp/moa-asks-test/home";
@@ -313,20 +314,18 @@ impl Rig {
     pub fn hook(&mut self, ms: i64, who: &str, kind: HookKind) -> Vec<Effect> {
         self.seq += 1;
         let envelope = envelope(who, conversation_of(who), UtcMs(ms), self.seq, kind);
-        let input = Input::Hook {
-            reply: None,
-            envelope,
-        };
-        handle_checked(&mut self.st, input, now(ms))
+        self.deliver(ms, envelope)
     }
 
     /// [`Rig::hook`] from Codex session `who`, under `acct-c`'s store.
     pub fn codex_hook(&mut self, ms: i64, who: &str, kind: HookKind) -> Vec<Effect> {
         self.seq += 1;
         let mut envelope = envelope(who, conversation_of(who), UtcMs(ms), self.seq, kind);
-        envelope.agent = AgentKind::Codex;
-        envelope.store_dir = Some(format!("{HOME}/.codex-c"));
-        envelope.pid = 300;
+        as_codex(&mut envelope, HOME);
+        self.deliver(ms, envelope)
+    }
+
+    fn deliver(&mut self, ms: i64, envelope: HookEnvelope) -> Vec<Effect> {
         let input = Input::Hook {
             reply: None,
             envelope,

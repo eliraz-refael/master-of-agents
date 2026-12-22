@@ -95,6 +95,13 @@ pub fn open_with(path: &Path, account: Option<&str>, prompt: Option<&str>) -> Op
     }
 }
 
+/// Makes `envelope` a Codex agent's, under `acct-c`'s store in `home`, with pid 300.
+pub fn as_codex(envelope: &mut HookEnvelope, home: &str) {
+    envelope.agent = AgentKind::Codex;
+    envelope.store_dir = Some(format!("{home}/.codex-c"));
+    envelope.pid = 300;
+}
+
 /// A hook from Codex session `session`, in conversation `conv`, `plus_ms` after the brain's
 /// now, with `store_dir` `<home>/.codex-c` and pid 300.
 pub fn codex_hook(
@@ -107,9 +114,7 @@ pub fn codex_hook(
 ) -> Input {
     let at = UtcMs(b.now().wall.0 + plus_ms);
     let mut envelope: HookEnvelope = envelope(&session.to_string(), conv, at, seq, kind);
-    envelope.agent = AgentKind::Codex;
-    envelope.store_dir = Some(b.home.join(".codex-c").display().to_string());
-    envelope.pid = 300;
+    as_codex(&mut envelope, &b.home.display().to_string());
     Input::Hook {
         reply: None,
         envelope,
