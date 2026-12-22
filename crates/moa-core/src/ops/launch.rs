@@ -1460,16 +1460,27 @@ pub(crate) fn resumed(
         return fx;
     };
     let mut tx = Tx::new(now);
+    let live = Session {
+        lifecycle: Lifecycle::Live,
+        asleep_at: None,
+        location: Location::Here,
+        ..s
+    };
+    let codex = matches!(checked.starts, Starts::Codex(_));
+    // A resumed or restarted Codex tab sends nothing until its first prompt, so its row says
+    // so (the old agent's state is history); a Claude resume is idle as of now.
+    let idle = |s: Session| Session {
+        activity: Activity::Idle,
+        activity_why: codex.then(|| NOT_STARTED.to_string()),
+        activity_at: Some(now.wall),
+        last_seen_at: Some(now.wall),
+        ..s
+    };
     let (changes, text) = match checked.kill {
         // R24: the old binding goes first, so the old tab's exit isn't the session's end. The
-        // session stays live and here, its launch waiting.
+        // session stays live and here, its launch waiting. A Claude restart's row is as it was.
         Some(_) => {
-            let live = Session {
-                lifecycle: Lifecycle::Live,
-                asleep_at: None,
-                location: Location::Here,
-                ..s
-            };
+            let live = if codex { idle(live) } else { live };
             (
                 vec![Change::DeletePaneBinding(id), Change::Session(live)],
                 format!("restarted {} under moa", checked.title),
@@ -1477,21 +1488,12 @@ pub(crate) fn resumed(
         }
         // R13a.
         None => {
-            let live = Session {
-                lifecycle: Lifecycle::Live,
-                asleep_at: None,
-                location: Location::Here,
+            let live = idle(Session {
                 resume_failed: false,
-                activity: Activity::Idle,
-                // A Codex tab says so until its first event.
-                activity_why: matches!(checked.starts, Starts::Codex(_))
-                    .then(|| NOT_STARTED.to_string()),
-                activity_at: Some(now.wall),
-                last_seen_at: Some(now.wall),
                 // The folder it runs in, which the reply names.
                 cwd: Some(checked.folder.clone()),
-                ..s
-            };
+                ..live
+            });
             (
                 vec![Change::Session(live)],
                 format!("resumed {}", checked.title),
