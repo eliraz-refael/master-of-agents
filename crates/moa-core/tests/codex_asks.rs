@@ -111,9 +111,9 @@ fn a_send_is_typed_at_the_prompt_after_a_turn() {
 fn an_interrupted_codex_tab_takes_text() {
     let mut r = Rig::codex_linked(codex_snapshot());
     r.codex_prompted(T0 + SEC, KITE, "t1");
-    let fx = ask_kite(&mut r);
+    let fx = ask_kite_at(&mut r, T0 + 2 * SEC);
     assert!(typed(&fx).is_empty(), "{fx:?}");
-    let fx = r.codex_hook(T0 + 2 * SEC, KITE, interrupted());
+    let fx = r.codex_hook(T0 + 3 * SEC, KITE, interrupted());
     assert_eq!(pastes(&fx), 1, "{fx:?}");
     assert_eq!(status_of(&r, 1), AskStatus::Sent);
 }
@@ -260,10 +260,14 @@ fn a_marker_in_a_steer_is_the_asks_receipt() {
 #[test]
 fn another_message_into_the_turn_ends_the_ask() {
     let mut r = kite_answering();
-    r.codex_prompted_with(T0 + 3 * SEC, KITE, "t2", "Actually, do this instead");
+    let fx = r.codex_prompted_with(T0 + 3 * SEC, KITE, "t2", "Actually, do this instead");
     let row = r.row(1);
     assert_eq!(row.status, AskStatus::Failed);
     assert_eq!(row.reply.as_deref(), Some("Kite moved on before answering"));
+    assert!(
+        the_error(&fx).ends_with("Kite moved on before answering"),
+        "{fx:?}"
+    );
     r.codex_stopped_with(T0 + 9 * SEC, KITE, "Done differently.");
     let row = r.row(1);
     assert_eq!(row.status, AskStatus::Failed);

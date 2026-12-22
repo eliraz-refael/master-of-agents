@@ -1,6 +1,6 @@
 //! A Codex session in the core: its first event binds its conversation, any later start
-//! rotates it, an end is history only, its store defaults to `~/.codex`, and moa puts an idle one to sleep as it does a Claude one. The sessions
-//! are loaded from a snapshot.
+//! rotates it, an end is history only, its store defaults to `~/.codex`, and moa puts an idle
+//! one to sleep as it does a Claude one. The sessions are loaded from a snapshot.
 
 mod common;
 
@@ -505,6 +505,25 @@ fn every_codex_start_gets_the_note() {
             "{conv}"
         );
     }
+}
+
+/// A Codex start that carries no `MOA_SESSION` (the agent was not launched by moa) is
+/// resolved to its session by its conversation, and gets no note.
+#[test]
+fn an_adopted_codex_start_gets_no_note() {
+    let (b, mut st, x) = codex_brain();
+    start_answer(&b, &mut st, x, C1, 1);
+    let mut input = codex_hook(&b, x, C1, 2, 2000, start(StartSource::Startup));
+    if let Input::Hook { reply, envelope } = &mut input {
+        envelope.slot = None;
+        *reply = Some((ConnId(5), ReqId(7)));
+    }
+    let fx = go(&b, &mut st, 2000, input);
+    let replies = replies(&fx);
+    let [(_, Ok(done))] = &replies[..] else {
+        panic!("one answer: {fx:?}");
+    };
+    assert_eq!(done.data, serde_json::json!({ "context": null }));
 }
 
 /// What the user asks for by name is not moa's own timer: `sleep` puts a live Codex session

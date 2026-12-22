@@ -71,6 +71,5 @@ mod tests {
     fn the_codex_note_names_moas_limits() {
         assert!(CODEX_PEERS_NOTE.contains(&format!("{} minutes", ASK_WAIT_DEFAULT_MS / MINUTE)));
         assert!(CODEX_PEERS_NOTE.contains(&ASK_TEXT_MAX.to_string()));
-        assert!(CODEX_PEERS_NOTE.contains("9 minutes") && CODEX_PEERS_NOTE.contains("8000"));
     }
 }

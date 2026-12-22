@@ -56,8 +56,8 @@ pub enum FakeStep {
     /// Run `argv` in the agent's folder with its environment, and wait for it to exit: as
     /// Claude runs `moactl` from a Bash tool call. Its `{argv, code, stdout, stderr}` is a
     /// line of `.fake-claude.run` (`.fake-codex.run`, for fake-codex, which also sets
-    /// `CODEX_THREAD_ID` to its conversation id for the command alone), written before its stdout and stderr, then `exit <code>`,
-    /// are shown in the pane.
+    /// `CODEX_THREAD_ID` to its conversation id for the command alone), written before its
+    /// stdout and stderr, then `exit <code>`, are shown in the pane.
     Run {
         argv: Vec<String>,
     },
@@ -217,8 +217,8 @@ const WHOLE: &str = "\t.";
 const WHOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The lines of `tmux args… -F format`, run through `tmux` (any server's), each whole: a
-/// listing in which tmux cut a line short (it lacks the tab and dot each line ends with) is read again, every 10 ms for up to
-/// 10 s. `tmux`'s error is given back as soon as it fails.
+/// listing in which tmux cut a line short (it lacks the tab and dot each line ends with) is
+/// read again, every 10 ms for up to 10 s. `tmux`'s error is given back as soon as it fails.
 #[track_caller]
 pub fn listed_by(
     mut tmux: impl FnMut(&[&str]) -> std::io::Result<String>,

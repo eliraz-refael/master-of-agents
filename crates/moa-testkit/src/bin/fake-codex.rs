@@ -18,7 +18,8 @@
 //! answers asks ([`FakeStep::Answer`]) reads its pane's input as Codex's prompt box does: raw,
 //! with bracketed paste on; the pasted prompt starts a turn or steers the running one. A `Run`
 //! runs a command from the pane with `CODEX_THREAD_ID` set to the conversation id, as Codex
-//! does for the commands its model runs. It writes only inside the temp dir, and never reads or writes `~/.codex`.
+//! does for the commands its model runs. It writes only inside the temp dir, and never reads
+//! or writes `~/.codex`.
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
