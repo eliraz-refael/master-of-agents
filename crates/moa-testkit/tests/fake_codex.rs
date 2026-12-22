@@ -7,8 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, Owned, ended_within,
-    fake_codex, wait_for, write_codex_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_RUN, FAKE_CODEX_UNKNOWN, FakeStep, Owned,
+    Terminal, ended_within, fake_codex, wait_for, write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -441,4 +441,122 @@ fn the_launch_record_is_never_seen_partial() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(reader.join().unwrap() > 0, "the reader saw no record");
     });
+}
+
+/// fake-codex on a pty, in `dir`, with a hook on each of `events`: what a Codex tab is.
+fn spawn_on_a_pty(dir: &Path, events: &[&str]) -> Terminal {
+    let mut args: Vec<std::ffi::OsString> = vec!["-C".into(), dir.into(), "--no-daemon".into()];
+    for event in events {
+        args.extend(hook_arg(dir, event).map(Into::into));
+    }
+    let env = [
+        ("CODEX_HOME".into(), dir.join("store").into()),
+        ("HOME".into(), dir.into()),
+    ];
+    let tab = Terminal::spawn(&fake_codex(), &args, &env, 80, 24).expect("start fake-codex");
+    // Its prompt box is up once bracketed paste is on: a paste before it would be cooked.
+    assert!(
+        tab.wait_for_text("\x1b[?2004h", Duration::from_secs(10)),
+        "{}",
+        tab.tail(200)
+    );
+    tab
+}
+
+/// What a terminal sends for a paste of `text` and an Enter.
+fn paste_and_enter(tab: &Terminal, text: &str) {
+    tab.press(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+    tab.press(b"\r");
+}
+
+/// Waits until the hooks have seen `n` payloads.
+fn seen_count(dir: &Path, n: usize) -> Vec<Value> {
+    wait_for(Duration::from_secs(10), || {
+        Some(seen(dir)).filter(|s| s.len() >= n)
+    })
+    .unwrap_or_else(|| panic!("fewer than {n} events: {:?}", seen(dir)))
+}
+
+#[test]
+fn an_answer_fires_the_pasted_prompt_and_its_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[
+            prompt("tidy the notes"),
+            hook("Stop", json!({"last_assistant_message": "All tidy."})),
+            FakeStep::Answer {
+                reply: "Renewed through May.".into(),
+            },
+            FakeStep::Hang,
+        ],
+    );
+    let tab = spawn_on_a_pty(dir.path(), &["SessionStart", "UserPromptSubmit", "Stop"]);
+    paste_and_enter(&tab, "Is the domain\nrenewed?");
+    let seen = seen_count(dir.path(), 5);
+    assert_eq!(
+        names(&seen),
+        [
+            "SessionStart",
+            "UserPromptSubmit",
+            "Stop",
+            "UserPromptSubmit",
+            "Stop"
+        ]
+    );
+    assert_eq!(seen[3]["prompt"], "Is the domain\nrenewed?");
+    assert_eq!(seen[4]["last_assistant_message"], "Renewed through May.");
+    assert_eq!(seen[3]["turn_id"], TURN2, "a new turn");
+    assert_eq!(seen[4]["turn_id"], TURN2);
+}
+
+#[test]
+fn an_answer_mid_turn_is_a_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[
+            prompt("tidy the notes"),
+            FakeStep::Answer {
+                reply: "Renewed through May.".into(),
+            },
+            FakeStep::Hang,
+        ],
+    );
+    let tab = spawn_on_a_pty(dir.path(), &["SessionStart", "UserPromptSubmit", "Stop"]);
+    paste_and_enter(&tab, "Is the domain renewed?");
+    let seen = seen_count(dir.path(), 4);
+    assert_eq!(
+        names(&seen),
+        [
+            "SessionStart",
+            "UserPromptSubmit",
+            "UserPromptSubmit",
+            "Stop"
+        ]
+    );
+    assert_eq!(seen[2]["prompt"], "Is the domain renewed?");
+    assert_eq!(seen[2]["turn_id"], TURN1, "the running turn's id");
+    assert_eq!(seen[3]["turn_id"], TURN1);
+}
+
+#[test]
+fn a_run_sees_the_conversation_id() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[
+            FakeStep::Run {
+                argv: ["/bin/sh", "-c", "echo $CODEX_THREAD_ID"]
+                    .map(String::from)
+                    .to_vec(),
+            },
+            FakeStep::Exit,
+        ],
+    );
+    finish(spawn(dir.path(), &[], &[]));
+    let ran = fs::read_to_string(dir.path().join(FAKE_CODEX_RUN)).unwrap();
+    let line: Value = serde_json::from_str(ran.lines().next().unwrap()).unwrap();
+    assert_eq!(line["stdout"], format!("{FAKE_CODEX_FIRST_ID}\n"));
+    assert_eq!(line["code"], 0);
 }

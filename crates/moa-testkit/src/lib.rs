@@ -48,13 +48,15 @@ pub enum FakeStep {
     /// `UserPromptSubmit` with the pasted text (its paste marks gone, its line breaks `\n`),
     /// then `Stop` with `reply` as the turn's last message. A script with an `Answer` puts its
     /// terminal in raw mode with bracketed paste on as it starts, as Claude's prompt box is,
-    /// so a paste that comes early is bracketed too.
+    /// so a paste that comes early is bracketed too. In fake-codex the prompt starts a turn
+    /// when none runs and else steers the running one.
     Answer {
         reply: String,
     },
     /// Run `argv` in the agent's folder with its environment, and wait for it to exit: as
     /// Claude runs `moactl` from a Bash tool call. Its `{argv, code, stdout, stderr}` is a
-    /// line of `.fake-claude.run`, written before its stdout and stderr, then `exit <code>`,
+    /// line of `.fake-claude.run` (`.fake-codex.run`, for fake-codex, which also sets
+    /// `CODEX_THREAD_ID` to its conversation id for the command alone), written before its stdout and stderr, then `exit <code>`,
     /// are shown in the pane.
     Run {
         argv: Vec<String>,
@@ -281,6 +283,9 @@ pub const FAKE_CODEX_LAUNCH: &str = ".fake-codex.launch";
 
 /// The ids fake-codex's `resume` refuses as unknown, one a line, in its folder.
 pub const FAKE_CODEX_UNKNOWN: &str = ".fake-codex-unknown";
+
+/// What fake-codex's `Run` records, in its folder: a JSON line a run, as `.fake-claude.run`.
+pub const FAKE_CODEX_RUN: &str = ".fake-codex.run";
 
 /// The conversation id fake-codex uses when its folder has no `.fake-codex.id`.
 pub const FAKE_CODEX_FIRST_ID: &str = "01b00000-0000-7000-8000-000000000001";

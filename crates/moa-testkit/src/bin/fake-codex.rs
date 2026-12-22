@@ -14,8 +14,11 @@
 //! `UserPromptSubmit` starts a turn when none runs and else steers the running one; `Stop`
 //! and `Interrupt` end it; any other event carries the running turn, or a fresh one. The
 //! script is `<cwd>/.fake-codex.jsonl` (`FAKE_CODEX_SCRIPT` overrides it); with none, it
-//! fires nothing and hangs, as a Codex tab idles before its first prompt. It writes only
-//! inside the temp dir, and never reads or writes `~/.codex`.
+//! fires nothing and hangs, as a Codex tab idles before its first prompt. A script that
+//! answers asks ([`FakeStep::Answer`]) reads its pane's input as Codex's prompt box does: raw,
+//! with bracketed paste on; the pasted prompt starts a turn or steers the running one. A `Run`
+//! runs a command from the pane with `CODEX_THREAD_ID` set to the conversation id, as Codex
+//! does for the commands its model runs. It writes only inside the temp dir, and never reads or writes `~/.codex`.
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -24,8 +27,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use moa_testkit::fake::{hang, in_temp, load_script, run_hook, wait_for_file};
-use moa_testkit::{FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep};
+use moa_testkit::fake::{
+    hang, in_temp, load_script, next_paste, prompt_box, run_command, run_hook, wait_for_file,
+};
+use moa_testkit::{
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_RUN, FAKE_CODEX_UNKNOWN, FakeStep,
+};
 use serde_json::{Map, Value, json};
 
 /// One hook command of a `-c hooks.<Event>`.
@@ -58,6 +65,8 @@ struct Fake {
     turn: Option<u32>,
     /// How many turns have started.
     turns: u32,
+    /// What the pane typed that no `Answer` has taken yet.
+    typed: Vec<u8>,
 }
 
 fn main() {
@@ -88,11 +97,18 @@ fn main() {
         started: false,
         turn: None,
         turns: 0,
+        typed: Vec::new(),
     };
+    let script = load_script("FAKE_CODEX_SCRIPT", ".fake-codex.jsonl").unwrap_or_default();
+    // Codex's prompt box is raw with bracketed paste on from the start, so a paste that
+    // comes early is bracketed too.
+    if script.iter().any(|s| matches!(s, FakeStep::Answer { .. })) {
+        prompt_box();
+    }
     if let Some(prompt) = args.prompt {
         fake.fire("UserPromptSubmit", one("prompt", &prompt));
     }
-    for step in load_script("FAKE_CODEX_SCRIPT", ".fake-codex.jsonl").unwrap_or_default() {
+    for step in script {
         match step {
             FakeStep::Hook { event, fields } => fake.fire(&event, fields),
             FakeStep::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
@@ -101,8 +117,16 @@ fn main() {
             FakeStep::Exit => std::process::exit(0),
             FakeStep::Die => std::process::exit(1),
             FakeStep::Hang => hang(),
-            FakeStep::Answer { .. } => panic!("fake-codex doesn't do Answer"),
-            FakeStep::Run { .. } => panic!("fake-codex doesn't do Run"),
+            FakeStep::Answer { reply } => {
+                let prompt = next_paste(&mut fake.typed);
+                fake.fire("UserPromptSubmit", one("prompt", &prompt));
+                fake.fire("Stop", one("last_assistant_message", &reply));
+            }
+            // Codex sets the conversation id for the commands its model runs, not for hooks.
+            FakeStep::Run { argv } => {
+                let env = [("CODEX_THREAD_ID".to_string(), fake.session_id.clone())];
+                run_command(&argv, &fake.cwd, &env, FAKE_CODEX_RUN);
+            }
             FakeStep::Clear => panic!("fake-codex doesn't do Clear"),
         }
     }
