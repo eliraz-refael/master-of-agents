@@ -207,8 +207,8 @@ fn hooks_of(value: &str) -> Option<Vec<HookSpec>> {
     Some(hooks)
 }
 
-/// The launch record, `<cwd>/.fake-codex.launch`: one JSON line, written only inside the
-/// temp dir.
+/// The launch record, `<cwd>/.fake-codex.launch`: one JSON line, written whole and only
+/// inside the temp dir.
 fn write_launch(cwd: &Path, argv: &[String]) {
     let path = cwd.join(FAKE_CODEX_LAUNCH);
     if !in_temp(&path) {
@@ -221,7 +221,10 @@ fn write_launch(cwd: &Path, argv: &[String]) {
         "moa_session": var("MOA_SESSION"),
         "moa_brain": var("MOA_BRAIN"),
     });
-    fs::write(path, format!("{line}\n")).expect("write the launch record");
+    // Written beside it and renamed over it, so a reader sees no record or the whole line.
+    let partial = path.with_extension("partial");
+    fs::write(&partial, format!("{line}\n")).expect("write the launch record");
+    fs::rename(partial, path).expect("rename the launch record");
 }
 
 /// The id in `<cwd>/.fake-codex.id`, trimmed, when there is one.

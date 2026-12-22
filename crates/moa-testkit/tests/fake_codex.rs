@@ -409,3 +409,36 @@ fn another_subcommand_is_refused() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown subcommand"));
     }
 }
+
+/// A reader never sees the launch record partly written: no file, or the whole line.
+#[test]
+fn the_launch_record_is_never_seen_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FAKE_CODEX_UNKNOWN), format!("{RESUMED}\n")).unwrap();
+    let record = dir.path().join(FAKE_CODEX_LAUNCH);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut seen = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(text) = fs::read_to_string(&record) {
+                    let launch: Value = serde_json::from_str(&text)
+                        .unwrap_or_else(|e| panic!("a partial record {text:?}: {e}"));
+                    assert!(launch["argv"].is_array(), "{launch}");
+                    seen += 1;
+                }
+            }
+            seen
+        });
+        for _ in 0..100 {
+            let out = run_within(
+                Command::new(fake_codex()).args(["resume", RESUMED]),
+                dir.path(),
+            );
+            assert_eq!(out.status.code(), Some(1));
+            fs::remove_file(&record).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0, "the reader saw no record");
+    });
+}
