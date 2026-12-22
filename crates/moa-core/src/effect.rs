@@ -54,12 +54,15 @@ pub enum TimerKey {
     /// When every brain has been idle long enough for the keep-awake switch to turn off
     /// ([`crate::caffeinate`]). Armed only while that countdown runs.
     Caffeinate,
+    /// When Codex's `config.toml` is read again for a folder it was asking about
+    /// ([`crate::codex::run`]). Armed only while a session shows that need.
+    Trust,
 }
 
 /// Timer `key`, armed at `armed`, at its next deadline `next`: set, or cancelled when there
 /// is none, but only when that changed or when this input is the timer firing (`fired`: the
 /// scheduler has forgotten it). `armed` becomes `next`. Sleep's, the terminals', the
-/// wake-up's, the watchdog's, the asks' and the keep-awake switch's timers are kept this way.
+/// wake-up's, the watchdog's, the asks', the keep-awake switch's and the trust read's timers are kept this way.
 pub(crate) fn rearm(
     armed: &mut Option<UtcMs>,
     key: TimerKey,

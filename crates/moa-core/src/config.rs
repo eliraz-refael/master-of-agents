@@ -920,10 +920,25 @@ pub fn skipped_warning(config: &Config) -> Option<String> {
     })
 }
 
+/// The store an agent of `kind` uses when its variable names none: `<home>/.claude` or
+/// `<home>/.codex`.
+pub fn default_store(kind: AgentKind, home: &Path) -> PathBuf {
+    match kind {
+        AgentKind::Claude => home.join(".claude"),
+        AgentKind::Codex => home.join(".codex"),
+    }
+}
+
+/// The store an agent of `kind` runs in: `dir` (its `CLAUDE_CONFIG_DIR` or `CODEX_HOME`)
+/// when it is set and not empty, else the kind's [`default_store`].
+pub fn agent_store(kind: AgentKind, dir: Option<&OsStr>, home: &Path) -> PathBuf {
+    match dir {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => default_store(kind, home),
+    }
+}
+
 /// The agent store of whoever is calling: `CLAUDE_CONFIG_DIR`, else `<home>/.claude`.
 pub fn caller_store(claude_config_dir: Option<&OsStr>, home: &Path) -> PathBuf {
-    match claude_config_dir {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => home.join(".claude"),
-    }
+    agent_store(AgentKind::Claude, claude_config_dir, home)
 }

@@ -17,6 +17,10 @@ pub struct HookEnv {
     pub moa_brain: Option<String>,
     pub claude_config_dir: Option<String>,
     pub claude_session_id: Option<String>,
+    /// `CODEX_HOME`: only `moa hook codex` sets it, so a Claude line serializes exactly as
+    /// it did before Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<String>,
     pub tmux: Option<String>,
     pub tmux_pane: Option<String>,
 }
@@ -71,15 +75,54 @@ impl StartSource {
 /// What a hook means, agent-independent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HookKind {
-    SessionStarted { source: StartSource },
-    SessionEnded { reason: String },
-    TurnStarted { prompt: String },
-    TurnEnded { last_message: String },
-    TurnFailed { error: String },
-    NeedsPermission { tool: String },
-    NeedsAnswer { what: String },
+    SessionStarted {
+        source: StartSource,
+    },
+    SessionEnded {
+        reason: String,
+    },
+    TurnStarted {
+        prompt: String,
+    },
+    TurnEnded {
+        last_message: String,
+    },
+    TurnFailed {
+        error: String,
+    },
+    NeedsPermission {
+        tool: String,
+    },
+    NeedsAnswer {
+        what: String,
+    },
     NeedsCleared,
-    CwdChanged { cwd: String },
+    CwdChanged {
+        cwd: String,
+    },
+    /// Codex only; Claude never sends it. A `UserPromptSubmit` and its `turn_id`: the core
+    /// reads it as a new turn, a steer inside the turn it names, or a question's reply
+    /// ([`crate::codex::mapped`]).
+    Prompted {
+        turn: String,
+        prompt: String,
+    },
+    /// Codex only; Claude never sends it. A prompt that steers the running turn. Made by the
+    /// core, never by a normalizer.
+    Steered {
+        prompt: String,
+    },
+    /// Codex only; Claude never sends it. The user stopped the turn (Esc).
+    TurnInterrupted,
+    /// Codex only; Claude never sends it. A subagent (`thread`) asks permission for `tool`.
+    SubagentNeedsPermission {
+        thread: String,
+        tool: String,
+    },
+    /// Codex only; Claude never sends it. The subagent `thread` went on with its turn.
+    SubagentCleared {
+        thread: String,
+    },
 }
 
 impl HookKind {
@@ -95,6 +138,10 @@ impl HookKind {
             HookKind::NeedsAnswer { .. } => EventKind::NEEDS_ANSWER,
             HookKind::NeedsCleared => EventKind::NEEDS_CLEARED,
             HookKind::CwdChanged { .. } => EventKind::CWD_CHANGED,
+            HookKind::Prompted { .. } | HookKind::Steered { .. } => EventKind::TURN_STARTED,
+            HookKind::TurnInterrupted => EventKind::TURN_INTERRUPTED,
+            HookKind::SubagentNeedsPermission { .. } => EventKind::NEEDS_PERMISSION,
+            HookKind::SubagentCleared { .. } => EventKind::NEEDS_CLEARED,
         }
     }
 }
@@ -201,6 +248,37 @@ mod tests {
             (HookKind::NeedsAnswer { what: s() }, EventKind::NEEDS_ANSWER),
             (HookKind::NeedsCleared, EventKind::NEEDS_CLEARED),
             (HookKind::CwdChanged { cwd: s() }, EventKind::CWD_CHANGED),
+        ];
+        for (kind, event) in cases {
+            assert_eq!(kind.event_kind(), event);
+            assert!(EventKind(event.to_string()).is_known());
+        }
+    }
+
+    #[test]
+    fn codex_kinds_name_their_event() {
+        let s = String::new;
+        let cases = [
+            (
+                HookKind::Prompted {
+                    turn: s(),
+                    prompt: s(),
+                },
+                EventKind::TURN_STARTED,
+            ),
+            (HookKind::Steered { prompt: s() }, EventKind::TURN_STARTED),
+            (HookKind::TurnInterrupted, EventKind::TURN_INTERRUPTED),
+            (
+                HookKind::SubagentNeedsPermission {
+                    thread: s(),
+                    tool: s(),
+                },
+                EventKind::NEEDS_PERMISSION,
+            ),
+            (
+                HookKind::SubagentCleared { thread: s() },
+                EventKind::NEEDS_CLEARED,
+            ),
         ];
         for (kind, event) in cases {
             assert_eq!(kind.event_kind(), event);

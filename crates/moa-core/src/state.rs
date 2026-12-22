@@ -16,7 +16,7 @@ use crate::caffeinate::Caffeinate;
 use crate::central::Moa;
 use crate::change::Change;
 use crate::cockpit::run::CockpitRun;
-use crate::config::{AccountName, BrainName, Config, caller_store};
+use crate::config::{AccountName, BrainName, Config, agent_store};
 use crate::effect::RefuseWrites;
 use crate::layout::{self, Layouts};
 use crate::model::*;
@@ -205,6 +205,11 @@ pub struct Deps {
     pub new_uuid: fn(UtcMs) -> uuid::Uuid,
     /// The Claude Code plugin sessions are started with, as an absolute path.
     pub session_plugin: PathBuf,
+    /// The flags every Codex session is started with (`moa_agents::codex::launch_flags`): the
+    /// tracking hooks on the command line.
+    pub codex_flags: Vec<String>,
+    /// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
+    pub codex_trust: fn(&Path, &Path) -> Trust,
     /// The agent a pane runs, from its process (and children) and its start command
     /// (the daemon reads them in-process), or that none does, or that the reads failed.
     /// Called only where a pane is checked, never per event.
@@ -288,6 +293,8 @@ impl Default for Deps {
             home: PathBuf::new(),
             new_uuid: sequential_uuid,
             session_plugin: PathBuf::new(),
+            codex_flags: Vec::new(),
+            codex_trust: |_, _| Trust::Unknown,
             inspect: |_, _| Inspected::Gone,
             process_name: |_| None,
             transcript: |_, _| TranscriptCheck::Present(PathBuf::new()),
@@ -425,6 +432,9 @@ pub struct State {
     /// The sleep deadline the timer is armed at, if any (R19): `SetTimer` and `CancelTimer`
     /// go out only when it changes.
     pub(crate) sleep_at: Option<UtcMs>,
+    /// The moment the trust timer is armed at, if any, as `sleep_at` is: while a Codex
+    /// session shows the trust need ([`crate::codex::run`]).
+    pub(crate) trust_at: Option<UtcMs>,
     /// The closes moa started, by record, until a listing no longer shows their tab
     /// ([`crate::terminals::Closing`]). Kept in memory, and forgotten when the link is lost,
     /// another server comes, or the core reloads.
@@ -435,6 +445,9 @@ pub struct State {
     /// keys for lookup: a hook that arrives twice is applied once.
     pub(crate) recent_hooks: VecDeque<(u32, u32, i64)>,
     pub(crate) recent_hook_set: HashSet<(u32, u32, i64)>,
+    /// What Codex's rules remember of each Codex session between events ([`crate::codex`]).
+    /// Kept in memory only: never stored, exported or published.
+    pub(crate) codex: BTreeMap<SessionId, crate::codex::CodexMem>,
     /// The sessions restarted under moa (R24), each with when the restart was saved and the
     /// tab it killed, since moa last took on a hand-started agent for them (an untracked
     /// binding, or a start that doesn't name them, sent after the restart). Every agent of
@@ -554,10 +567,12 @@ impl State {
             looked_at: BTreeSet::new(),
             term_ls: Vec::new(),
             sleep_at: None,
+            trust_at: None,
             closing: BTreeMap::new(),
             terminals_at: None,
             recent_hooks: VecDeque::new(),
             recent_hook_set: HashSet::new(),
+            codex: BTreeMap::new(),
             restarted: BTreeMap::new(),
             killed: BTreeMap::new(),
             not_found: BTreeMap::new(),
@@ -706,7 +721,13 @@ impl State {
     /// The agent store a `CLAUDE_CONFIG_DIR` value names, canonical: no value (or an empty
     /// one) is `<home>/.claude`, Claude's own default (R32).
     pub fn store_of(&self, dir: Option<&str>) -> PathBuf {
-        let store = caller_store(dir.map(OsStr::new), &self.deps.home);
+        self.store_of_kind(AgentKind::Claude, dir)
+    }
+
+    /// [`State::store_of`] for an agent of `kind`: no value is the kind's own default
+    /// (`<home>/.claude` or `<home>/.codex`).
+    pub fn store_of_kind(&self, kind: AgentKind, dir: Option<&str>) -> PathBuf {
+        let store = agent_store(kind, dir.map(OsStr::new), &self.deps.home);
         (self.deps.canonical)(&store)
     }
 
@@ -1136,6 +1157,10 @@ impl State {
                 self.suggestions.insert(r.id, r.clone());
             }
             Change::Session(r) => {
+                // Asleep or ended, a Codex session's turn and need are over with its tab.
+                if r.lifecycle == Lifecycle::Ended {
+                    self.codex.remove(&r.id);
+                }
                 self.sessions.insert(r.id, r.clone());
             }
             Change::Conversation(r) => {

@@ -16,12 +16,13 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use moa_agents::claude::project_slot;
 use moa_testkit::FakeStep;
+use moa_testkit::fake::{hang, in_temp, load_script as load_script_file, run_hook, wait_for_file};
 use serde_json::{Map, Value, json};
 
 const FIRST_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -89,11 +90,7 @@ fn main() {
         match step {
             FakeStep::Hook { event, fields } => fake.fire(&event, fields),
             FakeStep::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
-            FakeStep::Wait { file } => {
-                while !fake.cwd.join(&file).exists() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            FakeStep::Wait { file } => wait_for_file(&fake.cwd.join(&file)),
             FakeStep::Answer { reply } => {
                 let prompt = fake.next_paste();
                 fake.fire("UserPromptSubmit", one("prompt", &prompt));
@@ -114,12 +111,6 @@ fn main() {
         }
     }
     hang()
-}
-
-fn hang() -> ! {
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
 }
 
 /// The pane's input as Claude's prompt box takes it: raw (every byte as it comes, nothing
@@ -263,37 +254,13 @@ fn settings_env(settings: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether `path` is inside the temp dir or `/tmp`, so fake-claude may write there. A path
-/// with `..` in it never is, and neither is a temp dir of `/`. A run that inherited a
-/// developer's real `HOME` can't touch their Claude folder.
-fn in_temp(path: &Path) -> bool {
-    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
-        return false;
-    }
-    [std::env::temp_dir(), PathBuf::from("/tmp")]
-        .into_iter()
-        .flat_map(|root| {
-            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
-            [root, canonical]
-        })
-        .filter(|root| root.parent().is_some())
-        .any(|root| path.starts_with(root))
-}
-
 fn load_script() -> Vec<FakeStep> {
-    let path = std::env::var_os("FAKE_CLAUDE_SCRIPT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(".fake-claude.jsonl"));
-    let Ok(text) = fs::read_to_string(&path) else {
-        return vec![FakeStep::Hook {
+    load_script_file("FAKE_CLAUDE_SCRIPT", ".fake-claude.jsonl").unwrap_or_else(|| {
+        vec![FakeStep::Hook {
             event: "SessionStart".into(),
             fields: Map::new(),
-        }];
-    };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad script line {l:?}: {e}")))
-        .collect()
+        }]
+    })
 }
 
 /// The hooks of every plugin the session loads, each event's in plugin order: each
@@ -461,61 +428,8 @@ impl Fake {
     /// counts for nothing, as Claude does. Only SessionStart's stdout matters; it lands in
     /// `.fake-claude.context`, which a start makes even when it says nothing, so a test can
     /// tell "no note" from "no start yet".
-    fn run(&self, event: &str, mut command: Command, stdin: &str, timeout: Option<Duration>) {
-        command
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        if timeout.is_some() {
-            // Its own group, so a kill at the timeout ends what it started too.
-            std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        }
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|e| panic!("hook {command:?}: {e}"));
-        let mut pipe = child.stdin.take().expect("stdin");
-        let mut stdout = child.stdout.take().expect("stdout");
-        let (said_tx, said_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut said = Vec::new();
-            let _ = stdout.read_to_end(&mut said);
-            let _ = said_tx.send(said);
-        });
-        let start = std::time::Instant::now();
-        let _ = pipe.write_all(stdin.as_bytes());
-        drop(pipe);
-        let ended = match timeout {
-            None => {
-                child.wait().expect("hook");
-                true
-            }
-            Some(limit) => loop {
-                if child.try_wait().expect("hook").is_some() {
-                    break true;
-                }
-                if start.elapsed() >= limit {
-                    let group = i32::try_from(child.id())
-                        .ok()
-                        .and_then(rustix::process::Pid::from_raw)
-                        .expect("a hook's pid");
-                    let _ =
-                        rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-                    let _ = child.wait();
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            },
-        };
-        // Once killed, what the hook said is dropped unread: its pipe may stay open in a
-        // process that left its group. A hook that ended but left something running with its
-        // stdout open is read only until its timeout.
-        let said = match (ended, timeout) {
-            (false, _) => Vec::new(),
-            (true, None) => said_rx.recv().expect("hook output"),
-            (true, Some(limit)) => said_rx
-                .recv_timeout(limit.saturating_sub(start.elapsed()))
-                .unwrap_or_default(),
-        };
+    fn run(&self, event: &str, command: Command, stdin: &str, timeout: Option<Duration>) {
+        let said = run_hook(command, stdin, &self.env, timeout);
         if event == "SessionStart" {
             let mut file = OpenOptions::new()
                 .create(true)

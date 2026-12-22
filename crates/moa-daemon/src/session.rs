@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use moa_agents::claude;
 use moa_core::config::BrainName;
 use moa_core::hook::HookLine;
 use moa_core::op::{ConnId, Done, Op, OpError, PAGE_MAX, ReqId};
@@ -300,7 +299,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
                 None => Flow::Go,
             };
         };
-        let Some(envelope) = claude::normalize(&line, &claude::last_assistant_text) else {
+        let Some(envelope) = moa_agents::normalize(&line) else {
             return match id {
                 Some(id) => {
                     self.say(encode_result(&id, &json!({"context": null})))

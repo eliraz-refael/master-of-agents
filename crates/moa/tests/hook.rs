@@ -49,8 +49,13 @@ fn listen(tb: &TempBrain, brain: &str, reply: Option<&'static str>) -> Receiver<
 }
 
 fn hook_command(tb: &TempBrain, extra: &[(&str, &str)]) -> Command {
+    agent_hook_command(tb, "claude", extra)
+}
+
+/// `moa hook <agent_word>`, with the same env as `hook_command`.
+fn agent_hook_command(tb: &TempBrain, agent_word: &str, extra: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_moa"));
-    cmd.args(["hook", "claude"])
+    cmd.args(["hook", agent_word])
         .env_clear()
         .envs(tb.env())
         .env("MOA_SESSION", "s-1")
@@ -479,4 +484,121 @@ fn from_spike_spools_when_the_daemon_is_down() {
     let hook: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(hook["payload"], input);
     assert_eq!(hook["env"]["moa_brain"], "work");
+}
+
+#[test]
+fn a_codex_hook_line_names_its_agent_and_store() {
+    let tb = TempBrain::new(None);
+    let store = dir(tb.root(), ".codex-c");
+    let claude_dir = dir(tb.root(), ".claude-a");
+    let rx = listen(&tb, "default", None);
+    let cmd = agent_hook_command(
+        &tb,
+        "codex",
+        &[("CODEX_HOME", &store), ("CLAUDE_CONFIG_DIR", &claude_dir)],
+    );
+    quiet(&run_hook(
+        cmd,
+        payload("UserPromptSubmit").to_string().as_bytes(),
+    ));
+    let line = recv(&rx);
+    assert_eq!(line["params"]["agent"], "codex");
+    assert_eq!(line["params"]["env"]["codex_home"], store);
+    assert_eq!(line["params"]["env"]["moa_session"], "s-1");
+    assert_eq!(line["params"]["env"]["moa_brain"], "default");
+    assert!(line["params"]["env"]["claude_config_dir"].is_null());
+}
+
+#[test]
+fn a_claude_hook_line_has_no_codex_home() {
+    let tb = TempBrain::new(None);
+    let store = dir(tb.root(), ".codex-c");
+    let rx = listen(&tb, "default", None);
+    let cmd = hook_command(&tb, &[("CODEX_HOME", &store)]);
+    quiet(&run_hook(
+        cmd,
+        payload("UserPromptSubmit").to_string().as_bytes(),
+    ));
+    let line = recv(&rx);
+    assert!(line["params"]["env"].get("codex_home").is_none());
+}
+
+#[test]
+fn without_moa_brain_a_codex_hook_routes_by_codex_home() {
+    let tb = TempBrain::new(None);
+    let root = tb.root();
+    let store = dir(root, ".codex-c");
+    let home_store = dir(root, ".codex");
+    let toml = format!(
+        r#"
+[brains.work]
+
+[accounts.acct-c]
+kind = "codex"
+store = "{store}"
+brain = "work"
+
+[accounts.acct-h]
+kind = "codex"
+store = "{home_store}"
+brain = "default"
+"#
+    );
+    fs::create_dir_all(tb.paths().config_dir()).unwrap();
+    fs::write(tb.paths().config_file(), toml).unwrap();
+    let default_rx = listen(&tb, "default", None);
+    let work_rx = listen(&tb, "work", None);
+    let cwd = dir(root, "lantern");
+    let mut input = payload("UserPromptSubmit");
+    input["cwd"] = json!(cwd);
+    let hook = |codex_home: Option<&str>| {
+        let extra: Vec<(&str, &str)> = codex_home.map(|h| ("CODEX_HOME", h)).into_iter().collect();
+        let mut cmd = agent_hook_command(&tb, "codex", &extra);
+        cmd.env_remove("MOA_BRAIN");
+        quiet(&run_hook(cmd, input.to_string().as_bytes()));
+    };
+    hook(Some(&store));
+    assert_eq!(recv(&work_rx)["params"]["agent"], "codex");
+    assert!(default_rx.try_recv().is_err());
+    hook(None);
+    assert_eq!(recv(&default_rx)["params"]["agent"], "codex");
+    assert!(work_rx.try_recv().is_err());
+}
+
+#[test]
+fn a_huge_codex_payload_keeps_its_turn_and_marks() {
+    let tb = TempBrain::new(None);
+    let rx = listen(&tb, "default", None);
+    let mut input = payload("PostToolUse");
+    input["turn_id"] = json!("turn-1");
+    input["agent_id"] = json!("sub-1");
+    input["model"] = json!("codex-auto-review");
+    input["tool_response"] = json!("x".repeat(9 << 20));
+    let out = run_hook(
+        agent_hook_command(&tb, "codex", &[]),
+        input.to_string().as_bytes(),
+    );
+    quiet(&out);
+    let line = rx.recv_timeout(Duration::from_secs(10)).expect("a line");
+    let line: Value = serde_json::from_str(&line).unwrap();
+    let p = &line["params"]["payload"];
+    assert_eq!(p["moa_cut"], true);
+    assert_eq!(p["turn_id"], "turn-1");
+    assert_eq!(p["agent_id"], "sub-1");
+    assert_eq!(p["model"], "codex-auto-review");
+    assert!(p.get("tool_response").is_none());
+}
+
+#[test]
+fn an_unknown_agent_word_sends_nothing() {
+    let tb = TempBrain::new(None);
+    let rx = listen(&tb, "default", None);
+    let out = run_hook(
+        agent_hook_command(&tb, "gemini", &[]),
+        payload("UserPromptSubmit").to_string().as_bytes(),
+    );
+    quiet(&out);
+    assert!(out.stdout.is_empty());
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(!tb.paths().spool("default").exists());
 }

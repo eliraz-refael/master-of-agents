@@ -4,18 +4,21 @@
 //! that exits among them, puts it to sleep (R14). Any other event from a session that isn't
 //! live is history until a look at the tabs finds its agent ([`crate::wake`]).
 
+use std::borrow::Cow;
+
 use serde_json::json;
 
 use crate::asks;
 use crate::central::reports;
 use crate::change::Change;
+use crate::codex;
 use crate::core::{Tx, post_commit};
 use crate::effect::{Effect, LogLevel, LogLine};
 use crate::hook::{HookEnvelope, HookKind, StartSource};
 use crate::live::{asks as ends_asking, cut_middle};
 use crate::model::{
-    Activity, ActivityWho, Conversation, Event, EventId, EventKind, Lifecycle, Location, Session,
-    SessionId,
+    Activity, ActivityWho, AgentKind, Conversation, Event, EventId, EventKind, Lifecycle, Location,
+    Session, SessionId,
 };
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::peers::peers_note;
@@ -67,11 +70,12 @@ pub(crate) fn run(
         fx.extend(crate::wake::look(state, id, env));
     }
     if let Some((conn, req)) = reply {
-        // Only a start has anything to say: the peers note, to an agent moa launched, which
-        // names its session in `MOA_SESSION`.
+        // Only a start has anything to say: the peers note, to a Claude agent moa launched,
+        // which names its session in `MOA_SESSION` (Codex's own note is a later slice's).
         let note = match env.kind {
             HookKind::SessionStarted { .. } => resolve(state, env)
                 .ok()
+                .filter(|id| !codex::is_codex(state, *id))
                 .and_then(|id| peers_note(slot_of(env) == Some(id))),
             _ => None,
         };
@@ -163,6 +167,16 @@ fn slot_of(env: &HookEnvelope) -> Option<SessionId> {
 /// been heard from the session since `open` made it: every applied event moves its
 /// `last_seen_at`.
 fn is_own(state: &State, id: SessionId, env: &HookEnvelope) -> bool {
+    // `MOA_SESSION` is trusted for Codex: any event of a Codex agent under a Codex
+    // session's slot is the session's, and under a Claude session's slot it is not.
+    if env.agent == AgentKind::Codex {
+        return codex::is_codex(state, id);
+    }
+    // The other way round too: a `claude` run inside a Codex tab inherits its slot, and is
+    // never the Codex session's agent, even on a start that would rotate a Claude session.
+    if codex::is_codex(state, id) {
+        return false;
+    }
     if state
         .conversation_of_agent(env.agent, &env.conversation_id)
         .is_some_and(|c| c.session_id == id)
@@ -180,20 +194,51 @@ fn is_own(state: &State, id: SessionId, env: &HookEnvelope) -> bool {
     }
 }
 
-pub(crate) fn apply(state: &mut State, tx: &mut Tx, env: &HookEnvelope) -> Applied {
-    let id = match resolve(state, env) {
+/// `sent`, as the shared path applies it to session `id`, now `before`: itself, unless the
+/// session is Codex's ([`codex::mapped`]). `None` when it changes nothing.
+fn as_applied<'a>(
+    state: &State,
+    id: SessionId,
+    before: &Session,
+    sent: &'a HookEnvelope,
+) -> Option<Cow<'a, HookEnvelope>> {
+    if before.agent_kind != AgentKind::Codex {
+        return Some(Cow::Borrowed(sent));
+    }
+    let kind = codex::mapped(state, id, before, sent)?;
+    Some(Cow::Owned(HookEnvelope {
+        kind,
+        ..sent.clone()
+    }))
+}
+
+/// `after` as the transition for `before`'s agent makes it.
+fn step(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) -> Session {
+    match before.agent_kind {
+        AgentKind::Codex => codex::transition(before, env, codex::question_of(state, id)),
+        AgentKind::Claude => transition(before, env),
+    }
+}
+
+pub(crate) fn apply(state: &mut State, tx: &mut Tx, sent: &HookEnvelope) -> Applied {
+    let id = match resolve(state, sent) {
         Ok(id) => id,
         Err(reason) => return Applied::Dropped(reason),
     };
-    let key = env.dedupe_key();
+    let key = sent.dedupe_key();
     if state.recent_hook_set.contains(&key) {
         return Applied::Duplicate;
     }
-    asks::heard_from(state, id, &env.kind);
     let before = state
         .session(id)
         .expect("resolved to a known session")
         .clone();
+    let Some(env) = as_applied(state, id, &before, sent) else {
+        state.remember_hook(key);
+        return Applied::HistoryOnly;
+    };
+    let env = env.as_ref();
+    asks::heard_from(state, id, &env.kind);
     let mut changes = Vec::new();
 
     if let Some(row) = history_row(state, tx, &before, env) {
@@ -212,8 +257,13 @@ pub(crate) fn apply(state: &mut State, tx: &mut Tx, env: &HookEnvelope) -> Appli
         }
         After::Apply(after) => {
             changes.extend(applied_changes(state, tx, id, &after, env));
+            let kept = (before.agent_kind == AgentKind::Codex).then(|| (*after).clone());
             changes.insert(0, Change::Session(*after));
-            commit(state, tx, key, changes, Applied::Applied)
+            let applied = commit(state, tx, key, changes, Applied::Applied);
+            if let (Applied::Applied, Some(after)) = (applied, kept) {
+                codex::remember(state, id, &sent.kind, &env.kind, &after);
+            }
+            applied
         }
     };
     // Saved: a start is a new agent, one an empty look at the tabs didn't see
@@ -332,6 +382,9 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
         .any(|(i, l)| i == id && l.kind == LaunchKind::Restart);
     let after = match &env.kind {
         _ if not_its_agent => None,
+        // Codex ends a conversation a moment after `/new` starts the next, so an end says
+        // nothing of the tab: history only. The tab's own end is its pane's exit.
+        HookKind::SessionEnded { .. } if before.agent_kind == AgentKind::Codex => None,
         HookKind::SessionEnded { .. } if restarting || from_an_old_tab(state, id, env) => None,
         HookKind::SessionEnded { reason } => match end_kind(reason) {
             EndKind::Clean if ended && before.asleep_at.is_some() => {
@@ -339,7 +392,7 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
             }
             EndKind::Rotating => None,
             _ if older || ended => None,
-            EndKind::Clean => Some(transition(before, env)),
+            EndKind::Clean => Some(step(state, id, before, env)),
             // Heard from, as every applied event is; the rest stays as it was left (R5).
             EndKind::Unexpected => Some(Session {
                 last_seen_at: before.last_seen_at.max(Some(env.at)),
@@ -348,9 +401,9 @@ fn after_of(state: &State, id: SessionId, before: &Session, env: &HookEnvelope) 
         },
         _ if from_a_killed_tab(state, id, env) => None,
         _ if older => None,
-        HookKind::SessionStarted { .. } => Some(transition(before, env)),
+        HookKind::SessionStarted { .. } => Some(step(state, id, before, env)),
         _ if ended => return After::Unproven,
-        _ => Some(transition(before, env)),
+        _ => Some(step(state, id, before, env)),
     };
     after.map_or(After::History, |s| After::Apply(Box::new(s)))
 }
@@ -387,6 +440,13 @@ fn applied_changes(
     }
     if let HookKind::SessionStarted { source } = &env.kind {
         changes.push(Change::Conversation(rotated(state, id, env, *source)));
+    } else if codex::binds(state, id, env) {
+        changes.push(Change::Conversation(rotated(
+            state,
+            id,
+            env,
+            StartSource::Startup,
+        )));
     }
     changes.extend(reports::resolved(state, after));
     changes.extend(reports::queued(state, tx, after, env));
@@ -401,17 +461,26 @@ pub(crate) fn apply_held(
     state: &mut State,
     tx: &mut Tx,
     id: SessionId,
-    env: &HookEnvelope,
+    sent: &HookEnvelope,
 ) -> Result<(), OpError> {
     let Some(before) = state.session(id).cloned() else {
         return Ok(());
     };
+    let Some(env) = as_applied(state, id, &before, sent) else {
+        return Ok(());
+    };
+    let env = env.as_ref();
     let After::Apply(after) = after_of(state, id, &before, env) else {
         return Ok(());
     };
     let mut changes = applied_changes(state, tx, id, &after, env);
+    let kept = (before.agent_kind == AgentKind::Codex).then(|| (*after).clone());
     changes.insert(0, Change::Session(*after));
-    asks::commit_holding(state, tx, changes)
+    asks::commit_holding(state, tx, changes)?;
+    if let Some(after) = kept {
+        codex::remember(state, id, &sent.kind, &env.kind, &after);
+    }
+    Ok(())
 }
 
 /// Commits, and only then remembers the key. A refused write drops the event here; the
@@ -440,16 +509,24 @@ fn history_row(
     env: &HookEnvelope,
 ) -> Option<Change> {
     let (text, detail) = match &env.kind {
-        HookKind::NeedsCleared | HookKind::CwdChanged { .. } => return None,
+        HookKind::NeedsCleared
+        | HookKind::CwdChanged { .. }
+        | HookKind::Steered { .. }
+        | HookKind::SubagentCleared { .. } => return None,
+        HookKind::TurnInterrupted => (codex::INTERRUPTED.to_string(), None),
         HookKind::SessionStarted { source } => {
             let word = source_word(*source);
             (word.to_string(), Some(json!({ "source": word })))
         }
         HookKind::SessionEnded { reason } => (reason.clone(), Some(json!({ "reason": reason }))),
-        HookKind::TurnStarted { prompt } => (cut_middle(prompt), None),
+        HookKind::TurnStarted { prompt } | HookKind::Prompted { prompt, .. } => {
+            (cut_middle(prompt), None)
+        }
         HookKind::TurnEnded { last_message } => (cut_middle(last_message), None),
         HookKind::TurnFailed { error } => (error.clone(), Some(json!({ "error": error }))),
-        HookKind::NeedsPermission { tool } => (tool.clone(), Some(json!({ "tool": tool }))),
+        HookKind::NeedsPermission { tool } | HookKind::SubagentNeedsPermission { tool, .. } => {
+            (tool.clone(), Some(json!({ "tool": tool })))
+        }
         HookKind::NeedsAnswer { what } => (what.clone(), None),
     };
     Some(Change::Event(Event {
@@ -473,7 +550,7 @@ fn rotated(state: &State, id: SessionId, env: &HookEnvelope, source: StartSource
     // No variable is Claude's own default store, which moa launches without one (R11, R32).
     let store_dir = Some(
         state
-            .store_of(env.store_dir.as_deref())
+            .store_of_kind(env.agent, env.store_dir.as_deref())
             .display()
             .to_string(),
     );
@@ -606,6 +683,7 @@ pub(crate) fn event_of(before: Option<&Session>, after: &Session) -> Option<Even
     };
     if live(after) {
         return match before {
+            Some(b) if codex::tells_nothing(b, after) => None,
             None => Some(EventWhat::Started),
             Some(b) if !live(b) => Some(EventWhat::Started),
             Some(b) if needs_you(after) && !needs_you(b) => Some(EventWhat::NeedsYou),
@@ -633,7 +711,7 @@ pub(crate) fn event_of(before: Option<&Session>, after: &Session) -> Option<Even
 }
 
 /// The session after this event. Every event moves the times; the kind decides the rest.
-fn transition(before: &Session, env: &HookEnvelope) -> Session {
+pub(crate) fn transition(before: &Session, env: &HookEnvelope) -> Session {
     let mut s = before.clone();
     s.activity_at = Some(env.at);
     s.last_seen_at = Some(env.at);
@@ -659,12 +737,21 @@ fn transition(before: &Session, env: &HookEnvelope) -> Session {
             }
         }
         HookKind::SessionEnded { .. } => s.lifecycle = Lifecycle::Ended,
-        HookKind::TurnStarted { prompt } => {
+        HookKind::TurnStarted { prompt } | HookKind::Steered { prompt } => {
             let prompt = cut_middle(prompt);
             s.activity = Activity::Working;
             s.last_prompt = Some(prompt.clone());
             s.activity_why = Some(prompt);
         }
+        // The user stopped it in front of them: the turn didn't end.
+        HookKind::TurnInterrupted => {
+            s.activity = Activity::Idle;
+            s.activity_why = Some(codex::INTERRUPTED.to_string());
+        }
+        // Codex's raw kinds are mapped before the shared path runs.
+        HookKind::Prompted { .. }
+        | HookKind::SubagentNeedsPermission { .. }
+        | HookKind::SubagentCleared { .. } => {}
         HookKind::TurnEnded { last_message } => {
             s.activity = Activity::Idle;
             s.last_turn_end_at = Some(env.at);

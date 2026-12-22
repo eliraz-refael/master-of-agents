@@ -12,6 +12,7 @@ use crate::Now;
 use crate::change::Change;
 use crate::cockpit::build::tab_name;
 use crate::cockpit::run::{CockpitOp, Held, queue, through_queue};
+use crate::codex::{self, NOT_STARTED};
 use crate::config::{AccountConfig, AccountName};
 use crate::conversations::{Found, IndexRow, find};
 use crate::core::{Tx, finish_op, post_commit};
@@ -41,7 +42,9 @@ pub(super) const WINDOW_NAME_CUT: usize = 24;
 
 const NOT_FULL: &str = "open needs a full path";
 pub(crate) const NO_ACCOUNT: &str = "no account to open with: set open_account in moa.toml";
-const ONLY_CLAUDE: &str = "only Claude accounts can open sessions for now";
+/// What a resume says of a Codex session until slice 2 gives it Codex's own resume.
+const NO_CODEX_RESUME: &str =
+    "moa can't resume a Codex session yet; start a new one with moactl open";
 const NO_TAB: &str = "couldn't open a tab for it; see moa's log";
 pub(super) const WENT_AWAY: &str = "moa's terminal went away before it opened";
 const NOT_SAVED: &str = "moa couldn't save that session; nothing was opened, try again";
@@ -130,6 +133,50 @@ pub(crate) fn launch_env(
     }
 }
 
+/// The `new-window` both kinds of launch start from: a detached tab of moa's terminal named
+/// for `title`, in `folder`, that answers with its pane ([`OPENED_FORMAT`]).
+fn tab_window(title: &str, folder: &str) -> Cmd {
+    Cmd::new("new-window")
+        .args(["-d", "-P", "-F", OPENED_FORMAT, "-n"])
+        .arg(literal_format(&tab_name(title)))
+        .arg("-c")
+        .arg(literal_format(folder))
+        .args(["-t", "=moa:"])
+}
+
+/// What one Codex launch runs, and where.
+pub(crate) struct CodexSpec<'a> {
+    pub id: SessionId,
+    pub title: &'a str,
+    pub folder: &'a str,
+    pub store: &'a Path,
+    pub launcher: &'a Path,
+    pub prompt: Option<&'a str>,
+}
+
+/// The tokened `new-window` that starts Codex for `spec` in a new tab, on connection `conn`.
+/// `CODEX_HOME` is always set, even for Codex's own default store, and its tracking hooks
+/// ride on the command line (`Deps::codex_flags`), so moa writes nothing into a Codex
+/// folder. Its answer comes back as `TmuxToken::Open(spec.id)`.
+pub(crate) fn codex_window(state: &State, conn: u64, spec: &CodexSpec) -> Effect {
+    let deps = state.deps();
+    let mut cmd = tab_window(spec.title, spec.folder)
+        .args(["-e", &format!("CODEX_HOME={}", spec.store.display())])
+        .args(["-e", &format!("MOA_SESSION={}", spec.id)])
+        .args(["-e", &format!("MOA_BRAIN={}", state.brain())])
+        .arg(spec.launcher.display().to_string())
+        .args(["-C", spec.folder])
+        .args(deps.codex_flags.iter().cloned());
+    if let Some(p) = spec.prompt.filter(|p| !p.is_empty()) {
+        cmd = cmd.args(["--", p]);
+    }
+    Effect::Tmux {
+        conn,
+        cmds: vec![cmd],
+        token: Some(TmuxToken::Open(spec.id)),
+    }
+}
+
 /// The tokened `new-window` that starts `spec` in a new tab of moa's terminal, on
 /// connection `conn`. Its answer comes back as `TmuxToken::Open(spec.id)`.
 pub(crate) fn new_window(state: &State, conn: u64, spec: &LaunchSpec) -> Effect {
@@ -148,12 +195,7 @@ pub(crate) fn new_window(state: &State, conn: u64, spec: &LaunchSpec) -> Effect 
     // account's `settings.json` `env` can set that variable over ours, and the plugin
     // (moa's tracking hooks) would never load. Never both: one plugin loaded twice could
     // run every hook twice.
-    let mut cmd = Cmd::new("new-window")
-        .args(["-d", "-P", "-F", OPENED_FORMAT, "-n"])
-        .arg(literal_format(&tab_name(spec.title)))
-        .arg("-c")
-        .arg(literal_format(spec.folder))
-        .args(["-t", "=moa:"])
+    let mut cmd = tab_window(spec.title, spec.folder)
         .args(store_env)
         .args(env("MOA_SESSION", &spec.id.to_string()))
         .args(env("MOA_BRAIN", state.brain().as_str()))
@@ -192,6 +234,13 @@ pub(crate) struct OpenArgs<'a> {
     pub project: Option<ProjectId>,
 }
 
+/// What `open` starts: Claude in a conversation moa names, or Codex, whose conversation its
+/// first event binds.
+enum OpenAgent {
+    Claude(String),
+    Codex,
+}
+
 /// What `open`'s checks found: the link's connection, the account and its launcher, and the
 /// group.
 struct Opening {
@@ -203,8 +252,8 @@ struct Opening {
 }
 
 /// Whether `open` would take `a`, by the checks it runs before it commits: moa's terminal is
-/// up, the path is full, the account (named, else the brain's `open_account`) is listed, is
-/// Claude's and has a launcher, the folder is this brain's and the account's, and a group
+/// up, the path is full, the account (named, else the brain's `open_account`) is listed and
+/// has a launcher, the folder is this brain's and the account's, and a group
 /// has a name. Its refusals are `open`'s, in the same order.
 pub(crate) fn check_open(state: &State, a: &OpenArgs) -> Result<(), OpError> {
     opening(state, a).map(|_| ())
@@ -291,12 +340,16 @@ pub(crate) fn open(
 
     let new_uuid = state.deps().new_uuid;
     let id = SessionId(new_uuid(now.wall));
-    let conv = new_uuid(now.wall).to_string();
+    // Only Claude's conversation is ours to name; Codex's is bound by its first event.
+    let launch = match acct.kind {
+        AgentKind::Claude => OpenAgent::Claude(new_uuid(now.wall).to_string()),
+        AgentKind::Codex => OpenAgent::Codex,
+    };
     let path = a.path.display().to_string();
     let store = acct.store.display().to_string();
     let session = Session {
         id,
-        agent_kind: AgentKind::Claude,
+        agent_kind: acct.kind,
         account: Some(name.clone()),
         cwd: Some(path.clone()),
         start_cwd: Some(path.clone()),
@@ -307,7 +360,8 @@ pub(crate) fn open(
         lifecycle: Lifecycle::Live,
         activity: Activity::Idle,
         activity_at: Some(now.wall),
-        activity_why: None,
+        // A Codex tab says so until its first event.
+        activity_why: (acct.kind == AgentKind::Codex).then(|| NOT_STARTED.to_string()),
         last_prompt: None,
         last_turn_end_at: None,
         // Nothing in it is unseen yet. Without a `seen_at` a turn's end would never show
@@ -320,20 +374,26 @@ pub(crate) fn open(
         created_at: now.wall,
         last_seen_at: Some(now.wall),
     };
-    let conversation = Conversation {
-        agent_kind: AgentKind::Claude,
-        conversation_id: conv.clone(),
-        session_id: id,
-        store_dir: Some(store),
-        spike_account: None,
-        reason: ConversationReason::Start,
-        first_seen_at: now.wall,
-        last_seen_at: now.wall,
-        transcript_path: None,
-        transcript_present: None,
-        transcript_checked_at: None,
+    let mut changes = vec![Change::Session(session)];
+    let named = match &launch {
+        OpenAgent::Claude(c) => Some(c),
+        OpenAgent::Codex => None,
     };
-    let mut changes = vec![Change::Session(session), Change::Conversation(conversation)];
+    changes.extend(named.map(|c| {
+        Change::Conversation(Conversation {
+            agent_kind: AgentKind::Claude,
+            conversation_id: c.clone(),
+            session_id: id,
+            store_dir: Some(store),
+            spike_account: None,
+            reason: ConversationReason::Start,
+            first_seen_at: now.wall,
+            last_seen_at: now.wall,
+            transcript_path: None,
+            transcript_present: None,
+            transcript_checked_at: None,
+        })
+    }));
     if let Some(g) = group.filter(|g| !state.groups.contains_key(g)) {
         changes.push(Change::Group(Group {
             path: g,
@@ -343,16 +403,32 @@ pub(crate) fn open(
     }
     tx.ui(state, changes, format!("opened {title} with {name}"))?;
 
-    let spec = LaunchSpec {
-        id,
-        title: &title,
-        folder: &path,
-        store: &acct.store,
-        launcher: &launcher,
-        conv: Conv::Fresh(&conv),
-        prompt: a.prompt,
+    let window = match &launch {
+        OpenAgent::Claude(c) => {
+            let spec = LaunchSpec {
+                id,
+                title: &title,
+                folder: &path,
+                store: &acct.store,
+                launcher: &launcher,
+                conv: Conv::Fresh(c),
+                prompt: a.prompt,
+            };
+            new_window(state, conn, &spec)
+        }
+        OpenAgent::Codex => {
+            let spec = CodexSpec {
+                id,
+                title: &title,
+                folder: &path,
+                store: &acct.store,
+                launcher: &launcher,
+                prompt: a.prompt,
+            };
+            codex_window(state, conn, &spec)
+        }
     };
-    Ok((id, new_window(state, conn, &spec)))
+    Ok((id, window))
 }
 
 /// [`open`], told to `tell` once tmux says how its tab turned out ([`opened`]), or at once
@@ -401,14 +477,12 @@ pub(crate) fn hold(
     fx
 }
 
-/// The launcher of a Claude account (rule 6), or why it has none.
+/// The launcher of an account (rule 6), whatever its kind, or why it has none.
 pub(crate) fn launcher_of(name: &str, acct: &AccountConfig) -> Result<PathBuf, OpError> {
-    if acct.kind != AgentKind::Claude {
-        return Err(OpError(ONLY_CLAUDE.into()));
-    }
     acct.launcher.clone().ok_or_else(|| {
         OpError(format!(
-            "can't find claude for {name}: set its launcher in moa.toml"
+            "can't find {} for {name}: set its launcher in moa.toml",
+            acct.kind.as_str()
         ))
     })
 }
@@ -460,7 +534,7 @@ pub(crate) fn account_of(
     state: &State,
     conv: &Conversation,
 ) -> Result<(AccountName, AccountConfig), OpError> {
-    let store = state.store_of(conv.store_dir.as_deref());
+    let store = state.store_of_kind(conv.agent_kind, conv.store_dir.as_deref());
     state
         .account_of_store(&store)
         .and_then(|name| {
@@ -720,8 +794,8 @@ fn check(
     // 3. The account the conversation was recorded in.
     let (account, acct) = account_of(state, &conv)?;
     let name = account.to_string();
-    if conv.agent_kind != AgentKind::Claude {
-        return Err(OpError(ONLY_CLAUDE.into()));
+    if conv.agent_kind != AgentKind::Claude || acct.kind != AgentKind::Claude {
+        return Err(OpError(NO_CODEX_RESUME.into()));
     }
     let launcher = launcher_of(&name, &acct)?;
     // 4. The folder it began in, there, and this brain's.
@@ -1392,10 +1466,11 @@ fn bind(
         bound_at: launching.launched_at,
         tracked: true,
     };
-    if tx
-        .commit(state, vec![Change::PaneBinding(binding)])
-        .is_err()
-    {
+    // A Codex tab whose folder Codex hasn't a trust entry for shows its question, which
+    // sends no event, from the moment it is bound.
+    let mut changes = vec![Change::PaneBinding(binding)];
+    changes.extend(codex::on_bind(state, &s));
+    if tx.commit(state, changes).is_err() {
         // The tab runs, untagged: `adopt` binds it to its session (its agent carries
         // `MOA_SESSION`), and so does reconcile at the next connection.
         logs.push(warn(format!("the tab of session {id} was not saved")));

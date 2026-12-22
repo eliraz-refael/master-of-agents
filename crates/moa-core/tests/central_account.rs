@@ -516,3 +516,61 @@ fn nothing_switches_on_its_own() {
     assert_eq!(errors(&all), said);
     assert_eq!(cards(&st), []);
 }
+
+/// `toml("acct-a")`-style accounts with `moa_account` and `open_account` as given, and a
+/// Codex account `acct-c` beside them.
+fn with_codex(moa_account: &str, open_account: &str) -> (TypicalBrain, State) {
+    let b = TypicalBrain::new();
+    let plain = common::central::toml(moa_account);
+    let base = plain.replace(
+        "folders = [\"~/private\"]\n",
+        &format!("folders = [\"~/private\"]\nopen_account = \"{open_account}\"\n"),
+    );
+    assert_ne!(
+        base, plain,
+        "the brain table moved: open_account wasn't set"
+    );
+    let text = format!(
+        "{base}[accounts.acct-c]\nkind = \"codex\"\nstore = \"~/.codex-c\"\n\
+         launcher = \"/opt/codex\"\nacp = \"{}\"\n",
+        common::central::STUB
+    );
+    let deps = Deps {
+        home: b.home.clone(),
+        ..Deps::default()
+    };
+    let st = started_at(&b, &text, deps, b.snapshot(), b.now()).0;
+    (b, st)
+}
+
+#[test]
+fn a_codex_moa_account_is_refused_and_never_offered() {
+    let (_, st) = with_codex("acct-c", "acct-a");
+    assert_eq!(
+        launch::spec(&st).unwrap_err().0,
+        "moa's agent runs on Claude accounts for now"
+    );
+    let a = AccountName::parse("acct-a").unwrap();
+    let others: Vec<String> = launch::others(&st, &a)
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    assert_eq!(others, ["acct-b"]);
+}
+
+#[test]
+fn a_codex_open_account_leaves_moas_agent_on_claude() {
+    let (_, st) = with_codex("acct-a", "acct-c");
+    let (name, spec) = launch::spec(&st).unwrap();
+    assert_eq!(name.as_str(), "acct-a");
+    let var = |k: &str| {
+        spec.env
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        var("CLAUDE_CODE_EXECUTABLE"),
+        Some("/opt/claude/bin/claude")
+    );
+}

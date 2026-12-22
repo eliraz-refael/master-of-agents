@@ -750,7 +750,7 @@ fn resume_refuses_a_codex_store() {
     w.conv().store_dir = Some(store);
     assert_eq!(
         refused_unsaved(w),
-        "only Claude accounts can open sessions for now"
+        "moa can't resume a Codex session yet; start a new one with moactl open"
     );
 }
 

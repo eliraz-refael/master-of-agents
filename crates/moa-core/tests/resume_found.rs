@@ -161,6 +161,11 @@ impl Rig {
     /// The typical brain under [`TOML`], holding `sessions`, linked, drained and reconciled
     /// with no tabs listed.
     fn new(b: TypicalBrain, sessions: Vec<(Session, Conversation)>) -> Rig {
+        Rig::under(TOML, b, sessions)
+    }
+
+    /// [`Rig::new`] under `toml`.
+    fn under(toml: &str, b: TypicalBrain, sessions: Vec<(Session, Conversation)>) -> Rig {
         let deps = Deps {
             session_plugin: PathBuf::from(PLUGIN),
             home: b.home.clone(),
@@ -174,7 +179,7 @@ impl Rig {
             snap.sessions.push(s);
             snap.conversations.push(c);
         }
-        let mut st = loaded_with(&b, TOML, deps, snap);
+        let mut st = loaded_with(&b, toml, deps, snap);
         link_up(&b, &mut st);
         handle_checked(&mut st, Input::StartDrained, b.now());
         listed(&mut st, &b, &[], &[]);
@@ -504,4 +509,28 @@ fn a_known_session_name_still_wins() {
     assert_eq!(after(&cmds[0], "--resume"), C);
     assert_eq!(r.sessions(), 1);
     assert_eq!(r.st.conversation_index()[0].session, None);
+}
+
+#[test]
+fn a_found_conversation_in_a_codex_accounts_store_is_not_resumable() {
+    // The index lists Claude accounts' conversations only, so a row in the store of an
+    // account that is Codex's is never offered to `resume`: it's as if moa never saw it.
+    let b = brain();
+    let row = found(&b, ID1, &b.home.join("work/lantern"), TITLE1, true);
+    let toml = TOML.replace(
+        "[accounts.acct-b]\nkind = \"claude\"",
+        "[accounts.acct-b]\nkind = \"codex\"",
+    );
+    assert_ne!(toml, TOML);
+    let mut r = Rig::under(&toml, b, Vec::new());
+    r.scanned(vec![row]);
+    let op = Op::SessionResume {
+        q: ID1.into(),
+        bg: false,
+    };
+    let fx = send(&r.b, &mut r.st, 1, op);
+    assert_eq!(refusal(&fx), format!("no session matches '{ID1}'"));
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(!any_tmux(&fx), "{fx:?}");
+    assert_eq!(r.sessions(), 0);
 }

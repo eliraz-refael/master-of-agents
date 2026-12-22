@@ -1,0 +1,11 @@
+{
+  "session_id": "01b00000-0000-7000-8000-000000000001",
+  "turn_id": "01b00000-0000-7000-8000-0000000000a1",
+  "transcript_path": "/tmp/codex-c/sessions/2026/01/01/rollout-2026-01-01T09-00-00-01b00000-0000-7000-8000-000000000001.jsonl",
+  "cwd": "/tmp/lantern",
+  "hook_event_name": "Stop",
+  "model": "gpt-test",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "All tidy."
+}

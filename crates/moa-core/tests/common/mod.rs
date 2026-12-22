@@ -4,6 +4,7 @@
 
 pub mod asks;
 pub mod central;
+pub mod codex;
 pub mod layouts;
 pub mod world;
 
@@ -195,6 +196,21 @@ pub fn the_listing(fx: &[Effect]) -> u64 {
     }
 }
 
+/// `op` is refused: its sentence, with nothing saved and no tab asked for.
+pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
+    let fx = send(b, st, 1, op);
+    assert!(changes(&fx).is_empty(), "{fx:?}");
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
+        "{fx:?}"
+    );
+    match replies(&fx).as_slice() {
+        [(_, Err(e))] => e.0.clone(),
+        other => panic!("one refusal, got {other:?}"),
+    }
+}
+
 /// The commands of the one tokened `Open`, and its session.
 pub fn the_open(fx: &[Effect]) -> (SessionId, &[Cmd]) {
     let opens: Vec<_> = fx
@@ -253,11 +269,24 @@ pub fn term_line(pane: &str, label: &str) -> String {
 /// (`LIST_PANES` lines), a user attached to `moa`, and `terms` as the fourth query
 /// (`LIST_TERMS`) answers.
 pub fn lists(panes: &[&str], terms: &[String]) -> Vec<Result<Vec<String>, String>> {
+    lists_of(panes, terms, &["C 0 $0 /dev/ttys1"])
+}
+
+/// [`lists`], with moa's own control client (`client-9`, session `$1`) among the clients.
+pub fn lists_with_control(panes: &[&str], terms: &[String]) -> Vec<Result<Vec<String>, String>> {
+    lists_of(panes, terms, &["C 0 $0 /dev/ttys1", "C 1 $1 client-9"])
+}
+
+fn lists_of(
+    panes: &[&str],
+    terms: &[String],
+    clients: &[&str],
+) -> Vec<Result<Vec<String>, String>> {
     let lines = |l: &[&str]| Ok(l.iter().map(|s| s.to_string()).collect());
     vec![
         lines(&["S $0 moa", "S $1 _moa"]),
         lines(panes),
-        lines(&["C 0 $0 /dev/ttys1"]),
+        lines(clients),
         Ok(terms.to_vec()),
     ]
 }

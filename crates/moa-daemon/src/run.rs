@@ -1,5 +1,6 @@
 //! The daemon process: the lock, the socket, the core, and the loop that keeps them up.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use moa_core::config::{BrainName, CONSTITUTION_NAME, Config, UiConfig};
-use moa_core::model::AgentKind;
+use moa_core::model::{AgentKind, Trust};
 use moa_core::state::{Deps, PanelLaunch};
 use moa_core::upgrade::UpgradeFacts;
 use moa_platform::fs::write_if_changed;
@@ -115,17 +116,20 @@ pub fn load_config_with_text(paths: &Paths) -> Result<(Config, ConfigText), Daem
     Ok((config, ConfigText(text)))
 }
 
-/// H16: a Claude account with no `launcher` uses the `claude` on `path`, looked for once,
-/// here, since the core can't search `PATH`. One still without a launcher can't open
-/// sessions.
+/// H16: an account with no `launcher` uses the program of its kind on `path` (`claude` or
+/// `codex`), looked for once per kind, here, since the core can't search `PATH`. One still
+/// without a launcher can't open sessions.
 pub(crate) fn fill_launchers(config: &mut Config, path: Option<&OsStr>) {
-    let mut found: Option<Option<PathBuf>> = None;
+    let mut found: HashMap<AgentKind, Option<PathBuf>> = HashMap::new();
     for a in config
         .accounts
         .values_mut()
-        .filter(|a| a.kind == AgentKind::Claude && a.launcher.is_none())
+        .filter(|a| a.launcher.is_none())
     {
-        a.launcher = found.get_or_insert_with(|| which("claude", path)).clone();
+        a.launcher = found
+            .entry(a.kind)
+            .or_insert_with(|| which(a.kind.as_str(), path))
+            .clone();
     }
 }
 
@@ -241,6 +245,11 @@ fn undeleted(p: PathBuf) -> PathBuf {
         Some(kept) => PathBuf::from(std::ffi::OsStr::from_bytes(kept)),
         None => p,
     }
+}
+
+/// Whether Codex has folder `root` trusted in store `store`'s `config.toml`; read only.
+fn codex_trust(store: &Path, root: &Path) -> Trust {
+    moa_agents::codex::trust(store, root, moa_platform::canonical)
 }
 
 /// How the core starts a panel (L7): the daemon's program `exe`, and, explicitly (lesson 5),
@@ -389,6 +398,8 @@ async fn bring_up(
             home: paths.home().to_path_buf(),
             new_uuid: moa_store::new_uuid,
             session_plugin,
+            codex_flags: moa_agents::codex::launch_flags(exe),
+            codex_trust,
             inspect: crate::inspect::inspect_pane,
             process_name: moa_platform::proc::name,
             transcript: moa_agents::claude::find_transcript,

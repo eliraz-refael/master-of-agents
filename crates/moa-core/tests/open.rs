@@ -97,20 +97,6 @@ fn lantern(b: &TypicalBrain) -> PathBuf {
     b.home.join("private/lantern")
 }
 
-fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
-    let fx = send(b, st, 1, op);
-    assert!(changes(&fx).is_empty(), "{fx:?}");
-    assert!(
-        !fx.iter()
-            .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
-        "{fx:?}"
-    );
-    match replies(&fx).as_slice() {
-        [(_, Err(e))] => e.0.clone(),
-        other => panic!("one refusal, got {other:?}"),
-    }
-}
-
 #[test]
 fn open_sends_one_new_window_with_the_env() {
     let (b, mut st) = typical();
@@ -437,15 +423,6 @@ fn open_refuses_an_unknown_account() {
             format!("there's no account called {name}")
         );
     }
-}
-
-#[test]
-fn open_refuses_a_codex_account() {
-    let (b, mut st) = typical();
-    assert_eq!(
-        refused(&b, &mut st, with_account(&lantern(&b), "acct-x")),
-        "only Claude accounts can open sessions for now"
-    );
 }
 
 #[test]
@@ -1181,11 +1158,6 @@ fn check_open_and_open_refuse_alike() {
             with(""),
             true,
             "no account to open with: set open_account in moa.toml",
-        ),
-        (
-            with("open_account = \"acct-x\""),
-            true,
-            "only Claude accounts can open sessions for now",
         ),
         (
             with("open_account = \"acct-c\""),

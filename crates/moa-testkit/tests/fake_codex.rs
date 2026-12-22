@@ -1,0 +1,315 @@
+//! fake-codex records how it was launched and fires the hooks given as `-c hooks.<Event>=…`
+//! the way Codex does, from a script.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use moa_testkit::{
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FakeStep, fake_codex, wait_for, write_codex_script,
+};
+use serde_json::{Value, json};
+
+const TURN1: &str = "01b00000-0000-7000-8000-0000000000a1";
+const TURN2: &str = "01b00000-0000-7000-8000-0000000000a2";
+
+/// A hook step: `event` with these fields.
+fn hook(event: &str, fields: Value) -> FakeStep {
+    let Value::Object(fields) = fields else {
+        panic!("fields are an object")
+    };
+    FakeStep::Hook {
+        event: event.into(),
+        fields,
+    }
+}
+
+fn prompt(text: &str) -> FakeStep {
+    hook("UserPromptSubmit", json!({"prompt": text}))
+}
+
+/// The `-c hooks.<event>=…` argument whose hook appends its stdin and a newline to
+/// `<dir>/seen.jsonl`.
+fn hook_arg(dir: &Path, event: &str) -> [String; 2] {
+    let command = format!(
+        "cat >> {0}/seen.jsonl; echo >> {0}/seen.jsonl",
+        dir.display()
+    );
+    [
+        "-c".into(),
+        format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={command:?},async=true}}]}}]"),
+    ]
+}
+
+/// fake-codex in `dir`, with `-C <dir>`, the flags Codex gets, a hook on each of `events`
+/// and `extra` after them.
+fn spawn(dir: &Path, events: &[&str], extra: &[&str]) -> Child {
+    let mut cmd = Command::new(fake_codex());
+    cmd.arg("-C").arg(dir).arg("--no-daemon");
+    for event in events {
+        cmd.args(hook_arg(dir, event));
+    }
+    cmd.args(extra)
+        .current_dir(dir)
+        .env("CODEX_HOME", dir.join("store"))
+        .env("HOME", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start fake-codex")
+}
+
+/// Waits for `child` to exit on its own.
+fn finish(mut child: Child) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "fake-codex didn't exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What the hooks saw, one payload per line.
+fn seen(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("seen.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a payload"))
+        .collect()
+}
+
+fn names(seen: &[Value]) -> Vec<&str> {
+    seen.iter()
+        .map(|p| p["hook_event_name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn it_records_its_launch_and_fires_a_lazy_start() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[
+            prompt("tidy the notes"),
+            hook("Stop", json!({"last_assistant_message": "All tidy."})),
+            FakeStep::Exit,
+        ],
+    );
+    let child = spawn(
+        dir.path(),
+        &["SessionStart", "UserPromptSubmit", "Stop"],
+        &[],
+    );
+    finish(child);
+
+    let launch: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join(FAKE_CODEX_LAUNCH)).unwrap())
+            .unwrap();
+    let argv = launch["argv"].as_array().unwrap();
+    assert_eq!(argv[0], "-C");
+    assert_eq!(argv[2], "--no-daemon");
+    assert_eq!(argv.len(), 3 + 6, "{argv:?}");
+    assert_eq!(
+        launch["codex_home"],
+        dir.path().join("store").to_str().unwrap()
+    );
+
+    let seen = seen(dir.path());
+    let cwd = dir.path().canonicalize().unwrap();
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit", "Stop"]);
+    let transcript = dir
+        .path()
+        .join("store")
+        .join("sessions/2026/01/01")
+        .join(format!(
+            "rollout-2026-01-01T09-00-00-{FAKE_CODEX_FIRST_ID}.jsonl"
+        ));
+    for payload in &seen {
+        assert_eq!(payload["session_id"], FAKE_CODEX_FIRST_ID);
+        // The process's cwd, which macOS reports with /tmp resolved.
+        assert_eq!(payload["cwd"], cwd.to_str().unwrap());
+        assert_eq!(payload["model"], "gpt-test");
+        assert_eq!(payload["permission_mode"], "default");
+        assert_eq!(payload["transcript_path"], transcript.to_str().unwrap());
+    }
+    assert_eq!(seen[0]["source"], "startup");
+    assert!(seen[0].get("turn_id").is_none(), "{}", seen[0]);
+    assert_eq!(seen[1]["prompt"], "tidy the notes");
+    assert_eq!(seen[1]["turn_id"], TURN1);
+    assert_eq!(seen[2]["last_assistant_message"], "All tidy.");
+    assert_eq!(seen[2]["turn_id"], TURN1);
+    assert!(!transcript.exists(), "the transcript is never written");
+}
+
+#[test]
+fn a_second_prompt_mid_turn_is_a_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[
+            prompt("one"),
+            prompt("two"),
+            hook("Stop", json!({})),
+            prompt("three"),
+            FakeStep::Exit,
+        ],
+    );
+    finish(spawn(
+        dir.path(),
+        &["SessionStart", "UserPromptSubmit", "Stop"],
+        &[],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(
+        names(&seen),
+        [
+            "SessionStart",
+            "UserPromptSubmit",
+            "UserPromptSubmit",
+            "Stop",
+            "UserPromptSubmit"
+        ]
+    );
+    let turns: Vec<&str> = seen[1..]
+        .iter()
+        .map(|p| p["turn_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(turns, [TURN1, TURN1, TURN1, TURN2]);
+}
+
+#[test]
+fn only_events_with_a_hook_fire() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(
+        dir.path(),
+        &[prompt("hello"), hook("Stop", json!({})), FakeStep::Exit],
+    );
+    finish(spawn(dir.path(), &["UserPromptSubmit"], &[]));
+    // No SessionStart hook, so the lazy start writes nothing either.
+    assert_eq!(names(&seen(dir.path())), ["UserPromptSubmit"]);
+}
+
+#[test]
+fn a_launch_prompt_fires_start_then_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[hook("Stop", json!({})), FakeStep::Exit]);
+    finish(spawn(
+        dir.path(),
+        &["SessionStart", "UserPromptSubmit", "Stop"],
+        &["--", "check the import"],
+    ));
+    let seen = seen(dir.path());
+    assert_eq!(names(&seen), ["SessionStart", "UserPromptSubmit", "Stop"]);
+    assert_eq!(seen[1]["prompt"], "check the import");
+    assert_eq!(seen[1]["turn_id"], TURN1);
+    assert_eq!(seen[2]["turn_id"], TURN1);
+}
+
+#[test]
+fn bad_flags_and_bad_hooks_exit_non_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(fake_codex())
+            .args(args)
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--frobnicate"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: unknown flag"));
+    let out = run(&["-c", "hooks.Stop=[{"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex: bad -c hooks.Stop"));
+    // So is a hook flag with no value.
+    let out = run(&["-c", "hooks.Stop"]);
+    assert_eq!(out.status.code(), Some(3));
+    // A hook with no command is as bad.
+    let out = run(&["-c", "hooks.Stop=[{hooks=[{type=\"command\"}]}]"]);
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn with_no_script_it_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = spawn(dir.path(), &["SessionStart", "UserPromptSubmit"], &[]);
+    // The launch record is the first thing it writes: once it is there, it has started.
+    wait_for(Duration::from_secs(10), || {
+        dir.path().join(FAKE_CODEX_LAUNCH).exists().then_some(())
+    })
+    .expect("fake-codex starts");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "it hangs, as idle Codex"
+    );
+    assert!(!dir.path().join("seen.jsonl").exists());
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_step_it_doesnt_do_yet_panics_saying_so() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[FakeStep::Clear]);
+    let out = Command::new(fake_codex())
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fake-codex doesn't do Clear"));
+}
+
+#[test]
+fn a_hook_past_its_timeout_is_killed_and_the_script_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    write_codex_script(dir.path(), &[prompt("hello"), FakeStep::Exit]);
+    let slow = format!("sleep 30; echo late >> {}/seen.jsonl", dir.path().display());
+    let started = Instant::now();
+    finish(spawn(
+        dir.path(),
+        &[],
+        &[
+            "-c",
+            &format!(
+                "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\",command={slow:?},timeout=1}}]}}]"
+            ),
+        ],
+    ));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!dir.path().join("seen.jsonl").exists());
+}
+
+#[test]
+fn an_explicit_turn_id_stays_out_of_the_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = "01b00000-0000-7000-8000-0000000000ff";
+    write_codex_script(
+        dir.path(),
+        &[
+            hook("PreToolUse", json!({"turn_id": other})),
+            prompt("one"),
+            hook("PostToolUse", json!({"turn_id": other})),
+            hook("Stop", json!({})),
+            hook("Stop", json!({"turn_id": other})),
+            prompt("two"),
+            FakeStep::Exit,
+        ],
+    );
+    finish(spawn(
+        dir.path(),
+        &[
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ],
+        &[],
+    ));
+    let seen = seen(dir.path());
+    let turns: Vec<&str> = seen.iter().filter_map(|p| p["turn_id"].as_str()).collect();
+    assert_eq!(turns, [other, TURN1, other, TURN1, other, TURN2]);
+}

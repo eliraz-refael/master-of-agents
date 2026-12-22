@@ -12,7 +12,9 @@ use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, TimerKey, rearm};
 use crate::hooks::asleep;
 use crate::live::{DisplayState, display_state, is_asleep};
-use crate::model::{ActivityWho, AskStatus, AskTarget, Lifecycle, Location, Session, SessionId};
+use crate::model::{
+    ActivityWho, AgentKind, AskStatus, AskTarget, Lifecycle, Location, Session, SessionId,
+};
 use crate::op::{Done, OpError};
 use crate::ops::launch::title_of;
 use crate::state::State;
@@ -48,6 +50,11 @@ pub fn why_not(state: &State, id: SessionId, now: UtcMs, after_ms: i64) -> Optio
     // Not quiet, done, asking, waiting, failed or working: nothing the user would miss.
     if display_state(s, now).0 != DisplayState::Idle {
         return Some("not idle");
+    }
+    // Sleep closes the tab, and a Codex session can't be resumed yet. Slice 2 removes this
+    // and the filter in `deadline` with Codex's resume.
+    if s.agent_kind == AgentKind::Codex {
+        return Some("can't be resumed yet");
     }
     if in_an_ask(state, id) {
         return Some("in an ask");
@@ -97,6 +104,7 @@ pub(crate) fn deadline(state: &State, now: UtcMs) -> Option<UtcMs> {
         .sessions()
         .filter(|s| {
             s.archived_at.is_none()
+                && s.agent_kind != AgentKind::Codex
                 && s.lifecycle == Lifecycle::Live
                 && s.location == Location::Here
         })

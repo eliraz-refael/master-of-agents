@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use jiff::tz::TimeZone;
-use moa_agents::claude;
 use moa_core::central::wire::AcpCmd;
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{Input, Publish, TimerKey, TmuxToken};
@@ -565,7 +564,7 @@ impl Drainer {
             .filter_map(|line| {
                 let envelope = serde_json::from_str::<HookLine>(line)
                     .ok()
-                    .and_then(|l| claude::normalize(&l, &claude::last_assistant_text));
+                    .and_then(|l| moa_agents::normalize(&l));
                 if envelope.is_none() {
                     unreadable += 1;
                 }

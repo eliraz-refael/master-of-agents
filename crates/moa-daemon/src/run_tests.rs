@@ -344,10 +344,9 @@ fn the_daemons_program_is_the_path_it_was_run_as() {
     }
 }
 
-/// H16: a Claude account without a launcher gets the `claude` on `PATH`; one with a
-/// launcher keeps it, and a Codex account is left alone.
-#[test]
-fn load_config_fills_launchers_from_path() {
+/// A temp folder holding a `bin` of empty executables named `names`: never run, only found.
+/// The folder goes when the first of the pair is dropped.
+fn bin_with(names: &[&str]) -> (tempfile::TempDir, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::Builder::new()
         .prefix("moa")
@@ -355,10 +354,31 @@ fn load_config_fills_launchers_from_path() {
         .unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    // Never run: only found.
+    for name in names {
+        let file = bin.join(name);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    (dir, bin)
+}
+
+fn config_of(text: &str) -> Config {
+    Config::parse(text, Path::new("/h")).unwrap()
+}
+
+/// The launcher `config` gives account `name`.
+fn launcher(config: &Config, name: &str) -> Option<PathBuf> {
+    config.accounts[&moa_core::config::AccountName::parse(name).unwrap()]
+        .launcher
+        .clone()
+}
+
+/// H16: a Claude account without a launcher gets the `claude` on `PATH`; one with a
+/// launcher keeps it, and a Codex account is left alone.
+#[test]
+fn load_config_fills_launchers_from_path() {
+    let (_dir, bin) = bin_with(&["claude"]);
     let claude = bin.join("claude");
-    std::fs::write(&claude, "").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
     let text = r#"
 [accounts.acct-a]
 kind = "claude"
@@ -371,12 +391,7 @@ launcher = "/opt/claude"
 kind = "codex"
 store = "~/.codex-x"
 "#;
-    let parsed = || Config::parse(text, Path::new("/h")).unwrap();
-    let launcher = |c: &Config, a: &str| {
-        c.accounts[&moa_core::config::AccountName::parse(a).unwrap()]
-            .launcher
-            .clone()
-    };
+    let parsed = || config_of(text);
     let mut config = parsed();
     let path = std::env::join_paths(["/nonexistent".into(), bin.clone()]).unwrap();
     fill_launchers(&mut config, Some(&path));
@@ -392,6 +407,30 @@ store = "~/.codex-x"
     assert_eq!(launcher(&config, "acct-a"), None);
     fill_launchers(&mut config, None);
     assert_eq!(launcher(&config, "acct-a"), None);
+}
+
+/// A Codex account without a launcher gets the `codex` on `PATH`, as the Claude accounts get
+/// the `claude`, each looked for once.
+#[test]
+fn a_codex_account_finds_codex_on_the_path() {
+    let (_dir, bin) = bin_with(&["claude", "codex"]);
+    let text = r#"
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+[accounts.acct-b]
+kind = "claude"
+store = "~/.claude-b"
+[accounts.acct-x]
+kind = "codex"
+store = "~/.codex-x"
+"#;
+    let mut config = config_of(text);
+    let path = std::env::join_paths(["/nonexistent".into(), bin.clone()]).unwrap();
+    fill_launchers(&mut config, Some(&path));
+    assert_eq!(launcher(&config, "acct-x"), Some(bin.join("codex")));
+    assert_eq!(launcher(&config, "acct-a"), Some(bin.join("claude")));
+    assert_eq!(launcher(&config, "acct-b"), Some(bin.join("claude")));
 }
 
 /// The brain's folder is checked like the other private folders: a link in its place stops

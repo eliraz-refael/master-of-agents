@@ -7,9 +7,13 @@ use serde_json::json;
 
 use super::wire::AdapterSpec;
 use crate::config::AccountName;
+use crate::model::AgentKind;
 use crate::op::OpError;
 use crate::ops::launch::{CONFIG_DIR_MODE, launcher_of, store_var};
 use crate::state::State;
+
+/// What moa says of a Codex account as its own agent's.
+pub const MOA_ON_CLAUDE: &str = "moa's agent runs on Claude accounts for now";
 
 /// What moa's agent may run without asking, besides reading the brain's folders.
 const ALLOWED: [&str; 7] = [
@@ -77,13 +81,16 @@ pub fn spec(state: &State) -> Result<(AccountName, AdapterSpec), OpError> {
 }
 
 /// How to start moa's agent on account `name`: refused when moa.toml doesn't have it, or it
-/// has no launcher or program for moa's agent.
+/// isn't a Claude account ([`MOA_ON_CLAUDE`]), or has no launcher or program for moa's agent.
 pub fn spec_on(state: &State, name: &AccountName) -> Result<AdapterSpec, OpError> {
     let brain = state.brain();
     let config = state.config();
     let deps = state.deps();
     let ours = config.brain(brain).unwrap_or_default();
     let acct = config.accounts.get(name).ok_or_else(|| no_account(state))?;
+    if acct.kind != AgentKind::Claude {
+        return Err(OpError(MOA_ON_CLAUDE.into()));
+    }
     let launcher = launcher_of(name.as_str(), acct)?;
     let program = acct
         .acp
