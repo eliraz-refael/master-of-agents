@@ -7,7 +7,6 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use moa_platform::ensure_private_dir;
 use moa_testkit::{FakeStep, StubStep, TempBrain, Terminal, wait_for, write_stub_script};
@@ -103,9 +102,7 @@ impl Cockpit {
 
     /// The rows of `query`, as `moa sql` prints them, less its header.
     fn sql(&self, query: &str) -> Vec<String> {
-        let o = run(&self.tb, &["sql", query], &[]);
-        assert!(o.status.success(), "{}{}", out(&o), err(&o));
-        out(&o).lines().skip(1).map(str::to_string).collect()
+        sql(&self.tb, query)
     }
 
     /// Waits until `pane` shows each of `texts`.
@@ -177,41 +174,6 @@ fn ages_as_now(text: &str) -> String {
         .join("\n")
 }
 
-/// `moactl args…`, run from the session's tab ([`FakeStep::Run`]). The tab's `PATH` is the
-/// user's, which has no `moactl` here, so it is named by its full path.
-fn moactl_step(tb: &TempBrain, args: &[&str]) -> FakeStep {
-    let mut argv = vec![moactl(tb).display().to_string()];
-    argv.extend(args.iter().map(|a| a.to_string()));
-    FakeStep::Run { argv }
-}
-
-/// Waits for the gate `file` in the agent's folder ([`FakeStep::Wait`]).
-fn gate(file: &str) -> FakeStep {
-    FakeStep::Wait { file: file.into() }
-}
-
-/// Opens the gate `file` in `dir`.
-fn open_gate(dir: &Path, file: &str) {
-    std::fs::write(dir.join(file), "").expect("open the gate");
-}
-
-/// What `moactl` printed and how it exited, for each `Run` of the agent in `dir`, in order:
-/// whole lines only, so a line still being written isn't read.
-fn runs(dir: &Path) -> Vec<Value> {
-    let text = std::fs::read_to_string(dir.join(".fake-claude.run")).unwrap_or_default();
-    text.split_inclusive('\n')
-        .filter_map(|l| l.strip_suffix('\n'))
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l:?}: {e}")))
-        .collect()
-}
-
-/// The `n`th (from 0) `Run` of the agent in `dir`, once it is done.
-#[track_caller]
-fn ran(dir: &Path, n: usize) -> Value {
-    let done = wait_for(SHOWS, || runs(dir).get(n).cloned());
-    done.unwrap_or_else(|| panic!("run {n} in {} never ended: {:?}", dir.display(), runs(dir)))
-}
-
 /// The roadmap's "done when": Kite asks Harbor and prints Harbor's answer; Harbor asks moa,
 /// the console shows the ask's card, then moa's answer, which Harbor prints. None of it
 /// launches anything.
@@ -256,7 +218,7 @@ fn two_sessions_and_moa_exchange_asks() {
             "exit 0",
         ],
     );
-    let asked = ran(&kite.dir, 0);
+    let asked = ran(&kite.dir, CLAUDE_RUN_RECORD, 0);
     assert_eq!(asked["code"], 0, "{asked}");
     assert_eq!(asked["stdout"], format!("{RENEWED}\n"), "{asked}");
     assert_eq!(
@@ -295,7 +257,7 @@ fn two_sessions_and_moa_exchange_asks() {
     assert!(card_at < prompt_at, "{card_at} {prompt_at}");
     assert!(prompt_at < c.feed_id("moa", MOA_SAYS), "{prompt_at}");
     c.printed(&harbor.pane, &[MOA_SAYS, "exit 0"]);
-    let asked = ran(&harbor.dir, 0);
+    let asked = ran(&harbor.dir, CLAUDE_RUN_RECORD, 0);
     assert_eq!(asked["code"], 0, "{asked}");
     assert_eq!(asked["stdout"], format!("{MOA_SAYS}\n"), "{asked}");
     assert_eq!(
@@ -356,7 +318,7 @@ fn peers_and_asks_read_well() {
         ],
     );
     // moa's agent hasn't started: nothing asked it anything yet, so it is `off`.
-    let peers = ran(&kite.dir, 1);
+    let peers = ran(&kite.dir, CLAUDE_RUN_RECORD, 1);
     assert_eq!(peers["code"], 0, "{peers}");
     assert_eq!(
         ages_as_now(peers["stdout"].as_str().unwrap_or_default()),
@@ -367,7 +329,7 @@ fn peers_and_asks_read_well() {
         "{peers}"
     );
 
-    let asks = ran(&kite.dir, 2);
+    let asks = ran(&kite.dir, CLAUDE_RUN_RECORD, 2);
     assert_eq!(asks["code"], 0, "{asks}");
     assert_eq!(
         ages_as_now(asks["stdout"].as_str().unwrap_or_default()),
@@ -375,7 +337,7 @@ fn peers_and_asks_read_well() {
         "{asks}"
     );
 
-    let json = ran(&kite.dir, 3);
+    let json = ran(&kite.dir, CLAUDE_RUN_RECORD, 3);
     let rows: Value = serde_json::from_str(json["stdout"].as_str().unwrap()).unwrap();
     let rows = rows.as_array().unwrap_or_else(|| panic!("{json}"));
     let labels: Vec<&Value> = rows.iter().map(|r| &r["label"]).collect();

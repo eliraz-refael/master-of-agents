@@ -908,6 +908,58 @@ pub fn moactl_ok(tb: &TempBrain, term: &Terminal, args: &[&str]) -> String {
     out(&o)
 }
 
+/// The record of what `fake-claude`'s `Run` steps ran, in the agent's folder.
+pub const CLAUDE_RUN_RECORD: &str = ".fake-claude.run";
+
+/// `moactl args…`, run from the session's tab ([`FakeStep::Run`]). The tab's `PATH` is the
+/// user's, which has no `moactl` here, so it is named by its full path.
+pub fn moactl_step(tb: &TempBrain, args: &[&str]) -> FakeStep {
+    let mut argv = vec![moactl(tb).display().to_string()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    FakeStep::Run { argv }
+}
+
+/// Waits for the gate `file` in the agent's folder ([`FakeStep::Wait`]).
+pub fn gate(file: &str) -> FakeStep {
+    FakeStep::Wait { file: file.into() }
+}
+
+/// Opens the gate `file` in `dir`.
+pub fn open_gate(dir: &Path, file: &str) {
+    std::fs::write(dir.join(file), "").expect("open the gate");
+}
+
+/// What a command a script ran printed and how it exited, for each `Run` of the agent in
+/// `dir` whose record file is `record` ([`CLAUDE_RUN_RECORD`], [`moa_testkit::FAKE_CODEX_RUN`]),
+/// in order: whole lines only, so a line still being written isn't read.
+pub fn runs(dir: &Path, record: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir.join(record)).unwrap_or_default();
+    text.split_inclusive('\n')
+        .filter_map(|l| l.strip_suffix('\n'))
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l:?}: {e}")))
+        .collect()
+}
+
+/// The `n`th (from 0) `Run` recorded in `record` of the agent in `dir`, once it is done.
+#[track_caller]
+pub fn ran(dir: &Path, record: &str, n: usize) -> Value {
+    let done = wait_for(SHOWS, || runs(dir, record).get(n).cloned());
+    done.unwrap_or_else(|| {
+        panic!(
+            "run {n} in {} never ended: {:?}",
+            dir.display(),
+            runs(dir, record)
+        )
+    })
+}
+
+/// The rows of `query`, as `moa sql` prints them, less its header.
+pub fn sql(tb: &TempBrain, query: &str) -> Vec<String> {
+    let o = run(tb, &["sql", query], &[]);
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    out(&o).lines().skip(1).map(str::to_string).collect()
+}
+
 /// A session `moactl open` started, and where.
 pub struct Opened {
     pub id: String,
@@ -944,15 +996,21 @@ pub fn open_session(
         group,
         &[start_hook(), FakeStep::Hang],
     );
-    let started = wait_for(SHOWS, || {
+    started(tb, term, &opened, title);
+    opened
+}
+
+/// Waits until moa has `opened`'s start hook.
+#[track_caller]
+pub fn started(tb: &TempBrain, term: &Terminal, opened: &Opened, title: &str) {
+    let seen = wait_for(SHOWS, || {
         (events(tb, &opened.id, "session.started") > 0).then_some(())
     });
     assert!(
-        started.is_some(),
+        seen.is_some(),
         "{title}'s start hook never came\n{}",
         what_happened(tb, term)
     );
-    opened
 }
 
 /// How many `events` rows of `kind` session `id` has, read as `moa sql` reads them.
@@ -974,6 +1032,20 @@ pub fn open_session_with(
     group: Option<&str>,
     steps: &[FakeStep],
 ) -> Opened {
+    open_session_account(tb, term, name, title, group, None, steps)
+}
+
+/// [`open_session_with`] under `account` when given, else the brain's default.
+#[track_caller]
+pub fn open_session_account(
+    tb: &TempBrain,
+    term: &Terminal,
+    name: &str,
+    title: &str,
+    group: Option<&str>,
+    account: Option<&str>,
+    steps: &[FakeStep],
+) -> Opened {
     let dir = tb.root().join("work").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     write_script(&dir, steps);
@@ -981,6 +1053,9 @@ pub fn open_session_with(
     let mut args = vec!["--json", "open", "--bg", &path, "--title", title];
     if let Some(group) = group {
         args.extend(["--group", group]);
+    }
+    if let Some(account) = account {
+        args.extend(["--account", account]);
     }
     let data: Value = serde_json::from_str(&moactl_ok(tb, term, &args)).unwrap();
     let id = data["id"].as_str().unwrap_or_else(|| panic!("{data}"));

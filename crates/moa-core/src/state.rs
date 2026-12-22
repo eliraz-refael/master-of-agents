@@ -140,6 +140,9 @@ pub struct CallerInfo {
     pub moa_session: Option<String>,
     pub claude_session: Option<String>,
     pub cwd: Option<PathBuf>,
+    /// The conversation id Codex puts in `CODEX_THREAD_ID`.
+    #[serde(default)]
+    pub codex_thread: Option<String>,
 }
 
 const OUTSIDE_MOA: &str = "an agent outside moa";
@@ -1031,8 +1034,8 @@ impl State {
         }
     }
 
-    /// Finds who is asking: moa, a known session (by moa id, then by conversation), or an
-    /// unknown agent named by its folder.
+    /// Finds who is asking: moa, a known session (by moa id, then by Claude conversation, then by
+    /// Codex thread), or an unknown agent named by its folder.
     pub fn caller(&self, c: &CallerInfo) -> Caller {
         if c.moa_session.as_deref() == Some("moa") {
             return Caller::Moa;
@@ -1050,6 +1053,13 @@ impl State {
             .claude_session
             .as_deref()
             .and_then(|s| self.conversations.values().find(|v| v.conversation_id == s))
+        {
+            return known(conv.session_id);
+        }
+        if let Some(conv) = c
+            .codex_thread
+            .as_deref()
+            .and_then(|t| self.conversation_of_agent(crate::model::AgentKind::Codex, t))
         {
             return known(conv.session_id);
         }

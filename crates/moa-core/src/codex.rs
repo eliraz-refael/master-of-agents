@@ -7,7 +7,7 @@ use crate::config::AccountName;
 use crate::core::{Tx, fold_in, post_commit};
 use crate::effect::{Effect, TimerKey, rearm};
 use crate::hook::{HookEnvelope, HookKind, StartSource};
-use crate::model::{Activity, AgentKind, Lifecycle, Session, SessionId, Trust};
+use crate::model::{Activity, AgentKind, Lifecycle, PaneBinding, Session, SessionId, Trust};
 use crate::state::State;
 use crate::worktree::main_checkout;
 use crate::{Now, UtcMs};
@@ -18,6 +18,36 @@ pub const NOT_STARTED: &str = "not started yet";
 /// The `-c` setting a resume carries: Codex runs in the folder the session has, not in one
 /// it picks from the conversation.
 pub const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
+
+/// moa's own rules file for a Codex account: one `prefix_rule` for each of `moactl`'s peer
+/// verbs, so a Codex agent in a moa tab runs them outside its sandbox without an approval.
+pub const MOA_RULES: &str = "\
+# moa's own rules: they let a Codex agent in a moa tab message its peers without an
+# approval each time. moa rewrites this file when its text changes; yours is default.rules.
+prefix_rule(pattern=[\"moactl\", \"peers\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"ask\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"asks\"], decision=\"allow\")
+prefix_rule(pattern=[\"moactl\", \"reply\"], decision=\"allow\")
+";
+
+/// Where moa's rules file is in the account whose store folder is `store`.
+pub fn rules_file(store: &Path) -> PathBuf {
+    store.join("rules").join("moa.rules")
+}
+
+/// The write that puts [`MOA_RULES`] in `store`, before the Codex launch that needs it; `None`
+/// when the file already holds exactly that. A read that fails counts as a file that differs.
+pub(crate) fn rules_write(state: &State, store: &Path) -> Option<Effect> {
+    let path = rules_file(store);
+    match (state.deps().read_text)(&path) {
+        Ok(Some(text)) if text == MOA_RULES => None,
+        _ => Some(Effect::WriteFile {
+            path,
+            text: MOA_RULES.to_string(),
+            req: None,
+        }),
+    }
+}
 
 /// What an Esc'd turn shows.
 pub const INTERRUPTED: &str = "interrupted";
@@ -236,6 +266,22 @@ pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
     codex && (interrupted || trusted || not_started)
 }
 
+/// Whether Codex session `s`, in its tab `b`, sits at its prompt, so text pasted there is a
+/// prompt: moa started the tab (`tracked`, so its hooks reach moa) and it is `Idle` (a failed
+/// request is not a turn's end for Codex), and either its last turn was interrupted since the
+/// binding, or a turn has ended in this tab since it was bound and no new conversation has
+/// started since. A turn's end always sets a why, a new conversation's start clears it, and a
+/// resume or an open sets [`NOT_STARTED`], so an event that changes nothing (a compaction's
+/// start, a need cleared) leaves the answer as it was. Read from the saved row and binding
+/// alone.
+pub(crate) fn at_prompt(s: &Session, b: &PaneBinding) -> bool {
+    let since_bound = |t: Option<UtcMs>| t.is_some_and(|t| t >= b.bound_at);
+    let why = s.activity_why.as_deref();
+    let interrupted = why == Some(INTERRUPTED) && since_bound(s.activity_at);
+    let ended = why.is_some_and(|w| w != NOT_STARTED) && since_bound(s.last_turn_end_at);
+    b.tracked && s.activity == Activity::Idle && (interrupted || ended)
+}
+
 /// Whether `s` shows the trust need: a live Codex session that waits on Codex's question.
 fn shows_trust_need(s: &Session) -> bool {
     s.agent_kind == AgentKind::Codex
@@ -329,6 +375,36 @@ mod tests {
     use crate::hooks::event_of;
     use crate::live::tests::session;
     use crate::state::EventWhat;
+
+    #[test]
+    fn moas_rules_allow_the_peer_verbs_the_note_names() {
+        let verbs: Vec<&str> = MOA_RULES
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                l.strip_prefix("prefix_rule(pattern=[\"moactl\", \"")
+                    .and_then(|r| r.strip_suffix("\"], decision=\"allow\")"))
+                    .unwrap_or_else(|| panic!("not a rule or a comment: {l}"))
+            })
+            .collect();
+        assert_eq!(verbs, ["peers", "ask", "asks", "reply"]);
+        assert!(MOA_RULES.ends_with(")\n") && !MOA_RULES.ends_with("\n\n"));
+        for v in verbs {
+            let named = crate::peers::CODEX_PEERS_NOTE;
+            assert!(
+                named.contains(&format!("`moactl {v}`")) || named.contains(&format!("`{v}`")),
+                "the Codex note doesn't name {v}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rules_file_is_in_the_stores_rules_folder() {
+        assert_eq!(
+            rules_file(Path::new("/h/.codex-c")),
+            Path::new("/h/.codex-c/rules/moa.rules")
+        );
+    }
 
     #[test]
     fn a_session_coming_back_live_not_started_is_still_announced() {

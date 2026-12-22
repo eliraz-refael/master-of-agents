@@ -157,6 +157,14 @@ pub fn send_on(b: &TypicalBrain, st: &mut State, conn: u64, req: u64, op: Op) ->
     )
 }
 
+/// The report rows `fx` saves.
+pub fn reports(fx: &[Effect]) -> Vec<&Change> {
+    changes(fx)
+        .into_iter()
+        .filter(|c| matches!(c, Change::Report(_)))
+        .collect()
+}
+
 pub fn changes(fx: &[Effect]) -> Vec<&Change> {
     fx.iter()
         .filter_map(|e| match e {

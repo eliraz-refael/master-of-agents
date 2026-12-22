@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use moa_core::change::Change;
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{Effect, Input, RefuseWrites, TimerKey, TmuxIn, TmuxToken, handle_checked};
-use moa_core::hook::HookKind;
+use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::model::{
     Activity, AgentKind, Ask, AskId, AskStatus, AskTarget, Conversation, ConversationReason,
     Lifecycle, Location, PaneBinding, Session, SessionId,
@@ -19,6 +19,7 @@ use moa_core::tmux::cmd::Cmd;
 use moa_core::tmux::ids::ClientName;
 use moa_core::{Now, UtcMs};
 
+use super::codex::as_codex;
 use super::{envelope, generation, timers};
 
 pub const HOME: &str = "/tmp/moa-asks-test/home";
@@ -174,6 +175,48 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// [`TOML`] with a Claude account and a Codex one (`acct-c`).
+pub fn codex_toml() -> String {
+    format!(
+        r#"{TOML}
+[accounts.acct-a]
+kind = "claude"
+store = "~/.claude-a"
+launcher = "/opt/claude"
+
+[accounts.acct-c]
+kind = "codex"
+store = "~/.codex-c"
+launcher = "/opt/codex"
+"#
+    )
+}
+
+/// [`snapshot`] with Kite a Codex session (`%1`, tracked, bound at 1) that is not started
+/// yet, with no conversation: nothing has been heard from it.
+pub fn codex_snapshot() -> Snapshot {
+    let mut snap = snapshot();
+    let kite = &mut snap.sessions[0];
+    kite.agent_kind = AgentKind::Codex;
+    kite.account = Some("acct-c".into());
+    kite.activity_at = None;
+    kite.activity_why = Some(moa_core::codex::NOT_STARTED.into());
+    kite.last_seen_at = None;
+    snap.conversations.retain(|c| c.session_id != sid(KITE));
+    snap
+}
+
+/// [`codex_snapshot`] with Kite's last event a turn's end, a minute before T0, after its
+/// binding: it sits at its prompt.
+pub fn codex_after_a_turn() -> Snapshot {
+    let mut snap = codex_snapshot();
+    let kite = &mut snap.sessions[0];
+    kite.activity_at = Some(UtcMs(T0 - MIN));
+    kite.last_turn_end_at = Some(UtcMs(T0 - MIN));
+    kite.activity_why = Some("Done.".into());
+    snap
+}
+
 pub struct Rig {
     pub st: State,
     pub req: u64,
@@ -271,11 +314,63 @@ impl Rig {
     pub fn hook(&mut self, ms: i64, who: &str, kind: HookKind) -> Vec<Effect> {
         self.seq += 1;
         let envelope = envelope(who, conversation_of(who), UtcMs(ms), self.seq, kind);
+        self.deliver(ms, envelope)
+    }
+
+    /// [`Rig::hook`] from Codex session `who`, under `acct-c`'s store.
+    pub fn codex_hook(&mut self, ms: i64, who: &str, kind: HookKind) -> Vec<Effect> {
+        self.seq += 1;
+        let mut envelope = envelope(who, conversation_of(who), UtcMs(ms), self.seq, kind);
+        as_codex(&mut envelope, HOME);
+        self.deliver(ms, envelope)
+    }
+
+    fn deliver(&mut self, ms: i64, envelope: HookEnvelope) -> Vec<Effect> {
         let input = Input::Hook {
             reply: None,
             envelope,
         };
         handle_checked(&mut self.st, input, now(ms))
+    }
+
+    /// Codex session `who`'s turn `turn` starts at `ms`.
+    pub fn codex_prompted(&mut self, ms: i64, who: &str, turn: &str) -> Vec<Effect> {
+        self.codex_prompted_with(ms, who, turn, "Go on.")
+    }
+
+    /// [`Rig::codex_prompted`] with the prompt `prompt`.
+    pub fn codex_prompted_with(
+        &mut self,
+        ms: i64,
+        who: &str,
+        turn: &str,
+        prompt: &str,
+    ) -> Vec<Effect> {
+        let kind = HookKind::Prompted {
+            turn: turn.into(),
+            prompt: prompt.into(),
+        };
+        self.codex_hook(ms, who, kind)
+    }
+
+    /// Codex session `who`'s turn ends at `ms`.
+    pub fn codex_stopped(&mut self, ms: i64, who: &str) -> Vec<Effect> {
+        self.codex_stopped_with(ms, who, "Done.")
+    }
+
+    /// [`Rig::codex_stopped`] with the last message `message`.
+    pub fn codex_stopped_with(&mut self, ms: i64, who: &str, message: &str) -> Vec<Effect> {
+        let kind = HookKind::TurnEnded {
+            last_message: message.into(),
+        };
+        self.codex_hook(ms, who, kind)
+    }
+
+    /// [`Rig::linked`] for a Codex rig: its accounts in the config.
+    pub fn codex_linked(snapshot: Snapshot) -> Rig {
+        let (mut r, _) = Rig::started_with(snapshot, &codex_toml(), T0);
+        r.link_up(T0);
+        r
     }
 
     /// Session `who`'s turn starts at `ms` with `prompt`.

@@ -1,7 +1,6 @@
 //! A Codex session in the core: its first event binds its conversation, any later start
-//! rotates it, an end is history only, its store defaults to `~/.codex`, it is never free for
-//! an ask or a send, and moa puts an idle one to sleep as it does a Claude one. The sessions
-//! are loaded from a snapshot.
+//! rotates it, an end is history only, its store defaults to `~/.codex`, and moa puts an idle
+//! one to sleep as it does a Claude one. The sessions are loaded from a snapshot.
 
 mod common;
 
@@ -11,13 +10,14 @@ use moa_core::effect::{Effect, Input, LogLevel, TimerKey, TmuxIn, handle_checked
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
 use moa_core::model::{
-    Activity, AgentKind, AskStatus, AskTarget, Conversation, ConversationReason, Lifecycle,
-    Location, PaneBinding, Session, SessionId,
+    Activity, AgentKind, Conversation, ConversationReason, Lifecycle, Location, PaneBinding,
+    Session, SessionId,
 };
 use moa_core::op::{ConnId, Op, ReqId};
 use moa_core::state::{Deps, EventWhat, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
+use serde_json::Value;
 
 use common::codex::codex_hook;
 use common::*;
@@ -409,46 +409,6 @@ fn a_codex_event_under_a_claude_slot_is_dropped() {
     );
 }
 
-#[test]
-fn a_codex_session_takes_no_ask_or_send_yet() {
-    let (b, mut st, x) = codex_brain();
-    go(
-        &b,
-        &mut st,
-        1000,
-        codex_hook(&b, x, C1, 1, 1000, turn_ended()),
-    );
-    assert!(!st.is_free(x));
-
-    let ask = Op::Ask {
-        to: X.into(),
-        text: "How is it going?".into(),
-        timeout_s: 60,
-    };
-    let input = Input::Client {
-        conn: ConnId(1),
-        req: ReqId(1),
-        caller: asks::moa(),
-        op: ask,
-    };
-    let fx = handle_checked(&mut st, input, b.now());
-    assert!(asks::typed(&fx).is_empty(), "{fx:?}");
-    let rows: Vec<_> = st
-        .asks()
-        .filter(|a| a.to_session == Some(AskTarget::Session(x)))
-        .collect();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, AskStatus::Pending);
-
-    let op = Op::Send {
-        session: X.into(),
-        text: "Carry on.".into(),
-        task: None,
-    };
-    let fx = send(&b, &mut st, 2, op);
-    assert!(asks::typed(&fx).is_empty(), "{fx:?}");
-}
-
 /// moa's own timer sleeps an idle Codex session as it does a Claude one: live, idle, heard
 /// from after its bind, off screen and past the threshold.
 #[test]
@@ -505,14 +465,60 @@ fn timers_armed(fx: &[Effect]) -> Vec<&Effect> {
         .collect()
 }
 
-#[test]
-fn a_codex_start_gets_no_peers_note_yet() {
-    let (b, mut st, x) = codex_brain();
-    let mut input = codex_hook(&b, x, C1, 1, 1000, start(StartSource::Startup));
+/// The answer to a Codex start under `conv`, sent as a request.
+fn start_answer(b: &TypicalBrain, st: &mut State, x: SessionId, conv: &str, n: u32) -> Value {
+    let mut input = codex_hook(
+        b,
+        x,
+        conv,
+        n,
+        1000 * i64::from(n),
+        start(StartSource::Startup),
+    );
     if let Input::Hook { reply, .. } = &mut input {
         *reply = Some((ConnId(5), ReqId(7)));
     }
-    let fx = go(&b, &mut st, 1000, input);
+    let fx = go(b, st, 1000 * i64::from(n), input);
+    let replies = replies(&fx);
+    let [(_, Ok(done))] = &replies[..] else {
+        panic!("one answer: {fx:?}");
+    };
+    done.data.clone()
+}
+
+#[test]
+fn a_codex_start_gets_the_codex_note() {
+    let (b, mut st, x) = codex_brain();
+    assert_eq!(
+        start_answer(&b, &mut st, x, C1, 1),
+        serde_json::json!({ "context": moa_core::peers::CODEX_PEERS_NOTE })
+    );
+}
+
+#[test]
+fn every_codex_start_gets_the_note() {
+    let (b, mut st, x) = codex_brain();
+    for (n, conv) in [(1, C1), (2, C2)] {
+        assert_eq!(
+            start_answer(&b, &mut st, x, conv, n),
+            serde_json::json!({ "context": moa_core::peers::CODEX_PEERS_NOTE }),
+            "{conv}"
+        );
+    }
+}
+
+/// A Codex start that carries no `MOA_SESSION` (the agent was not launched by moa) is
+/// resolved to its session by its conversation, and gets no note.
+#[test]
+fn an_adopted_codex_start_gets_no_note() {
+    let (b, mut st, x) = codex_brain();
+    start_answer(&b, &mut st, x, C1, 1);
+    let mut input = codex_hook(&b, x, C1, 2, 2000, start(StartSource::Startup));
+    if let Input::Hook { reply, envelope } = &mut input {
+        envelope.slot = None;
+        *reply = Some((ConnId(5), ReqId(7)));
+    }
+    let fx = go(&b, &mut st, 2000, input);
     let replies = replies(&fx);
     let [(_, Ok(done))] = &replies[..] else {
         panic!("one answer: {fx:?}");

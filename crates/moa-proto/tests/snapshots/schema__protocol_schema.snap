@@ -133,6 +133,14 @@ expression: all
               "string",
               "null"
             ]
+          },
+          "codex_thread": {
+            "description": "The conversation id Codex puts in `CODEX_THREAD_ID`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         }
       },

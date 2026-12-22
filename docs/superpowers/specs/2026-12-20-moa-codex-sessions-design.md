@@ -488,7 +488,7 @@ a rule for that exact command line (S8), and the next ask's text differs.
 
 So moa adds its own rules file to each Codex account's folder (call 21, question 2):
 `<store>/rules/moa.rules`, a file moa owns beside the user's `default.rules`, with one
-`prefix_rule` that allows `moactl`'s peer verbs (`peers`, `ask`, `asks`, `reply`, the ones
+`prefix_rule` for each of `moactl`'s peer verbs (`peers`, `ask`, `asks`, `reply`, the ones
 the note teaches) with `decision = "allow"`, which runs them outside the sandbox without a
 prompt (Q6). moa writes it when it first launches a session on the account, rewrites it only
 when its own text changes, and never touches another file there. The reason: asks exist so
@@ -800,6 +800,14 @@ tab, and resize it; quit with `/quit` and see it asleep.
 
 Where a Codex session is still not like a Claude one, after this design:
 
+- **A Codex moa didn't start takes no ask or send.** It runs without moa's hooks, so moa
+  never sees a turn end in it. `moactl restart` brings it under moa.
+- **An ask to a Codex tab waits for a turn to end there.** A tab just opened or resumed
+  takes none until its first turn is over; an ask whose wait runs out first is dropped
+  (`stayed busy`).
+- **A Codex tab moa had to bind again takes no ask until its next turn ends.** If moa lost a
+  tab's binding and found the tab again, it can't tell that the turn it last heard of ended
+  in this tab.
 - **An in-tab `/resume` makes the tab go silent.** Codex sends no event for the resumed
   conversation, nor for any turn in it, nor at the quit (S16). moa can't notice it: the
   session keeps the last state moa heard, usually finished. The only hint comes if an ask is

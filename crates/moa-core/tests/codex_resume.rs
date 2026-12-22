@@ -20,7 +20,8 @@ use moa_core::tmux::cmd::Cmd;
 
 use common::codex::{
     FLAGS, MOA_EXE, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook,
-    inspect_pids, nothing_runs, open_with, pane_exits, runs,
+    inspect_pids, nothing_runs, open_with, pane_exits, read_rules, rules_hold, rules_written_first,
+    runs,
 };
 use common::rig::*;
 use common::*;
@@ -699,4 +700,12 @@ fn a_restart_moa_lost_leaves_no_resuming_mark_on_the_old_tab() {
     let fx = pane_exits(&mut r, 4);
     asleep_failed(&r, false);
     assert!(activity_rows(&fx).is_empty(), "{fx:?}");
+}
+
+#[test]
+fn a_resume_writes_them_too() {
+    rules_hold(None);
+    let mut r = ready(world(false), |d| d.read_text = read_rules);
+    let fx = launched(&mut r, resume_d(), &[]);
+    rules_written_first(&fx, &r.b.home);
 }

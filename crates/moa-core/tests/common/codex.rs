@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
@@ -95,6 +96,13 @@ pub fn open_with(path: &Path, account: Option<&str>, prompt: Option<&str>) -> Op
     }
 }
 
+/// Makes `envelope` a Codex agent's, under `acct-c`'s store in `home`, with pid 300.
+pub fn as_codex(envelope: &mut HookEnvelope, home: &str) {
+    envelope.agent = AgentKind::Codex;
+    envelope.store_dir = Some(format!("{home}/.codex-c"));
+    envelope.pid = 300;
+}
+
 /// A hook from Codex session `session`, in conversation `conv`, `plus_ms` after the brain's
 /// now, with `store_dir` `<home>/.codex-c` and pid 300.
 pub fn codex_hook(
@@ -107,9 +115,7 @@ pub fn codex_hook(
 ) -> Input {
     let at = UtcMs(b.now().wall.0 + plus_ms);
     let mut envelope: HookEnvelope = envelope(&session.to_string(), conv, at, seq, kind);
-    envelope.agent = AgentKind::Codex;
-    envelope.store_dir = Some(b.home.join(".codex-c").display().to_string());
-    envelope.pid = 300;
+    as_codex(&mut envelope, &b.home.display().to_string());
     Input::Hook {
         reply: None,
         envelope,
@@ -144,6 +150,52 @@ thread_local! {
     static AGENTS: RefCell<BTreeMap<i64, Inspected>> = const { RefCell::new(BTreeMap::new()) };
     /// How many reads there have been.
     static READS: Cell<usize> = const { Cell::new(0) };
+    /// What a read of moa's rules file finds: `Ok(None)` is no file, `Err` a read that fails.
+    static RULES: RefCell<Result<Option<String>, ()>> = const { RefCell::new(Ok(None)) };
+}
+
+/// A `Deps::read_text` that answers what [`rules_hold`] or [`rules_unreadable`] set, whatever
+/// the path.
+pub fn read_rules(_: &Path) -> io::Result<Option<String>> {
+    RULES
+        .with(|f| f.borrow().clone())
+        .map_err(|()| io::Error::other("unreadable"))
+}
+
+/// moa's rules file holds `text` from now on; `None` is no file.
+pub fn rules_hold(text: Option<&str>) {
+    RULES.with(|f| *f.borrow_mut() = Ok(text.map(str::to_string)));
+}
+
+/// A read of moa's rules file fails from now on.
+pub fn rules_unreadable() {
+    RULES.with(|f| *f.borrow_mut() = Err(()));
+}
+
+/// `fx` holds one `WriteFile`, of moa's rules to `<home>/.codex-c/rules/moa.rules`, and it
+/// comes before the launch's `new-window`.
+pub fn rules_written_first(fx: &[Effect], home: &Path) {
+    let wrote = writes(fx);
+    assert_eq!(wrote.len(), 1, "{fx:?}");
+    let (path, text, at) = wrote[0];
+    assert_eq!(path, home.join(".codex-c/rules/moa.rules"));
+    assert_eq!(text, moa_core::codex::MOA_RULES);
+    let window = fx
+        .iter()
+        .position(|e| matches!(e, Effect::Tmux { token: Some(_), .. }))
+        .unwrap();
+    assert!(at < window, "{fx:?}");
+}
+
+/// The `WriteFile`s in `fx`: path, text and place in `fx`.
+pub fn writes(fx: &[Effect]) -> Vec<(&Path, &str, usize)> {
+    fx.iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            Effect::WriteFile { path, text, .. } => Some((path.as_path(), text.as_str(), i)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A `Deps::inspect` that answers what [`runs`] set.

@@ -44,8 +44,11 @@ pub const EARLIER_MAX: usize = 500;
 
 /// The report `env` adds for `session` (the session as the event leaves it), or `None` when
 /// it adds none: the event says nothing to moa (an empty message, a start, a failure, a
-/// need cleared), the turn it ends answers an ask (A7: the asker hears it), or the session is
-/// moa's own agent's, whose folder is `Deps.agent_dir`.
+/// need cleared), the turn it ends leaves the session asking its question (a Codex question
+/// held over the turn's end: its `needs_you` report says it, and is only put back to the
+/// question when a permission need rewrote it, [`held_question`]), the turn it ends answers an
+/// ask (A7: the asker hears it), or the session is moa's own agent's, whose folder is
+/// `Deps.agent_dir`.
 ///
 /// A session has one row of each kind. A turn's message joins the row's turns, the newest
 /// [`TURNS_KEPT`] kept; what a session needs replaces the last. The row keeps its `queued_at`,
@@ -57,6 +60,13 @@ pub(crate) fn queued(
     env: &HookEnvelope,
 ) -> Option<Change> {
     let (kind, text) = match &env.kind {
+        // A Codex question held over a need's clearing or the turn's end: its `needs_you`
+        // report says it, again when a permission need since rewrote the row.
+        HookKind::TurnEnded { .. } | HookKind::NeedsCleared
+            if session.activity == Activity::NeedsAnswer =>
+        {
+            return held_question(state, session, env);
+        }
         HookKind::TurnEnded { .. } if asks::answering(state, session.id).is_some() => {
             return None;
         }
@@ -100,6 +110,23 @@ pub(crate) fn queued(
         },
     };
     Some(Change::Report(row))
+}
+
+/// `session`'s `needs_you` report saying the question the session is back at (its
+/// `activity_why`), when the row is still queued and says something else: a permission need
+/// that came while the question was open replaced its text. `None` when the row says the
+/// question already, or moa has been told and the row is gone: it isn't queued a second time.
+fn held_question(state: &State, session: &Session, env: &HookEnvelope) -> Option<Change> {
+    let old = state.report_of(session.id, ReportKind::NeedsYou)?;
+    let text = cut_marked(session.activity_why.as_deref()?.trim(), LAST_MAX);
+    if text.is_empty() || old.turns.last() == Some(&text) {
+        return None;
+    }
+    Some(Change::Report(Report {
+        last_at: env.at,
+        turns: vec![text],
+        ..old.clone()
+    }))
 }
 
 /// The deletion of `session`'s `needs_you` report once the session (as an applied event

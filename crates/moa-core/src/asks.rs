@@ -31,11 +31,12 @@ use serde_json::{Value, json};
 
 use crate::central;
 use crate::change::Change;
+use crate::codex;
 use crate::core::{Tx, finish_op, fold_in, post_commit};
 use crate::effect::{Effect, LogLevel, TimerKey, rearm};
 use crate::hook::{HookKind, StartSource};
 use crate::live::{display_state, spike_state};
-use crate::model::{Activity, Ask, AskId, AskStatus, AskTarget, Session, SessionId};
+use crate::model::{Ask, AskId, AskStatus, AskTarget, Session, SessionId};
 use crate::op::{ConnId, Done, OpError, ReqId};
 use crate::ops::term::with_tilde;
 use crate::state::{Caller, State, Table};
@@ -948,13 +949,11 @@ fn drop_sends(state: &mut State, now: &Now, fx: &mut Vec<Effect>) {
     fold_in(fx, post_commit(state, tx));
 }
 
-/// Whether session `to` is where a pasted text's Enter goes in as a prompt: idle, or its turn
-/// failed, as its claim found it. At a menu an Enter would answer it, and mid-turn one may
+/// Whether session `to` is where a pasted text's Enter goes in as a prompt: where its claim
+/// found it ([`State::takes_text`]). At a menu an Enter would answer it, and mid-turn one may
 /// still be up (a parallel tool's).
 fn takes_enter(state: &State, to: SessionId) -> bool {
-    state
-        .session(to)
-        .is_some_and(|s| matches!(s.activity, Activity::Idle | Activity::Failed))
+    state.takes_text(to)
 }
 
 /// Every text entered [`ASK_RECEIPT_MS`] ago with no turn started since ends (an open
@@ -1167,9 +1166,11 @@ fn answer(state: &State, id: SessionId, message: &str, at: UtcMs) -> Option<Chan
 /// The asks a hook of session `id`, applied at `at`, moves, as the hook's own commit saves
 /// them ([`ending`]); their requests hear at the end of the input ([`run`]):
 ///
-/// - a turn's start: the ask its marker names is received ([`receipt`]); one received before
-///   whose marker it doesn't hold fails, `<label> moved on before answering` (an interrupt,
-///   then a prompt of the user's);
+/// - a turn's start, or a message steered into a running Codex turn (not a question's
+///   reply, which changes nothing): the ask its marker names is received ([`receipt`]); one
+///   received before whose marker it doesn't hold fails, `<label> moved on before answering`
+///   (an interrupt, then a prompt of the user's);
+/// - a Codex turn interrupted: the ask received fails, `<label>'s turn was interrupted`;
 /// - a turn's end: the ask received is answered ([`answer`]);
 /// - a turn that fails: the ask received fails, `<label>'s turn failed`;
 /// - a new conversation in the tab (`/clear`, a resume, a new agent, a fork): the ask
@@ -1184,11 +1185,17 @@ pub(crate) fn hooked(state: &State, id: SessionId, kind: &HookKind, at: UtcMs) -
     };
     let moved_on = || unanswered(format!("{} moved on before answering", label()));
     let change = match kind {
-        HookKind::TurnStarted { prompt } => match answering(state, id) {
-            Some(a) if marker_ids(prompt).any(|n| n == a.id) => None,
-            Some(_) => moved_on(),
-            None => receipt(state, id, prompt, at),
-        },
+        // A question's reply (Codex) is no message from a peer: it changes no ask.
+        HookKind::Steered { prompt } if prompt == codex::ANSWERED => None,
+        // A message steered into a running Codex turn is read as a turn's start is.
+        HookKind::TurnStarted { prompt } | HookKind::Steered { prompt } => {
+            match answering(state, id) {
+                Some(a) if marker_ids(prompt).any(|n| n == a.id) => None,
+                Some(_) => moved_on(),
+                None => receipt(state, id, prompt, at),
+            }
+        }
+        HookKind::TurnInterrupted => unanswered(format!("{}'s turn was interrupted", label())),
         HookKind::TurnEnded { last_message } => answer(state, id, last_message, at),
         HookKind::TurnFailed { .. } => unanswered(format!("{}'s turn failed", label())),
         HookKind::SessionStarted { source } if *source != StartSource::Compact => moved_on(),

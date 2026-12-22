@@ -11,8 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use moa_testkit::{
-    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_UNKNOWN, FakeStep, fake_claude_named_claude,
-    fake_codex_named_codex, wait_for, write_codex_script, write_script,
+    FAKE_CODEX_FIRST_ID, FAKE_CODEX_LAUNCH, FAKE_CODEX_RUN, FAKE_CODEX_UNKNOWN, FakeStep,
+    fake_claude_named_claude, fake_codex_named_codex, wait_for, write_codex_script,
 };
 use serde_json::{Value, json};
 
@@ -93,17 +93,6 @@ fn tool(event: &str, name: &str) -> FakeStep {
     hook(event, json!({"tool_name": name}))
 }
 
-fn gate(n: u32) -> FakeStep {
-    FakeStep::Wait {
-        file: format!("gate{n}"),
-    }
-}
-
-/// Opens gate `n` of the script in `dir`.
-fn open_gate(dir: &Path, n: u32) {
-    fs::write(dir.join(format!("gate{n}")), "").unwrap();
-}
-
 /// `moactl open --bg <dir> --account acct-c`, with `steps` as fake-codex's script there when
 /// given; the session.
 #[track_caller]
@@ -177,11 +166,11 @@ fn a_codex_session_opens_and_shows_its_true_state() {
         &dir,
         "Lamp",
         Some(&[
-            gate(1),
+            gate("gate1"),
             prompt("tidy the notes"),
-            gate(2),
+            gate("gate2"),
             tool("PermissionRequest", "Bash"),
-            gate(3),
+            gate("gate3"),
             tool("PostToolUse", "Bash"),
             hook("Stop", json!({"last_assistant_message": "All tidy."})),
             FakeStep::Hang,
@@ -214,12 +203,12 @@ fn a_codex_session_opens_and_shows_its_true_state() {
     );
     assert_eq!(launch["moa_session"], s.id.as_str());
 
-    open_gate(&dir, 1);
+    open_gate(&dir, "gate1");
     let row = shows_state(&r, &s.id, "working", Some("tidy the notes"));
     assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
-    open_gate(&dir, 2);
+    open_gate(&dir, "gate2");
     shows_state(&r, &s.id, "waiting", Some("permission: Bash"));
-    open_gate(&dir, 3);
+    open_gate(&dir, "gate3");
     shows_state(&r, &s.id, "done", Some("All tidy."));
 
     // The agent in the tab ends with no SessionEnd: tmux says its pane exited, and the
@@ -310,7 +299,7 @@ fn a_question_outlives_its_turn_and_esc_is_idle() {
                 "Stop",
                 json!({"last_assistant_message": "I sent the poll."}),
             ),
-            gate(1),
+            gate("gate1"),
             prompt("red"),
             tool("PreToolUse", "Bash"),
             hook("Interrupt", json!({})),
@@ -326,7 +315,7 @@ fn a_question_outlives_its_turn_and_esc_is_idle() {
     });
     assert!(ended.is_some(), "the first turn never ended");
     moactl_ok(&r.tb, &r.term, &["focus", &s.id]);
-    open_gate(&dir, 1);
+    open_gate(&dir, "gate1");
     shows_state(&r, &s.id, "idle", Some("interrupted"));
     let n = wait_for(SHOWS, || {
         (events(&r.tb, &s.id, "turn.interrupted") == 1).then_some(())
@@ -340,7 +329,7 @@ fn one_turn_then_gate() -> Vec<FakeStep> {
     vec![
         prompt("tidy the notes"),
         hook("Stop", json!({"last_assistant_message": "All tidy."})),
-        gate(1),
+        gate("gate1"),
         FakeStep::Hang,
     ]
 }
@@ -387,7 +376,7 @@ fn a_codex_session_sleeps_and_comes_back_on_its_conversation() {
     forget_launch(&s.dir);
     write_codex_script(
         &s.dir,
-        &[gate(2), prompt("and the shelves"), FakeStep::Hang],
+        &[gate("gate2"), prompt("and the shelves"), FakeStep::Hang],
     );
     let said = moactl_ok(&r.tb, &r.term, &["resume", &s.id]);
     assert!(said.starts_with("resumed "), "{said}");
@@ -404,7 +393,7 @@ fn a_codex_session_sleeps_and_comes_back_on_its_conversation() {
     assert_eq!(launch["moa_session"], s.id.as_str());
     shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
 
-    open_gate(&s.dir, 2);
+    open_gate(&s.dir, "gate2");
     let row = shows_state(&r, &s.id, "working", Some("and the shelves"));
     assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
     assert_eq!(sessions_on(&r, FAKE_CODEX_FIRST_ID), 1);
@@ -439,7 +428,7 @@ fn a_codex_session_that_never_started_resumes_fresh() {
         &r,
         &dir,
         "Lamp",
-        Some(&[gate(1), prompt("first"), FakeStep::Hang]),
+        Some(&[gate("gate1"), prompt("first"), FakeStep::Hang]),
     );
     shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
     launch_of(&dir);
@@ -454,7 +443,7 @@ fn a_codex_session_that_never_started_resumes_fresh() {
     assert!(argv.contains(&"-C"), "{argv:?}");
     assert_eq!(launch["moa_session"], s.id.as_str());
     shows_state(&r, &s.id, "idle", Some(NOT_STARTED));
-    open_gate(&dir, 1);
+    open_gate(&dir, "gate1");
     shows_state(&r, &s.id, "working", Some("first"));
 }
 
@@ -495,7 +484,7 @@ fn restarted_daemon_keeps(r: &Rig, s: &Opened, before: (&str, Option<&str>), aft
     let row = ls_row(&r.tb, &s.id).unwrap();
     assert_eq!(row["tracked"], true, "{row}");
 
-    open_gate(&s.dir, 1);
+    open_gate(&s.dir, "gate1");
     shows_state(r, &s.id, after.0, Some(after.1));
 }
 
@@ -530,7 +519,7 @@ fn a_codex_not_started_yet_stays_bound_when_moas_daemon_restarts() {
         &r,
         &dir,
         "Lamp",
-        Some(&[gate(1), prompt("first"), FakeStep::Hang]),
+        Some(&[gate("gate1"), prompt("first"), FakeStep::Hang]),
     );
     launch_of(&dir);
     restarted_daemon_keeps(&r, &s, ("idle", Some(NOT_STARTED)), ("working", "first"));
@@ -624,19 +613,7 @@ fn a_codex_tab_killed_with_tmux_goes_to_sleep() {
     let r = codex_rig();
     let codex = opened_and_done(&r, "lantern", &one_turn_then_gate());
 
-    let dir = folder(&r, "kiln");
-    write_script(&dir, &[start_hook(), FakeStep::Hang]);
-    let path = dir.display().to_string();
-    let data: Value = serde_json::from_str(&moactl_ok(
-        &r.tb,
-        &r.term,
-        &["--json", "open", "--bg", &path, "--account", "acct-a"],
-    ))
-    .unwrap();
-    let claude = data["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{data}"))
-        .to_string();
+    let claude = open_claude(&r, "kiln", "Kiln", &[FakeStep::Hang]).id;
     shows_state(&r, &claude, "idle", Some(""));
 
     for id in [&codex.id, &claude] {
@@ -644,4 +621,253 @@ fn a_codex_tab_killed_with_tmux_goes_to_sleep() {
         tmux(&r.tb, &["kill-window", "-t", &pane]);
         shows_state(&r, id, "asleep", Some(""));
     }
+}
+
+/// What a Codex agent says back to an ask or a send, and what the Claude one does.
+const CODEX_SAYS: &str = "The notes are in ~/work/lantern.";
+const KITE_SAYS: &str = "Kite's build is green.";
+const QUESTION: &str = "Where did you put the notes?";
+
+/// `moactl open --bg <root>/work/<name> --account acct-a --title <title>`, its Claude playing
+/// `steps` after its start; once moa has that start.
+#[track_caller]
+fn open_claude(r: &Rig, name: &str, title: &str, steps: &[FakeStep]) -> Opened {
+    let mut all = vec![start_hook()];
+    all.extend_from_slice(steps);
+    let opened = open_session_account(&r.tb, &r.term, name, title, None, Some("acct-a"), &all);
+    started(&r.tb, &r.term, &opened, title);
+    opened
+}
+
+/// A trusted Codex session "Lamp" whose first turn is `prompt` and its end, then `steps`;
+/// once that turn has ended.
+#[track_caller]
+fn codex_after_a_turn(r: &Rig, steps: &[FakeStep]) -> Opened {
+    let mut all = vec![
+        prompt("tidy the notes"),
+        hook("Stop", json!({"last_assistant_message": "All tidy."})),
+    ];
+    all.extend_from_slice(steps);
+    opened_and_done(r, "lantern", &all)
+}
+
+fn answer(reply: &str) -> FakeStep {
+    FakeStep::Answer {
+        reply: reply.into(),
+    }
+}
+
+/// Waits until ask `id` has `status`; its reply.
+#[track_caller]
+fn ask_becomes(r: &Rig, id: u32, status: &str) -> String {
+    let query = format!("SELECT status, coalesce(reply, '') FROM asks WHERE id = {id}");
+    let want = format!("{status}\t");
+    let seen = wait_for(SHOWS, || {
+        let rows = sql(&r.tb, &query);
+        let row = rows.first()?;
+        row.strip_prefix(&want).map(str::to_string)
+    });
+    seen.unwrap_or_else(|| {
+        panic!(
+            "ask {id} never became {status}: {:?}\n{}",
+            sql(&r.tb, &query),
+            what_happened(&r.tb, &r.term)
+        )
+    })
+}
+
+/// A Claude session asks a Codex one that has ended a turn: its tab gets the framed ask, the
+/// reply comes back to the Claude run, and `moactl asks` shows the ask answered.
+#[test]
+fn a_claude_session_asks_a_codex_one_and_hears_back() {
+    let r = codex_rig();
+    let lamp = codex_after_a_turn(&r, &[answer(CODEX_SAYS), FakeStep::Hang]);
+    let kite = open_claude(
+        &r,
+        "kite",
+        "Kite",
+        &[
+            gate("ask"),
+            moactl_step(&r.tb, &["ask", "Lamp", QUESTION, "--timeout", "30"]),
+            moactl_step(&r.tb, &["asks"]),
+        ],
+    );
+    open_gate(&kite.dir, "ask");
+
+    let asked = ran(&kite.dir, CLAUDE_RUN_RECORD, 0);
+    assert_eq!(asked["code"], 0, "{asked}");
+    assert_eq!(asked["stdout"], format!("{CODEX_SAYS}\n"), "{asked}");
+    let listed = ran(&kite.dir, CLAUDE_RUN_RECORD, 1);
+    let text = listed["stdout"].as_str().unwrap_or_default();
+    assert!(text.contains("#1  Kite → Lamp  answered"), "{listed}");
+    assert_eq!(ask_becomes(&r, 1, "answered"), CODEX_SAYS);
+    let prompts = sql(
+        &r.tb,
+        &format!(
+            "SELECT replace(last_prompt, char(10), '⏎') FROM sessions WHERE id = '{}'",
+            lamp.id
+        ),
+    );
+    assert_eq!(
+        prompts,
+        [format!(
+            "[moa · message from Kite · ask #1] {QUESTION}⏎⏎\
+             (Your reply this turn goes back to Kite as the answer.)"
+        )]
+    );
+}
+
+/// A Codex session asks a Claude one: its run file holds the reply, and the ask's row names
+/// the Codex session as the asker.
+#[test]
+fn a_codex_session_asks_a_claude_one_and_hears_back() {
+    let r = codex_rig();
+    let kite = open_claude(&r, "kite", "Kite", &[answer(KITE_SAYS)]);
+    let lamp = codex_after_a_turn(
+        &r,
+        &[
+            gate("gate1"),
+            moactl_step(
+                &r.tb,
+                &["ask", "Kite", "Is the build green?", "--timeout", "30"],
+            ),
+            moactl_step(&r.tb, &["asks"]),
+            FakeStep::Hang,
+        ],
+    );
+    open_gate(&lamp.dir, "gate1");
+
+    let asked = ran(&lamp.dir, FAKE_CODEX_RUN, 0);
+    assert_eq!(asked["code"], 0, "{asked}");
+    assert_eq!(asked["stdout"], format!("{KITE_SAYS}\n"), "{asked}");
+    let listed = ran(&lamp.dir, FAKE_CODEX_RUN, 1);
+    let text = listed["stdout"].as_str().unwrap_or_default();
+    assert!(text.contains("#1  Lamp → Kite  answered"), "{listed}");
+    assert_eq!(
+        sql(
+            &r.tb,
+            "SELECT from_session, from_name, to_session, status FROM asks"
+        ),
+        [format!("{}\tLamp\t{}\tanswered", lamp.id, kite.id)]
+    );
+}
+
+/// A Codex tab that has ended no turn gets nothing pasted: the ask stays pending, the tab
+/// shows no ask, until a turn ends; then it is answered.
+#[test]
+fn an_ask_waits_until_the_codex_tab_ends_a_turn() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    trust(&r, &dir);
+    let lamp = open_codex(
+        &r,
+        &dir,
+        "Lamp",
+        Some(&[
+            gate("gate1"),
+            prompt("get going"),
+            hook("Stop", json!({"last_assistant_message": "Going."})),
+            answer(CODEX_SAYS),
+            FakeStep::Hang,
+        ]),
+    );
+    shows_state(&r, &lamp.id, "idle", Some(NOT_STARTED));
+    let kite = open_claude(
+        &r,
+        "kite",
+        "Kite",
+        &[
+            gate("ask"),
+            moactl_step(&r.tb, &["ask", "Lamp", QUESTION, "--timeout", "30"]),
+        ],
+    );
+    let moss = open_claude(
+        &r,
+        "moss",
+        "Moss",
+        &[gate("list"), moactl_step(&r.tb, &["asks"])],
+    );
+    open_gate(&kite.dir, "ask");
+
+    // The ask is saved. Another session's `asks` is a round trip through the daemon after
+    // that save; once it has come back, the ask is still unclaimed.
+    assert_eq!(ask_becomes(&r, 1, "pending"), "");
+    open_gate(&moss.dir, "list");
+    let listed = ran(&moss.dir, CLAUDE_RUN_RECORD, 0);
+    assert_eq!(listed["code"], 0, "{listed}");
+    assert_eq!(
+        sql(
+            &r.tb,
+            "SELECT status, claimed_at IS NULL FROM asks WHERE id = 1"
+        ),
+        ["pending\t1"],
+        "{listed}"
+    );
+    let pane = session_pane(&r.tb, &r.term, &lamp.id);
+    let tab = tab_shows(&r.tb, &pane);
+    assert!(!tab.contains("[moa · message from"), "{tab}");
+    assert_eq!(events(&r.tb, &lamp.id, "turn.started"), 0);
+    shows_state(&r, &lamp.id, "idle", Some(NOT_STARTED));
+
+    open_gate(&dir, "gate1");
+    assert_eq!(ask_becomes(&r, 1, "answered"), CODEX_SAYS);
+    let asked = ran(&kite.dir, CLAUDE_RUN_RECORD, 0);
+    assert_eq!(asked["stdout"], format!("{CODEX_SAYS}\n"), "{asked}");
+    // It was typed to the tab when the turn had ended, not before: an eager paste would have
+    // claimed the ask before the first `turn.ended` the session saved.
+    let times = sql(
+        &r.tb,
+        &format!(
+            "SELECT a.claimed_at >= min(e.at), count(e.id) > 0 FROM asks a, events e \
+             WHERE a.id = 1 AND e.session_id = '{}' AND e.kind = 'turn.ended'",
+            lamp.id
+        ),
+    );
+    assert_eq!(times, ["1\t1"], "{times:?}");
+}
+
+/// `moactl send` to a Codex session that has ended a turn: its prompt gets the text, and the
+/// session shows the turn that answered it.
+#[test]
+fn a_send_reaches_a_codex_session() {
+    let r = codex_rig();
+    let lamp = codex_after_a_turn(&r, &[answer(CODEX_SAYS), FakeStep::Hang]);
+    moactl_ok(&r.tb, &r.term, &["send", &lamp.id, "also tidy the shelves"]);
+
+    let row = shows_state(&r, &lamp.id, "done", Some(CODEX_SAYS));
+    assert_eq!(row["conversation"], FAKE_CODEX_FIRST_ID, "{row}");
+    let prompts = sql(
+        &r.tb,
+        &format!("SELECT last_prompt FROM sessions WHERE id = '{}'", lamp.id),
+    );
+    assert!(
+        prompts.iter().all(|p| p.contains("also tidy the shelves")),
+        "{prompts:?}"
+    );
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+}
+
+/// A Codex agent moa launched is given the Codex note at its start, and its account's folder
+/// holds moa's rules file.
+#[test]
+fn a_codex_agent_gets_the_note_and_the_rules_file() {
+    let r = codex_rig();
+    let lamp = codex_after_a_turn(&r, &[FakeStep::Hang]);
+
+    let file = lamp.dir.join(".fake-codex.context");
+    let context = wait_for(SHOWS, || {
+        fs::read_to_string(&file).ok().filter(|t| t.ends_with('\n'))
+    })
+    .expect("the start's output");
+    let said: Value = serde_json::from_str(context.trim_end()).unwrap();
+    assert_eq!(
+        said["hookSpecificOutput"],
+        json!({
+            "hookEventName": "SessionStart",
+            "additionalContext": moa_core::peers::CODEX_PEERS_NOTE,
+        })
+    );
+    let store = moa_platform::canonical(&r.tb.root().join(".codex-c"));
+    let rules = fs::read_to_string(moa_core::codex::rules_file(&store)).expect("the rules file");
+    assert_eq!(rules, moa_core::codex::MOA_RULES);
 }
