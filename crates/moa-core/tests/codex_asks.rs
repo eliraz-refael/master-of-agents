@@ -298,6 +298,27 @@ fn a_turns_end_over_a_held_question_queues_no_turn_report() {
     assert_eq!(kinds, [ReportKind::NeedsYou]);
 }
 
+/// A permission need that came and went while the question was open rewrote the `needs_you`
+/// row; back at the question, the row says the question again, so the turn's end, which queues
+/// no report of its own, leaves moa told what the session waits on.
+#[test]
+fn a_held_questions_report_says_the_question_after_a_permission_need() {
+    let mut r = Rig::codex_linked(codex_after_a_turn());
+    r.codex_prompted_with(T0 + SEC, KITE, "t2", "Pick a branch");
+    r.codex_hook(T0 + 2 * SEC, KITE, question());
+    let needs = HookKind::NeedsPermission {
+        tool: "Bash".into(),
+    };
+    r.codex_hook(T0 + 3 * SEC, KITE, needs);
+    r.codex_hook(T0 + 4 * SEC, KITE, HookKind::NeedsCleared);
+    r.codex_stopped_with(T0 + 5 * SEC, KITE, "I asked you.");
+    let rows: Vec<_> = r.st.reports().map(|x| (x.kind, x.turns.clone())).collect();
+    assert_eq!(
+        rows,
+        [(ReportKind::NeedsYou, vec!["Which branch?".to_string()])]
+    );
+}
+
 #[test]
 fn a_turn_that_asked_a_question_still_answers_its_ask() {
     let mut r = kite_answering();
