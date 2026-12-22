@@ -355,8 +355,13 @@ impl Rig {
 
     /// Codex session `who`'s turn ends at `ms`.
     pub fn codex_stopped(&mut self, ms: i64, who: &str) -> Vec<Effect> {
+        self.codex_stopped_with(ms, who, "Done.")
+    }
+
+    /// [`Rig::codex_stopped`] with the last message `message`.
+    pub fn codex_stopped_with(&mut self, ms: i64, who: &str, message: &str) -> Vec<Effect> {
         let kind = HookKind::TurnEnded {
-            last_message: "Done.".into(),
+            last_message: message.into(),
         };
         self.codex_hook(ms, who, kind)
     }

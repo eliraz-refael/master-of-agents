@@ -44,7 +44,8 @@ pub const EARLIER_MAX: usize = 500;
 
 /// The report `env` adds for `session` (the session as the event leaves it), or `None` when
 /// it adds none: the event says nothing to moa (an empty message, a start, a failure, a
-/// need cleared), the turn it ends answers an ask (A7: the asker hears it), or the session is
+/// need cleared), the turn it ends leaves the session asking its question (a Codex question
+/// held over the turn's end: its `needs_you` report says it), the turn it ends answers an ask (A7: the asker hears it), or the session is
 /// moa's own agent's, whose folder is `Deps.agent_dir`.
 ///
 /// A session has one row of each kind. A turn's message joins the row's turns, the newest
