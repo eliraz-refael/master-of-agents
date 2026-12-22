@@ -8,16 +8,16 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, handle_checked};
-use moa_core::model::{AgentKind, Conversation, ConversationReason, Lifecycle, Session};
+use moa_core::effect::{Input, handle_checked};
+use moa_core::model::{AgentKind, ConversationReason, Lifecycle, Session, TranscriptCheck};
 use moa_core::op::Op;
 
 use common::codex::{
-    FLAGS, activity_rows, launched_in, nothing_runs, ready_rig, refused_in, rollout_in,
-    rollouts_asked, rollouts_in, send_in,
+    FLAGS, activity_rows, launched_in, nothing_runs, ready_rig, rollout_in, rollouts_asked,
+    rollouts_in,
 };
 use common::rig::*;
 use common::*;
@@ -64,6 +64,15 @@ fn toml(with_d: bool, c_lines: &str) -> &'static str {
 /// The brain ([`toml`]), linked and reconciled; the
 /// Lantern folder made, and moa's own agent's folder.
 fn rig(with_d: bool, c_lines: &str) -> Rig {
+    rig_with(with_d, c_lines, |_, _| TranscriptCheck::Missing)
+}
+
+/// [`rig`], with `transcript` as what a search of a Claude account's store finds.
+fn rig_with(
+    with_d: bool,
+    c_lines: &str,
+    transcript: fn(&std::path::Path, &str) -> TranscriptCheck,
+) -> Rig {
     nothing_runs();
     rollouts_in(&[]);
     let w = World::under(toml(with_d, c_lines));
@@ -72,6 +81,7 @@ fn rig(with_d: bool, c_lines: &str) -> Rig {
     fs::create_dir_all(home.join("data/moa/default/agent")).unwrap();
     ready_rig(w, Vec::new(), |d| {
         d.codex_rollout = rollout_in;
+        d.transcript = transcript;
         d.agent_dir = home.join("data/moa/default/agent");
     })
 }
@@ -88,36 +98,18 @@ fn resume(q: &str, account: Option<&str>) -> Op {
     }
 }
 
-/// The one session and the one conversation `fx` saves.
-fn made(fx: &[Effect]) -> (Session, Conversation) {
-    let saved = changes(fx);
-    let s: Vec<&Session> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Session(s) => Some(s),
-            _ => None,
-        })
-        .collect();
-    let c: Vec<&Conversation> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Conversation(c) => Some(c),
-            _ => None,
-        })
-        .collect();
-    let ([s], [c]) = (s.as_slice(), c.as_slice()) else {
-        panic!("one session and one conversation, got {saved:?}");
-    };
-    ((*s).clone(), (*c).clone())
+/// `op` from `folder` is refused with nothing saved and no tab asked for: its sentence.
+fn refused_in(r: &mut Rig, folder: Option<&Path>, op: Op) -> String {
+    refused_from(&r.b, &mut r.st, folder, op)
 }
 
-/// `resume` of [`ID`] from Lantern (with `account`) makes a Codex session on `store` (a
+/// `resume` of `ask` ([`ID`], in some case) from Lantern (with `account`) makes a Codex session on `store` (a
 /// folder name under home) and launches Codex's `resume` for it there.
-fn resumes_on(r: &mut Rig, account: Option<&str>, name: &str, store: &str) -> Session {
+fn resumes_on(r: &mut Rig, ask: &str, account: Option<&str>, name: &str, store: &str) -> Session {
     let folder = lantern(r);
-    let (fx, launch) = launched_in(r, Some(&folder), resume(ID, account), &[]);
+    let (fx, launch) = launched_in(r, Some(&folder), resume(ask, account), &[]);
     let home = r.b.home.display().to_string();
-    let (s, c) = made(&fx);
+    let (s, c) = imported(&fx);
     assert_eq!(s.agent_kind, AgentKind::Codex);
     assert_eq!(s.account.as_deref(), Some(name));
     assert_eq!(s.lifecycle, Lifecycle::Ended);
@@ -179,13 +171,13 @@ fn none_made(r: &Rig) {
 fn an_id_nobody_knows_is_resumed_on_the_account_that_holds_it() {
     let mut r = rig(true, "");
     rollouts_in(&[".codex-d"]);
-    resumes_on(&mut r, None, "acct-d", ".codex-d");
+    resumes_on(&mut r, ID, None, "acct-d", ".codex-d");
 }
 
 #[test]
 fn the_only_codex_account_takes_an_id_nobody_holds() {
     let mut r = rig(false, "");
-    resumes_on(&mut r, None, "acct-c", ".codex-c");
+    resumes_on(&mut r, ID, None, "acct-c", ".codex-c");
 }
 
 #[test]
@@ -219,7 +211,7 @@ fn account_names_the_one() {
     for has in [&[][..], &[".codex-c", ".codex-d"][..]] {
         let mut r = rig(true, "");
         rollouts_in(has);
-        resumes_on(&mut r, Some("acct-c"), "acct-c", ".codex-c");
+        resumes_on(&mut r, ID, Some("acct-c"), "acct-c", ".codex-c");
     }
     // The other one holds it: the named one is the wrong account, as a resume says.
     let mut r = rig(true, "");
@@ -231,7 +223,7 @@ fn account_names_the_one() {
     // And the named one may be the one that holds it.
     let mut r = rig(true, "");
     rollouts_in(&[".codex-d"]);
-    resumes_on(&mut r, Some("acct-d"), "acct-d", ".codex-d");
+    resumes_on(&mut r, ID, Some("acct-d"), "acct-d", ".codex-d");
 }
 
 #[test]
@@ -286,12 +278,74 @@ fn what_isnt_a_full_id_is_never_looked_up() {
     }
     none_made(&r);
     assert_eq!(rollouts_asked(), []);
-    // Uppercase hex is a full id.
+}
+
+#[test]
+fn an_uppercase_id_is_lowercased_for_every_lookup_and_the_row() {
+    let upper = ID.to_uppercase();
+    // Two accounts: the one whose folder holds the (lowercase) name takes it.
     let mut r = rig(true, "");
     rollouts_in(&[".codex-d"]);
-    let upper = ID.to_uppercase();
-    let (fx, _) = launched_in(&mut r, Some(&folder), resume(&upper, None), &[]);
-    assert_eq!(made(&fx).1.conversation_id, upper);
+    resumes_on(&mut r, &upper, None, "acct-d", ".codex-d");
+    assert!(rollouts_asked().iter().all(|(_, name)| name == ID));
+    // Named, and the other account holds it: the wrong account, as for a lowercase id.
+    let mut r = rig(true, "");
+    rollouts_in(&[".codex-d"]);
+    let folder = lantern(&r);
+    let said = refused_in(&mut r, Some(&folder), resume(&upper, Some("acct-c")));
+    assert_eq!(said, WRONG_ACCOUNT);
+    none_made(&r);
+    // A second ask in uppercase finds the session the first made.
+    let mut r = rig(false, "");
+    let (fx, launch) = launched_in(&mut r, Some(&folder), resume(&upper, None), &[]);
+    let (s, c) = imported(&fx);
+    assert_eq!(c.conversation_id, ID);
+    assert_eq!(the_open(&launch).0, s.id);
+    let again = send_from(
+        &r.b,
+        &mut r.st,
+        1,
+        2,
+        caller_in(Some(&folder)),
+        resume(&upper, None),
+    );
+    assert!(changes(&again).is_empty(), "{again:?}");
+    assert!(!any_tmux(&again), "{again:?}");
+    bound(&r.b, &mut r.st, s.id, "%9");
+    common::codex::pane_exits(&mut r, 9);
+    let (fx, launch) = launched_in(&mut r, Some(&folder), resume(&upper, None), &[]);
+    assert!(
+        !changes(&fx)
+            .iter()
+            .any(|c| matches!(c, Change::Conversation(_))),
+        "{fx:?}"
+    );
+    assert_eq!(the_open(&launch).0, s.id);
+    assert_eq!(holders(&r), 1);
+}
+
+/// A transcript by [`ID`] in `acct-a`'s store, and nowhere else.
+fn claude_has_it(store: &std::path::Path, id: &str) -> TranscriptCheck {
+    if store.ends_with(".claude-a") && id == ID {
+        TranscriptCheck::Present(PathBuf::from("/x"))
+    } else {
+        TranscriptCheck::Missing
+    }
+}
+
+#[test]
+fn a_claude_id_moa_cant_list_is_not_made_a_codex_session() {
+    let mut r = rig_with(false, "", claude_has_it);
+    let folder = lantern(&r);
+    let said = refused_in(&mut r, Some(&folder), resume(ID, None));
+    assert_eq!(said, format!("no session matches '{ID}'"));
+    none_made(&r);
+    // Named, the account takes it.
+    resumes_on(&mut r, ID, Some("acct-c"), "acct-c", ".codex-c");
+    // A Codex folder that holds the rollout takes it too.
+    let mut r = rig_with(true, "", claude_has_it);
+    rollouts_in(&[".codex-d"]);
+    resumes_on(&mut r, ID, None, "acct-d", ".codex-d");
 }
 
 #[test]
@@ -299,10 +353,17 @@ fn the_same_id_twice_makes_one_session() {
     let mut r = rig(false, "");
     let folder = lantern(&r);
     let (fx, launch) = launched_in(&mut r, Some(&folder), resume(ID, None), &[]);
-    let (s, _) = made(&fx);
+    let (s, _) = imported(&fx);
     assert_eq!(the_open(&launch).0, s.id);
     // While its tab is opening, a second ask joins it: nothing saved, nothing launched.
-    let again = send_in(&r.b, &mut r.st, 2, Some(&folder), resume(ID, None));
+    let again = send_from(
+        &r.b,
+        &mut r.st,
+        1,
+        2,
+        caller_in(Some(&folder)),
+        resume(ID, None),
+    );
     assert!(changes(&again).is_empty(), "{again:?}");
     assert!(!any_tmux(&again), "{again:?}");
     assert!(replies(&again).is_empty(), "{again:?}");

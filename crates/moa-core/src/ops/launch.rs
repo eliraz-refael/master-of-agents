@@ -621,7 +621,18 @@ pub(crate) fn resume(
         Some(name) => Some(codex_account(state, name)?),
         None => None,
     };
-    let id = match target(state, q)? {
+    // Codex names its conversations in lowercase: an uppercase full id, once made a session,
+    // is found by the lowercase one.
+    let found = match target(state, q)? {
+        Target::Nobody(none) if unseen.is_some() && codex::full_id(q) => {
+            match target(state, &q.to_ascii_lowercase())? {
+                Target::Nobody(_) => Target::Nobody(none),
+                other => other,
+            }
+        }
+        other => other,
+    };
+    let id = match found {
         Target::Nobody(none) => match unseen {
             Some(unseen) => unseen_session(state, tx, q, unseen, named, none)?,
             None => return Err(none),
@@ -658,8 +669,8 @@ enum Target {
 /// The session `q` names (C11). Failing any, the conversation of the index `q` names, by its
 /// id or a start of it ([`find`]): the session holding it, else the conversation. A start
 /// naming more than one conversation is refused, naming them all; one naming none is
-/// [`Target::Nobody`], with what naming no session says. Any other refusal of `q` (a name meaning two sessions) is
-/// not the index's to answer.
+/// [`Target::Nobody`], with what naming no session says. Any other refusal of `q` (a name
+/// meaning two sessions) is not the index's to answer.
 fn target(state: &State, q: &str) -> Result<Target, OpError> {
     let none = match state.resolve(q) {
         Ok(id) => return Ok(Target::Session(id)),
@@ -870,6 +881,9 @@ fn unseen_session(
     if !codex::full_id(q) || codex.is_empty() {
         return Err(none);
     }
+    // Codex names its files and reports its conversations in lowercase.
+    let lower = q.to_ascii_lowercase();
+    let q = lower.as_str();
     let deps = state.deps().clone();
     // A caller that gave no folder isn't asking to import: it hears what naming nothing says.
     let Some(folder) = unseen.folder.as_deref().filter(|f| f.is_absolute()) else {
@@ -884,16 +898,17 @@ fn unseen_session(
     }
     let (name, acct) = match named {
         Some((name, acct)) => {
+            launcher_of(&name.to_string(), &acct)?;
             routed_here(state, &name, &routed)?;
             (name, acct)
         }
-        None => pick_account(state, q, &codex, &routed)?,
+        None => pick_account(state, q, &codex, &routed, &none)?,
     };
     let account = name.to_string();
+    launcher_of(&account, &acct)?;
     if let Some(other) = held_elsewhere(state, &acct, q) {
         return Err(OpError(in_other_folder(&other, &account)));
     }
-    launcher_of(&account, &acct)?;
     let import = Import {
         kind: AgentKind::Codex,
         account: &account,
@@ -914,6 +929,7 @@ fn pick_account(
     q: &str,
     codex: &[(AccountName, AccountConfig)],
     routed: &Path,
+    none: &OpError,
 ) -> Result<(AccountName, AccountConfig), OpError> {
     let mut mine = Vec::new();
     let mut first_refusal = None;
@@ -931,7 +947,15 @@ fn pick_account(
     let holds = |acct: &AccountConfig| (state.deps().codex_rollout)(&acct.store, q);
     let holders: Vec<_> = mine.iter().filter(|(_, a)| holds(a)).collect();
     match (holders.as_slice(), mine.as_slice()) {
-        ([(name, acct)], _) | ([], [(name, acct)]) => Ok(((*name).clone(), (*acct).clone())),
+        ([(name, acct)], _) => Ok(((*name).clone(), (*acct).clone())),
+        // Nothing holds it by name: the only Codex account takes it, unless it is a Claude
+        // conversation moa can't list, which is no Codex session's to resume.
+        ([], [(name, acct)]) => {
+            if claude_holds(state, q) {
+                return Err(none.clone());
+            }
+            Ok(((*name).clone(), (*acct).clone()))
+        }
         ([], _) => Err(OpError(
             "no Codex account's folder holds that conversation; name one with --account".into(),
         )),
@@ -943,6 +967,17 @@ fn pick_account(
             )))
         }
     }
+}
+
+/// Whether a listed Claude account's store holds a transcript by conversation id `q`.
+fn claude_holds(state: &State, q: &str) -> bool {
+    let deps = state.deps();
+    state
+        .config()
+        .accounts
+        .values()
+        .filter(|a| a.kind == AgentKind::Claude)
+        .any(|a| matches!((deps.transcript)(&a.store, q), TranscriptCheck::Present(_)))
 }
 
 /// The refusal of an account that isn't of the kind of the conversation to resume.

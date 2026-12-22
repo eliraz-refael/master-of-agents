@@ -11,7 +11,7 @@ pub mod rig;
 pub mod world;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
@@ -19,7 +19,7 @@ use moa_core::change::Change;
 use moa_core::config::{BrainName, Config};
 use moa_core::effect::{Effect, Input, Publish, TimerKey, TmuxIn, TmuxToken, handle_checked};
 use moa_core::hook::{HookEnvelope, HookKind};
-use moa_core::model::{AgentKind, SessionId};
+use moa_core::model::{AgentKind, Conversation, Session, SessionId};
 use moa_core::op::{ConnId, Done, Op, OpError, ReqId};
 use moa_core::publish::Topic;
 use moa_core::state::{CallerInfo, Deps, Snapshot, State};
@@ -145,16 +145,36 @@ pub fn send(b: &TypicalBrain, st: &mut State, req: u64, op: Op) -> Vec<Effect> {
 
 /// Request `req` on connection `conn`.
 pub fn send_on(b: &TypicalBrain, st: &mut State, conn: u64, req: u64, op: Op) -> Vec<Effect> {
+    send_from(b, st, conn, req, CallerInfo::default(), op)
+}
+
+/// Request `req` on connection `conn` from `caller`.
+pub fn send_from(
+    b: &TypicalBrain,
+    st: &mut State,
+    conn: u64,
+    req: u64,
+    caller: CallerInfo,
+    op: Op,
+) -> Vec<Effect> {
     handle_checked(
         st,
         Input::Client {
             conn: ConnId(conn),
             req: ReqId(req),
-            caller: CallerInfo::default(),
+            caller,
             op,
         },
         b.now(),
     )
+}
+
+/// A caller that ran in `folder` (`None`: one that sent no folder).
+pub fn caller_in(folder: Option<&Path>) -> CallerInfo {
+    CallerInfo {
+        cwd: folder.map(Path::to_path_buf),
+        ..CallerInfo::default()
+    }
 }
 
 /// The report rows `fx` saves.
@@ -208,7 +228,12 @@ pub fn the_listing(fx: &[Effect]) -> u64 {
 
 /// `op` is refused: its sentence, with nothing saved and no tab asked for.
 pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
-    let fx = send(b, st, 1, op);
+    refused_from(b, st, None, op)
+}
+
+/// [`refused`] for `op` sent from `folder`.
+pub fn refused_from(b: &TypicalBrain, st: &mut State, folder: Option<&Path>, op: Op) -> String {
+    let fx = send_from(b, st, 1, 1, caller_in(folder), op);
     assert!(changes(&fx).is_empty(), "{fx:?}");
     assert!(
         !fx.iter()
@@ -216,6 +241,29 @@ pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
         "{fx:?}"
     );
     refusal(&fx)
+}
+
+/// The new session and conversation `fx` saves, the only ones it saves.
+pub fn imported(fx: &[Effect]) -> (Session, Conversation) {
+    let saved = changes(fx);
+    let sessions: Vec<&Session> = saved
+        .iter()
+        .filter_map(|c| match c {
+            Change::Session(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    let convs: Vec<&Conversation> = saved
+        .iter()
+        .filter_map(|c| match c {
+            Change::Conversation(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let ([s], [c]) = (sessions.as_slice(), convs.as_slice()) else {
+        panic!("one session and one conversation, got {saved:?}");
+    };
+    ((*s).clone(), (*c).clone())
 }
 
 /// The commands of the one tokened `Open`, and its session.

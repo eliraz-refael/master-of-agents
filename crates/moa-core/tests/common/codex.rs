@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, TmuxIn, handle_checked};
+use moa_core::effect::{Effect, Input, TmuxIn};
 use moa_core::hook::{HookEnvelope, HookKind};
 use moa_core::model::{AgentKind, Conversation, Inspected, PaneAgent, Session, SessionId};
-use moa_core::op::{ConnId, Op, ReqId};
-use moa_core::state::{CallerInfo, Deps, State};
+use moa_core::op::Op;
+use moa_core::state::{Deps, State};
 use moa_core::tmux::notify::Notification;
 use moa_testkit::brain::TypicalBrain;
 
@@ -317,43 +317,12 @@ pub fn launched_in(
     op: Op,
     more: &[String],
 ) -> (Vec<Effect>, Vec<Effect>) {
-    let fx = send_in(&r.b, &mut r.st, 1, folder, op);
+    let fx = send_from(&r.b, &mut r.st, 1, 1, caller_in(folder), op);
     assert!(queried(&fx), "{fx:?}");
     let mut lines = abc(&r.b);
     lines.extend(more.iter().cloned());
     let launch = r.listed(&lines, &[]);
     (fx, launch)
-}
-
-/// [`send`] from `folder`, the caller's working folder.
-pub fn send_in(
-    b: &TypicalBrain,
-    st: &mut State,
-    req: u64,
-    folder: Option<&Path>,
-    op: Op,
-) -> Vec<Effect> {
-    handle_checked(
-        st,
-        Input::Client {
-            conn: ConnId(1),
-            req: ReqId(req),
-            caller: CallerInfo {
-                cwd: folder.map(Path::to_path_buf),
-                ..CallerInfo::default()
-            },
-            op,
-        },
-        b.now(),
-    )
-}
-
-/// `op` from `folder` is refused with nothing saved and no tab asked for: its sentence.
-pub fn refused_in(r: &mut Rig, folder: Option<&Path>, op: Op) -> String {
-    let fx = send_in(&r.b, &mut r.st, 1, folder, op);
-    assert!(changes(&fx).is_empty(), "{fx:?}");
-    assert!(!any_tmux(&fx), "{fx:?}");
-    refusal(&fx)
 }
 
 thread_local! {
@@ -368,7 +337,8 @@ thread_local! {
 pub fn rollout_in(store: &Path, name: &str) -> bool {
     let store = store.file_name().unwrap().to_string_lossy().into_owned();
     ASKED.with(|a| a.borrow_mut().push((store.clone(), name.to_string())));
-    HAS.with(|h| h.borrow().contains(&store))
+    // Codex names its files in lowercase, and the lookup is by exact name.
+    HAS.with(|h| h.borrow().contains(&store)) && name == name.to_ascii_lowercase()
 }
 
 /// From now on the name is in the folders of the stores `has` (`.codex-c`, ...); nothing has

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use moa_agents::claude::{find_transcript, project_slot};
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, handle_checked};
+use moa_core::effect::{Input, handle_checked};
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, FoundConversation, Lifecycle, Location,
     Session, SessionId,
@@ -214,29 +214,6 @@ fn after<'a>(cmd: &'a Cmd, flag: &str) -> &'a str {
     let argv = cmd.argv();
     let at = argv.iter().position(|a| a == flag).unwrap();
     &argv[at + 1]
-}
-
-/// The new session and conversation `fx` saves, the only ones it saves.
-fn imported(fx: &[Effect]) -> (Session, Conversation) {
-    let saved = changes(fx);
-    let sessions: Vec<&Session> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Session(s) => Some(s),
-            _ => None,
-        })
-        .collect();
-    let convs: Vec<&Conversation> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Conversation(c) => Some(c),
-            _ => None,
-        })
-        .collect();
-    let ([s], [c]) = (sessions.as_slice(), convs.as_slice()) else {
-        panic!("one session and one conversation, got {saved:?}");
-    };
-    ((*s).clone(), (*c).clone())
 }
 
 /// `op` on `r`, which imports conversation ID1 found in `<home>/work/lantern` on acct-b:
