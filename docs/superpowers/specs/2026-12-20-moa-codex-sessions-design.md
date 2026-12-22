@@ -805,6 +805,9 @@ Where a Codex session is still not like a Claude one, after this design:
 - **An ask to a Codex tab waits for a turn to end there.** A tab just opened or resumed
   takes none until its first turn is over; an ask whose wait runs out first is dropped
   (`stayed busy`).
+- **A Codex tab moa had to bind again takes no ask until its next turn ends.** If moa lost a
+  tab's binding and found the tab again, it can't tell that the turn it last heard of ended
+  in this tab.
 - **An in-tab `/resume` makes the tab go silent.** Codex sends no event for the resumed
   conversation, nor for any turn in it, nor at the quit (S16). moa can't notice it: the
   session keeps the last state moa heard, usually finished. The only hint comes if an ask is

@@ -7,7 +7,7 @@ mod common;
 use moa_core::UtcMs;
 use moa_core::asks::ASK_ENTER_MS;
 use moa_core::effect::Effect;
-use moa_core::hook::HookKind;
+use moa_core::hook::{HookKind, StartSource};
 use moa_core::model::{Activity, AskStatus, ReportKind};
 use moa_core::op::ConnId;
 use moa_core::op::Op;
@@ -45,7 +45,17 @@ fn send(r: &mut Rig, ms: i64) -> Vec<Effect> {
 
 /// Kite is the Codex session; Beacon (Claude) asks it.
 fn ask_kite(r: &mut Rig) -> Vec<Effect> {
-    r.ask(1, from(BEACON), "Kite", TEXT, 540)
+    ask_kite_at(r, T0)
+}
+
+/// [`ask_kite`] at `ms`.
+fn ask_kite_at(r: &mut Rig, ms: i64) -> Vec<Effect> {
+    let op = Op::Ask {
+        to: "Kite".into(),
+        text: TEXT.into(),
+        timeout_s: 540,
+    };
+    r.op(1, from(BEACON), op, ms)
 }
 
 fn interrupted() -> HookKind {
@@ -113,12 +123,17 @@ fn an_interrupted_codex_tab_takes_text() {
 fn takes_nothing(tweak: impl FnOnce(&mut Snapshot)) {
     let mut snap = codex_after_a_turn();
     tweak(&mut snap);
-    let mut r = Rig::codex_linked(snap);
-    let fx = ask_kite(&mut r);
+    takes_nothing_in(Rig::codex_linked(snap), T0);
+}
+
+/// An ask is pending to Kite in `r` at `ms` and the asks timer fires: nothing is typed.
+fn takes_nothing_in(mut r: Rig, ms: i64) {
+    let r = &mut r;
+    let fx = ask_kite_at(r, ms);
     assert!(typed(&fx).is_empty(), "{fx:?}");
-    let fx = r.fire(T0 + SEC);
+    let fx = r.fire(ms + SEC);
     assert!(typed(&fx).is_empty(), "{fx:?}");
-    assert_ne!(status_of(&r, 1), AskStatus::Sent);
+    assert_eq!(status_of(r, 1), AskStatus::Pending);
 }
 
 #[test]
@@ -146,8 +161,13 @@ fn a_codex_tab_not_at_its_prompt_takes_nothing() {
     });
     // (e) moa did not start the tab.
     takes_nothing(|s| s.pane_bindings[0].tracked = false);
-    // (f) a session start was the last event.
-    takes_nothing(|s| s.sessions[0].activity_at = Some(UtcMs(T0 - 30 * SEC)));
+    // (f) a new conversation's start was the last event.
+    let mut r = Rig::codex_linked(codex_after_a_turn());
+    let start = HookKind::SessionStarted {
+        source: StartSource::Clear,
+    };
+    r.codex_hook(T0 + SEC, KITE, start);
+    takes_nothing_in(r, T0 + 2 * SEC);
     // (g) a question is open over the turn's end.
     takes_nothing(|s| {
         s.sessions[0].activity = Activity::NeedsAnswer;
@@ -156,11 +176,26 @@ fn a_codex_tab_not_at_its_prompt_takes_nothing() {
 }
 
 #[test]
+fn a_codex_tab_stays_askable_after_an_event_that_changes_nothing() {
+    // (a) a compaction's start, (b) a need cleared, each after a turn's end.
+    let compact = HookKind::SessionStarted {
+        source: StartSource::Compact,
+    };
+    for kind in [compact, HookKind::NeedsCleared] {
+        let mut r = Rig::codex_linked(codex_after_a_turn());
+        let fx = r.codex_hook(T0 + SEC, KITE, kind.clone());
+        assert!(typed(&fx).is_empty(), "{fx:?}");
+        let fx = ask_kite_at(&mut r, T0 + 2 * SEC);
+        assert_eq!(pastes(&fx), 1, "{kind:?}: {fx:?}");
+    }
+}
+
+#[test]
 fn a_restart_of_moa_keeps_a_codex_tab_askable() {
     let mut r = Rig::codex_linked(codex_after_a_turn());
     let fx = r.reload(T0 + SEC, Vec::new());
     assert!(typed(&fx).is_empty(), "{fx:?}");
-    let fx = r.ask(1, from(BEACON), "Kite", TEXT, 540);
+    let fx = ask_kite_at(&mut r, T0 + 2 * SEC);
     assert_eq!(pastes(&fx), 1, "{fx:?}");
 }
 

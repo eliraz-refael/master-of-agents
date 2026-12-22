@@ -266,19 +266,20 @@ pub(crate) fn tells_nothing(before: &Session, after: &Session) -> bool {
     codex && (interrupted || trusted || not_started)
 }
 
-/// Whether Codex session `s`, in its tab `b`, sits at its prompt after a turn, so text pasted
-/// there is a prompt: moa started the tab (`tracked`, so its hooks reach moa), it is `Idle`
-/// (a failed request is not a turn's end for Codex), the last event applied was a turn's end
-/// or an interrupt, and that event is not older than the binding (a tab slept and resumed
-/// has not ended a turn yet). Read from the saved row and binding alone.
+/// Whether Codex session `s`, in its tab `b`, sits at its prompt, so text pasted there is a
+/// prompt: moa started the tab (`tracked`, so its hooks reach moa) and it is `Idle` (a failed
+/// request is not a turn's end for Codex), and either its last turn was interrupted since the
+/// binding, or a turn has ended in this tab since it was bound and no new conversation has
+/// started since. A turn's end always sets a why, a new conversation's start clears it, and a
+/// resume or an open sets [`NOT_STARTED`], so an event that changes nothing (a compaction's
+/// start, a need cleared) leaves the answer as it was. Read from the saved row and binding
+/// alone.
 pub(crate) fn at_prompt(s: &Session, b: &PaneBinding) -> bool {
-    let last = s.activity_at;
-    let ended = last.is_some() && last == s.last_turn_end_at;
-    let interrupted = s.activity_why.as_deref() == Some(INTERRUPTED);
-    b.tracked
-        && s.activity == Activity::Idle
-        && (ended || interrupted)
-        && last.is_some_and(|t| t >= b.bound_at)
+    let since_bound = |t: Option<UtcMs>| t.is_some_and(|t| t >= b.bound_at);
+    let why = s.activity_why.as_deref();
+    let interrupted = why == Some(INTERRUPTED) && since_bound(s.activity_at);
+    let ended = why.is_some_and(|w| w != NOT_STARTED) && since_bound(s.last_turn_end_at);
+    b.tracked && s.activity == Activity::Idle && (interrupted || ended)
 }
 
 /// Whether `s` shows the trust need: a live Codex session that waits on Codex's question.

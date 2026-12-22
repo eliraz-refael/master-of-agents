@@ -25,8 +25,7 @@
 - **When a Codex tab takes text** (call 14). All of:
   - the session is live and its binding is `tracked` (moa started the tab, so its hooks reach moa);
   - its activity is `Idle` (a failed request is not a turn's end for Codex, so `Failed` is not enough);
-  - the last event applied was a turn's end (`activity_at == last_turn_end_at`, both set) or an interrupt (`activity_why == "interrupted"`);
-  - that event is not older than the binding (`activity_at >= bound_at`);
+  - its last turn was interrupted since the binding (`activity_why == "interrupted"` and `activity_at >= bound_at`), or a turn has ended in this tab since it was bound and no new conversation has started since (`activity_why` is set and is not `not started yet`, and `last_turn_end_at` is set and `>= bound_at`; an event that changes nothing, such as a compaction's start or a need cleared, leaves it so);
   - and everything today's rule asks of any session (nothing in flight to it, nothing typed there waiting, not unheard).
 - **How text goes in** is unchanged and the same for both kinds: one bracketed paste (`asks::deliver`), Enter `ASK_ENTER_MS` (500 ms) later, pressed only while the tab still takes text. moa never sends Esc to a tab, and no code in this plan adds one.
 - **Sentences the user or an agent sees, verbatim** (`{label}` is the session's label):
