@@ -30,7 +30,7 @@
   - `no Codex account's folder holds that conversation; name one with --account`: several Codex accounts, none holds it
   - `{names} each hold that conversation; name one with --account`: more than one holds it
   - `moa already knows that one; resume it without --account`: `--account` given, and `Q` names a session or a row of the index
-  - `run moactl resume from the conversation's folder; moa can't tell where it belongs`: the caller gave no folder, or it is moa's own agent's folder
+  - `run moactl resume from the conversation's folder; moa can't tell where it belongs`: the caller's folder is moa's own agent's folder. A caller that gives no folder at all is not asking for this: it hears `no session matches '{q}'`, as before this slice
   - `{name} isn't a Codex account, so it can't resume a Codex conversation`: the existing sentence, for `--account` naming a Claude account
   - Kept as they are: what an unknown account name says today (`open`'s sentence), `that folder belongs to the {b} brain; resume it there`, `{name} can't run sessions in that folder`, `no session matches '{q}'` (an id that isn't full, or a brain with no Codex account), `resumed {title} in {cwd}`, slice 2's failed-resume line.
 - **Made-up names in tests:** as slices 1 to 3 (`acct-a` Claude, `acct-c` Codex on `~/.codex-c`, `acct-d` Codex on `~/.codex-d`). Folders are the typical brain's. Ids are made up (`01b0c000-0000-7000-8000-…`).
@@ -50,7 +50,7 @@
 1. **An id typed wrong.** A full id nobody has: with one Codex account the session is made and Codex is started on it, Codex says no, and slice 2 marks the resume failed with its line in the feed; nothing loops, and resuming it again is refused or fails the same way without a second session being made. With two Codex accounts and no `--account`, nothing is made at all. Pinned in Tasks 2 and 4.
 2. **Something that looks like an id but isn't one moa should look up.** A start of an id, an id with `/` or `..` in it, an id with a trailing space or newline, 36 characters that aren't hex: none reaches a directory listing, a command line or a session row. Pinned in Task 2.
 3. **The same id asked for twice.** The first `moactl resume <id>` makes the session; a second, while the first is still opening or after it slept, finds that session by its conversation and makes no other. Pinned in Task 2.
-4. **`moactl resume` run from a folder that isn't the user's to run sessions in:** moa's own agent's folder, a folder another brain owns, a folder the account can't run in, no folder at all (a client that sends none). Each is refused with its sentence and nothing is saved. Pinned in Task 2.
+4. **`moactl resume` run from a folder that isn't the user's to run sessions in:** moa's own agent's folder, a folder another brain owns, a folder the account can't run in. A client that sends no folder never makes a session: it hears what naming no session says. Each is refused with its sentence and nothing is saved. Pinned in Task 2.
 5. **A Codex conversation whose account is gone, or whose session has no folder.** It is not listed, and listing never panics or lists it under another account. A row always resolves to a session of its own account's kind, never to one of the other kind that happens to share the id. Pinned in Task 1.
 
 ---
@@ -101,7 +101,7 @@
   - `account_with_something_moa_knows_is_refused`: `--account` with a session's handle, and with an index row's id.
   - `what_isnt_a_full_id_is_never_looked_up` (Review Focus 2): 8 characters of an id; 36 characters that aren't hex; a full id with a trailing space; with `/` and with `..` in it; uppercase hex is taken. Each refused one says `no session matches '…'`, and the rollout table was not asked.
   - `the_same_id_twice_makes_one_session` (Review Focus 3): a second `moactl resume <id>` while the first is opening joins it; after it slept, it resumes that session.
-  - `a_folder_that_isnt_yours_to_run_in_is_refused` (Review Focus 4): no folder from the caller; moa's own agent's folder; a folder another brain owns; a folder the account can't run in; a folder that is gone: each its sentence, nothing saved.
+  - `a_folder_that_isnt_yours_to_run_in_is_refused` (Review Focus 4): no folder from the caller (`no session matches '…'`, and the rollout table was not asked); moa's own agent's folder; a folder another brain owns; a folder the account can't run in; a folder that is gone: each its sentence, nothing saved.
   - `a_brain_with_no_codex_account_says_no_session`: a full id, only `acct-a`: `no session matches '<id>'`.
   - `focus_and_send_never_make_a_session`: `Op::SessionFocus` and `Op::Send` with a full unknown id are refused as today.
   - In `crates/moa-proto/tests/cli.rs`: `resume ID --account acct-c` parses to the op with the account; without it, `account: None`.
