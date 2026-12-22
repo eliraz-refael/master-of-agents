@@ -14,7 +14,8 @@ use moa_core::state::{EventWhat, State};
 use moa_testkit::brain::TypicalBrain;
 
 use common::codex::{
-    FLAGS, lantern, open_with, read_rules, rules_hold, rules_unreadable, world_with, writes,
+    FLAGS, lantern, open_with, read_rules, rules_hold, rules_unreadable, rules_written_first,
+    world_with, writes,
 };
 use common::*;
 
@@ -259,20 +260,7 @@ fn a_codex_launch_writes_moas_rules_first() {
     rules_hold(None);
     let (b, mut st) = world_reading("acct-a");
     let fx = open_lantern(&b, &mut st, "acct-c");
-    let home = b.home.display();
-    let wrote = writes(&fx);
-    assert_eq!(wrote.len(), 1, "{fx:?}");
-    let (path, text, at) = wrote[0];
-    assert_eq!(
-        path.display().to_string(),
-        format!("{home}/.codex-c/rules/moa.rules")
-    );
-    assert_eq!(text, MOA_RULES);
-    let window = fx
-        .iter()
-        .position(|e| matches!(e, Effect::Tmux { token: Some(_), .. }))
-        .unwrap();
-    assert!(at < window, "{fx:?}");
+    rules_written_first(&fx, &b.home);
 }
 
 #[test]

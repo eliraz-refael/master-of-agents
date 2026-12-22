@@ -10,7 +10,6 @@ use std::fs;
 use std::path::Path;
 
 use moa_core::change::Change;
-use moa_core::codex::MOA_RULES;
 use moa_core::effect::{Effect, Input, handle_checked};
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
@@ -21,7 +20,8 @@ use moa_core::tmux::cmd::Cmd;
 
 use common::codex::{
     FLAGS, MOA_EXE, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook,
-    inspect_pids, nothing_runs, open_with, pane_exits, read_rules, rules_hold, runs, writes,
+    inspect_pids, nothing_runs, open_with, pane_exits, read_rules, rules_hold, rules_written_first,
+    runs,
 };
 use common::rig::*;
 use common::*;
@@ -707,17 +707,5 @@ fn a_resume_writes_them_too() {
     rules_hold(None);
     let mut r = ready(world(false), |d| d.read_text = read_rules);
     let fx = launched(&mut r, resume_d(), &[]);
-    let wrote = writes(&fx);
-    assert_eq!(wrote.len(), 1, "{fx:?}");
-    let (path, text, at) = wrote[0];
-    assert_eq!(
-        path.display().to_string(),
-        format!("{}/.codex-c/rules/moa.rules", r.b.home.display())
-    );
-    assert_eq!(text, MOA_RULES);
-    let window = fx
-        .iter()
-        .position(|e| matches!(e, Effect::Tmux { token: Some(_), .. }))
-        .unwrap();
-    assert!(at < window, "{fx:?}");
+    rules_written_first(&fx, &r.b.home);
 }

@@ -172,6 +172,21 @@ pub fn rules_unreadable() {
     RULES.with(|f| *f.borrow_mut() = Err(()));
 }
 
+/// `fx` holds one `WriteFile`, of moa's rules to `<home>/.codex-c/rules/moa.rules`, and it
+/// comes before the launch's `new-window`.
+pub fn rules_written_first(fx: &[Effect], home: &Path) {
+    let wrote = writes(fx);
+    assert_eq!(wrote.len(), 1, "{fx:?}");
+    let (path, text, at) = wrote[0];
+    assert_eq!(path, home.join(".codex-c/rules/moa.rules"));
+    assert_eq!(text, moa_core::codex::MOA_RULES);
+    let window = fx
+        .iter()
+        .position(|e| matches!(e, Effect::Tmux { token: Some(_), .. }))
+        .unwrap();
+    assert!(at < window, "{fx:?}");
+}
+
 /// The `WriteFile`s in `fx`: path, text and place in `fx`.
 pub fn writes(fx: &[Effect]) -> Vec<(&Path, &str, usize)> {
     fx.iter()

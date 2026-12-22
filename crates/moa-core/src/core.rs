@@ -1148,7 +1148,8 @@ pub(crate) struct Tx {
     pub(crate) vacates: Vec<(PaneId, SessionId)>,
     /// Terminals a suggestion's yes closes after the commit: see [`Tx::close_terminal`].
     pub(crate) closes: Vec<TermId>,
-    /// A launch's window or pane query, for after the commit: see [`Tx::after`].
+    /// A launch's window or pane query, or a file the launch needs first, for after the commit:
+    /// see [`Tx::after`].
     pub(crate) after: Vec<Effect>,
     /// The last id handed out per table, for ids asked for before the commit.
     issued: Vec<(Table, i64)>,
@@ -1185,7 +1186,8 @@ impl Tx {
         self.vacates.push((pane, id));
     }
 
-    /// Queues `effect`, a tab's launch or the pane query a resume starts with, for after this
+    /// Queues `effect`, a tab's launch, the pane query a resume starts with, or a file the
+    /// launch needs written first (queued before the launch), for after this
     /// transaction's commit, after its tmux commands: a `send` run as an op, which has no
     /// reply to wait on. Only after a successful [`Tx::commit`], as [`Tx::tmux`].
     pub(crate) fn after(&mut self, effect: Effect) {
