@@ -416,3 +416,42 @@ pub fn bound(b: &TypicalBrain, st: &mut State, id: SessionId, pane: &str) -> Vec
         },
     )
 }
+
+/// A conversation a scan found in `store`, `minutes` after midnight UTC on day one.
+pub fn found(
+    store: &std::path::Path,
+    id: &str,
+    folder: &str,
+    title: &str,
+    minutes: i64,
+) -> moa_core::model::FoundConversation {
+    let folder = PathBuf::from(folder);
+    moa_core::model::FoundConversation {
+        store: store.to_path_buf(),
+        id: id.into(),
+        transcript: store
+            .join("projects")
+            .join(moa_core::model::project_slot(&folder))
+            .join(format!("{id}.jsonl")),
+        folder,
+        title: title.into(),
+        last_used: UtcMs(minutes * 60_000),
+    }
+}
+
+pub fn store(b: &TypicalBrain, name: &str) -> PathBuf {
+    b.home.join(name)
+}
+
+/// What a scan found, told to the core.
+pub fn told(
+    b: &TypicalBrain,
+    st: &mut State,
+    rows: Vec<moa_core::model::FoundConversation>,
+) -> Vec<Effect> {
+    handle_checked(st, Input::Conversations(rows), b.now())
+}
+
+pub fn ids(rows: &[moa_core::conversations::IndexRow]) -> Vec<&str> {
+    rows.iter().map(|r| r.id.as_str()).collect()
+}

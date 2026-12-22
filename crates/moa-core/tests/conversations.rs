@@ -13,9 +13,7 @@ use moa_core::change::Change;
 use moa_core::config::{BrainName, Config, ConversationsConfig};
 use moa_core::conversations::{Found, IndexRow, SCAN_EVERY_MS, find, search};
 use moa_core::effect::{Effect, Input, Publish, TimerKey, handle_checked};
-use moa_core::model::{
-    AgentKind, Conversation, ConversationReason, FoundConversation, project_slot,
-};
+use moa_core::model::{AgentKind, Conversation, ConversationReason, FoundConversation};
 use moa_core::publish::Topic;
 use moa_core::state::{Deps, State};
 use moa_core::{Now, config_reload::Unread};
@@ -76,22 +74,6 @@ fn later(b: &TypicalBrain, ms: i64) -> Now {
     at(UtcMs(b.now().wall.0 + ms))
 }
 
-/// A conversation a scan found in `store`, `minutes` after midnight UTC on day one.
-fn found(store: &Path, id: &str, folder: &str, title: &str, minutes: i64) -> FoundConversation {
-    let folder = PathBuf::from(folder);
-    FoundConversation {
-        store: store.to_path_buf(),
-        id: id.into(),
-        transcript: store
-            .join("projects")
-            .join(project_slot(&folder))
-            .join(format!("{id}.jsonl")),
-        folder,
-        title: title.into(),
-        last_used: UtcMs(minutes * 60_000),
-    }
-}
-
 /// The scans asked for in `fx`.
 fn scans(fx: &[Effect]) -> Vec<Vec<PathBuf>> {
     fx.iter()
@@ -100,19 +82,6 @@ fn scans(fx: &[Effect]) -> Vec<Vec<PathBuf>> {
             _ => None,
         })
         .collect()
-}
-
-fn store(b: &TypicalBrain, name: &str) -> PathBuf {
-    b.home.join(name)
-}
-
-/// What a scan found, told to the core.
-fn told(b: &TypicalBrain, st: &mut State, rows: Vec<FoundConversation>) -> Vec<Effect> {
-    handle_checked(st, Input::Conversations(rows), b.now())
-}
-
-fn ids(rows: &[IndexRow]) -> Vec<&str> {
-    rows.iter().map(|r| r.id.as_str()).collect()
 }
 
 /// The models published in `fx`.

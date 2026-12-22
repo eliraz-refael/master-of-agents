@@ -643,7 +643,7 @@ fn target(state: &State, q: &str) -> Result<Target, OpError> {
     let index = state.conversation_index();
     match find(&index, q) {
         Found::One(row) => Ok(
-            match state.conversation_of_agent(AgentKind::Claude, &row.id) {
+            match state.conversation_of_agent(kind_of(state, row), &row.id) {
                 Some(c) => Target::Session(c.session_id),
                 None => Target::Found(row.clone()),
             },
@@ -667,6 +667,16 @@ fn target(state: &State, q: &str) -> Result<Target, OpError> {
         }
         Found::None => Err(none),
     }
+}
+
+/// The kind of agent whose conversation `row` of the index is: its account's. A Codex row is
+/// always held by its session, so it is never imported, and never taken for a Claude one that
+/// shares its id.
+fn kind_of(state: &State, row: &IndexRow) -> AgentKind {
+    AccountName::parse(&row.account)
+        .ok()
+        .and_then(|a| state.config().accounts.get(&a))
+        .map_or(AgentKind::Claude, |a| a.kind)
 }
 
 /// Whether conversation `row` of the index can be imported to be resumed, checked before

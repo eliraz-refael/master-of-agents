@@ -999,6 +999,16 @@ impl State {
     }
 
     /// The conversation row for an agent's conversation id, whichever session owns it.
+    /// Every conversation `agent` has, by id: what the index lists of Codex.
+    pub(crate) fn conversations_by(
+        &self,
+        agent: crate::model::AgentKind,
+    ) -> impl Iterator<Item = &Conversation> {
+        self.conversations
+            .values()
+            .filter(move |c| c.agent_kind == agent)
+    }
+
     pub(crate) fn conversation_of_agent(
         &self,
         agent: crate::model::AgentKind,

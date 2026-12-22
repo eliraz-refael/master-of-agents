@@ -284,3 +284,31 @@ pub fn activity_rows(fx: &[Effect]) -> Vec<(String, String, Option<String>)> {
         })
         .collect()
 }
+
+/// `w` loaded, linked and reconciled, tabs A to C and `more` listed: Codex's flags and a real
+/// `is_dir` in the deps, which `tweak` may change.
+pub fn ready_rig(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> Rig {
+    let mut deps = Deps {
+        inspect: inspect_pids,
+        is_dir: Path::is_dir,
+        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
+        ..Deps::default()
+    };
+    tweak(&mut deps);
+    let mut r = w.load_with(deps);
+    r.input(Input::StartDrained);
+    r.connect(G1);
+    let lines = [abc(&r.b), more].concat();
+    r.listed(&lines, &[]);
+    assert!(r.st.tmux().reconciled());
+    r
+}
+
+/// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
+pub fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
+    let fx = send(&r.b, &mut r.st, 1, op);
+    assert!(queried(&fx), "{fx:?}");
+    let mut lines = abc(&r.b);
+    lines.extend(more.iter().cloned());
+    r.listed(&lines, &[])
+}

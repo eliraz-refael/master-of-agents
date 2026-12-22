@@ -19,8 +19,8 @@ use moa_core::state::Deps;
 use moa_core::tmux::cmd::Cmd;
 
 use common::codex::{
-    FLAGS, MOA_EXE, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook,
-    inspect_pids, nothing_runs, open_with, pane_exits, read_rules, rules_hold, rules_written_first,
+    FLAGS, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook, launched,
+    nothing_runs, open_with, pane_exits, read_rules, ready_rig, rules_hold, rules_written_first,
     runs,
 };
 use common::rig::*;
@@ -105,21 +105,10 @@ fn ready(w: World, tweak: impl FnOnce(&mut Deps)) -> Rig {
 
 /// [`ready`], with the tabs `more` listed too.
 fn ready_with(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> Rig {
-    let mut deps = Deps {
-        inspect: inspect_pids,
-        codex_rollout: rollout,
-        is_dir: Path::is_dir,
-        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
-        ..Deps::default()
-    };
-    tweak(&mut deps);
-    let mut r = w.load_with(deps);
-    r.input(Input::StartDrained);
-    r.connect(G1);
-    let lines = [abc(&r.b), more].concat();
-    r.listed(&lines, &[]);
-    assert!(r.st.tmux().reconciled());
-    r
+    ready_rig(w, more, |d| {
+        d.codex_rollout = rollout;
+        tweak(d);
+    })
 }
 
 fn resume_d() -> Op {
@@ -135,15 +124,6 @@ fn send_to_d(text: &str) -> Op {
         text: text.into(),
         task: None,
     }
-}
-
-/// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
-fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
-    let fx = send(&r.b, &mut r.st, 1, op);
-    assert!(queried(&fx), "{fx:?}");
-    let mut lines = abc(&r.b);
-    lines.extend(more.iter().cloned());
-    r.listed(&lines, &[])
 }
 
 /// The one `new-window` in `fx`.
