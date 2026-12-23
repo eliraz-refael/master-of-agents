@@ -948,14 +948,11 @@ fn pick_account(
     let holders: Vec<_> = mine.iter().filter(|(_, a)| holds(a)).collect();
     match (holders.as_slice(), mine.as_slice()) {
         ([(name, acct)], _) => Ok(((*name).clone(), (*acct).clone())),
-        // Nothing holds it by name: the only Codex account takes it, unless it is a Claude
-        // conversation moa can't list, which is no Codex session's to resume.
-        ([], [(name, acct)]) => {
-            if claude_holds(state, q) {
-                return Err(none.clone());
-            }
-            Ok(((*name).clone(), (*acct).clone()))
-        }
+        // Nothing holds it by name, and it is a Claude conversation moa can't list: no Codex
+        // session's to resume, and no account's to be named for.
+        ([], _) if claude_holds(state, q) => Err(none.clone()),
+        // Nothing holds it by name: the only Codex account takes it.
+        ([], [(name, acct)]) => Ok(((*name).clone(), (*acct).clone())),
         ([], _) => Err(OpError(
             "no Codex account's folder holds that conversation; name one with --account".into(),
         )),

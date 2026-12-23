@@ -22,8 +22,9 @@
 - **Which account an id nobody knows belongs to,** in this order:
   1. `--account NAME` given: that account. It must be listed and a Codex account.
   2. Else the brain's Codex accounts whose folder holds the conversation by name (`codex_rollout`): exactly one, that one; more than one, refused.
-  3. Else, when the brain has exactly one Codex account: that one (Codex's layout may have moved; Codex itself says if the conversation doesn't exist, and slice 2 marks that resume failed). Unless a listed Claude account's folder holds a transcript by that id: then it is not Codex's, and the answer is what naming no session says.
+  3. Else, when the brain has exactly one Codex account: that one (Codex's layout may have moved; Codex itself says if the conversation doesn't exist, and slice 2 marks that resume failed).
   4. Else refused.
+  Rules 3 and 4 hold only when no listed Claude account's folder holds a transcript by that id: then it is not Codex's, and the answer is what naming no session says. So whenever no Codex account's folder holds it and no `--account` was given, a Claude account's transcript by that id makes the answer `no session matches '{q}'`.
   "The brain's Codex accounts" are the listed `kind = "codex"` accounts that may run a session in the folder for this brain (`route`, as the index's import checks it).
 - **The session made for it:** Codex, on that account, asleep, `cwd` and `start_cwd` the folder `moactl resume` ran in (the caller's `cwd`), titled by that folder's last part (not locked), with one conversation row (`reason: Import`, `store_dir` the account's store, no transcript). It is saved in the same commit rules as the index's import, with the same feed line (`imported {title} from {account}'s conversations`), and then resumed by slice 2's path unchanged. Every refusal comes before anything is saved.
 - **Sentences the user sees, verbatim** (`{name}` an account, `{names}` accounts joined with ` and `):

@@ -346,6 +346,12 @@ fn a_claude_id_moa_cant_list_is_not_made_a_codex_session() {
     let mut r = rig_with(true, "", claude_has_it);
     rollouts_in(&[".codex-d"]);
     resumes_on(&mut r, ID, None, "acct-d", ".codex-d");
+    // Two Codex accounts and no rollout: it isn't one to name an account for either.
+    let mut r = rig_with(true, "", claude_has_it);
+    let folder = lantern(&r);
+    let said = refused_in(&mut r, Some(&folder), resume(ID, None));
+    assert_eq!(said, format!("no session matches '{ID}'"));
+    none_made(&r);
 }
 
 #[test]
