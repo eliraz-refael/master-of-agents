@@ -979,7 +979,9 @@ fn resume_brings_back_a_conversation_moa_never_saw() {
     );
     let before = session_ids(&r);
 
-    moactl_ok_in(&r.tb, &r.term, &dir, &["resume", CONV_NEW]);
+    // In the background: a tab on the screen is seen, and its finished turn shows idle, not
+    // done, from the next focus change on.
+    moactl_ok_in(&r.tb, &r.term, &dir, &["resume", CONV_NEW, "--bg"]);
     let session = the_new_session(&r, &before);
     let id = session["id"].as_str().unwrap();
     assert_eq!(session["account"], "acct-d", "{session}");
