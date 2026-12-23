@@ -771,9 +771,15 @@ fn decide(state: &mut State, input: Input, now: &Now) -> Vec<Effect> {
         Input::Client {
             conn,
             req,
-            op: Op::SessionResume { q, bg },
-            ..
-        } => ops::launch::start_resume(state, now, conn, req, &q, !bg, false),
+            caller,
+            op: Op::SessionResume { q, bg, account },
+        } => {
+            let unseen = ops::launch::Unseen {
+                folder: caller.cwd,
+                account,
+            };
+            ops::launch::start_resume(state, now, conn, req, &q, (!bg, false), Some(unseen))
+        }
         // Answered at once, or after one pane query and the new tab (R24).
         Input::Client {
             conn,

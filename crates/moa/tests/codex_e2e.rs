@@ -32,6 +32,12 @@ const CONV_Y: &str = "01b00000-0000-7000-8000-0000000000a2";
 /// A root with a Claude and a Codex account (the Codex one opens sessions), and `moa` on a
 /// terminal with the cockpit built.
 fn codex_rig() -> Rig {
+    codex_rig_with(false)
+}
+
+/// [`codex_rig`], with a second Codex account `acct-d` (its own store) when `second`.
+fn codex_rig_with(second: bool) -> Rig {
+    // The rig's folders are all under /tmp, which the conversation index hides by default.
     let tb = moa_testkit::TempBrain::new(None);
     let root = tb.root().to_path_buf();
     let work = root.join("work");
@@ -41,6 +47,7 @@ fn codex_rig() -> Rig {
     }
     let toml = format!(
         "[brains.default]\nfolders = [\"{}\"]\nopen_account = \"acct-c\"\n\n\
+         [conversations]\nhide = []\n\n\
          [accounts.acct-a]\nkind = \"claude\"\nstore = \"{}\"\nlauncher = \"{}\"\n\n\
          [accounts.acct-c]\nkind = \"codex\"\nstore = \"{}\"\nlauncher = \"{}\"\n",
         work.display(),
@@ -49,6 +56,17 @@ fn codex_rig() -> Rig {
         codex_store.display(),
         fake_codex_named_codex(&root).display()
     );
+    let toml = if second {
+        let store = root.join(".codex-d");
+        fs::create_dir_all(&store).unwrap();
+        format!(
+            "{toml}\n[accounts.acct-d]\nkind = \"codex\"\nstore = \"{}\"\nlauncher = \"{}\"\n",
+            store.display(),
+            fake_codex_named_codex(&root).display()
+        )
+    } else {
+        toml
+    };
     let paths = tb.paths();
     fs::create_dir_all(paths.config_dir()).unwrap();
     fs::write(paths.config_file(), toml).unwrap();
@@ -58,7 +76,12 @@ fn codex_rig() -> Rig {
 
 /// Writes the entry Codex writes in `<root>/.codex-c/config.toml` once the user trusts `dir`.
 fn trust(r: &Rig, dir: &Path) {
-    let file = r.tb.root().join(".codex-c/config.toml");
+    trust_in(r, ".codex-c", dir);
+}
+
+/// [`trust`], in the account store `<root>/<store>`.
+fn trust_in(r: &Rig, store: &str, dir: &Path) {
+    let file = r.tb.root().join(store).join("config.toml");
     let mut text = fs::read_to_string(&file).unwrap_or_default();
     text += &format!(
         "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
@@ -870,4 +893,188 @@ fn a_codex_agent_gets_the_note_and_the_rules_file() {
     let store = moa_platform::canonical(&r.tb.root().join(".codex-c"));
     let rules = fs::read_to_string(moa_core::codex::rules_file(&store)).expect("the rules file");
     assert_eq!(rules, moa_core::codex::MOA_RULES);
+}
+
+/// An id no session or conversation of moa's has.
+const CONV_NEW: &str = "01b00000-0000-7000-8000-0000000000c1";
+
+/// The ids of every session `moactl ls` lists.
+fn session_ids(r: &Rig) -> Vec<String> {
+    ls_rows(&r.tb)
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Waits for exactly one session not in `before`; its row.
+#[track_caller]
+fn the_new_session(r: &Rig, before: &[String]) -> Value {
+    let seen = wait_for(SHOWS, || {
+        let fresh: Vec<Value> = ls_rows(&r.tb)
+            .into_iter()
+            .filter(|row| !before.contains(&row["id"].as_str().unwrap().to_string()))
+            .collect();
+        (!fresh.is_empty()).then_some(fresh)
+    });
+    let fresh = seen.unwrap_or_else(|| panic!("no new session\n{}", what_happened(&r.tb, &r.term)));
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+    fresh[0].clone()
+}
+
+/// An empty rollout file for conversation `conv`, named as Codex names it, in account store
+/// `<root>/<store>`: moa reads its name only.
+fn rollout_in(r: &Rig, store: &str, conv: &str) {
+    let dir = r.tb.root().join(store).join("sessions/2026/12/22");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("rollout-2026-12-22T10-00-00-{conv}.jsonl")),
+        "",
+    )
+    .unwrap();
+}
+
+/// `moactl conversations` lists a conversation moa saw, and its first 8 characters bring its
+/// session back.
+#[test]
+fn conversations_lists_a_codex_conversation() {
+    let r = codex_rig();
+    let s = opened_and_done(&r, "lantern", &one_turn_then_gate());
+
+    let listed = moactl_ok(&r.tb, &r.term, &["conversations"]);
+    let line = listed
+        .lines()
+        .find(|l| l.contains(&FAKE_CODEX_FIRST_ID[..8]))
+        .unwrap_or_else(|| panic!("no line for the conversation:\n{listed}"));
+    for want in ["Lamp", "lantern", "acct-c", "session "] {
+        assert!(line.contains(want), "{want:?} missing from {line:?}");
+    }
+
+    sleep(&r, &s.id);
+    forget_launch(&s.dir);
+    write_codex_script(&s.dir, &[FakeStep::Hang]);
+    let said = moactl_ok(&r.tb, &r.term, &["resume", &FAKE_CODEX_FIRST_ID[..8]]);
+    assert!(said.starts_with("resumed "), "{said}");
+    let launch = launch_of(&s.dir);
+    assert_eq!(&argv_of(&launch)[..2], ["resume", FAKE_CODEX_FIRST_ID]);
+    assert_eq!(launch["moa_session"], s.id.as_str());
+    assert_eq!(sessions_on(&r, FAKE_CODEX_FIRST_ID), 1);
+}
+
+/// A conversation moa never saw, whose rollout is in the second account's folder: a session
+/// is made on that account, in the folder `moactl resume` ran in, and plays it.
+#[test]
+fn resume_brings_back_a_conversation_moa_never_saw() {
+    let r = codex_rig_with(true);
+    let dir = folder(&r, "lantern");
+    trust_in(&r, ".codex-d", &dir);
+    rollout_in(&r, ".codex-d", CONV_NEW);
+    write_codex_script(
+        &dir,
+        &[
+            gate("gate1"),
+            prompt("and the shelves"),
+            hook("Stop", json!({"last_assistant_message": "Shelved."})),
+            FakeStep::Hang,
+        ],
+    );
+    let before = session_ids(&r);
+
+    // In the background: a tab on the screen is seen, and its finished turn shows idle, not
+    // done, from the next focus change on.
+    moactl_ok_in(&r.tb, &r.term, &dir, &["resume", CONV_NEW, "--bg"]);
+    let session = the_new_session(&r, &before);
+    let id = session["id"].as_str().unwrap();
+    assert_eq!(session["account"], "acct-d", "{session}");
+    assert_eq!(session["conversation"], CONV_NEW, "{session}");
+    assert_eq!(session_ids(&r).len(), before.len() + 1);
+    let folders = sql(
+        &r.tb,
+        &format!("select cwd || '|' || start_cwd from sessions where id = '{id}'"),
+    );
+    let here = dir.display().to_string();
+    assert_eq!(folders, [format!("{here}|{here}")]);
+    let feed = activity(&r.tb);
+    assert!(
+        feed.contains("imported lantern from acct-d's conversations"),
+        "{feed}"
+    );
+
+    let launch = launch_of(&dir);
+    assert_eq!(&argv_of(&launch)[..2], ["resume", CONV_NEW], "{launch}");
+    shows_state(&r, id, "idle", Some(NOT_STARTED));
+    open_gate(&dir, "gate1");
+    shows_state(&r, id, "done", Some("Shelved."));
+}
+
+/// No account's folder holds the conversation and there are two Codex accounts: refused,
+/// nothing made; named with `--account`, it comes back there.
+#[test]
+fn resume_with_an_account_when_no_folder_holds_it() {
+    let r = codex_rig_with(true);
+    let dir = folder(&r, "lantern");
+    trust_in(&r, ".codex-d", &dir);
+    write_codex_script(&dir, &[FakeStep::Hang]);
+    let before = session_ids(&r);
+
+    let o = moactl_run_in(&r.tb, &dir, &["resume", CONV_NEW]);
+    assert!(!o.status.success(), "{}{}", out(&o), err(&o));
+    let said = format!("{}{}", out(&o), err(&o));
+    assert!(
+        said.contains("no Codex account's folder holds that conversation; name one with --account"),
+        "{said}"
+    );
+    assert_eq!(session_ids(&r), before);
+
+    moactl_ok_in(
+        &r.tb,
+        &r.term,
+        &dir,
+        &["resume", CONV_NEW, "--account", "acct-d"],
+    );
+    let session = the_new_session(&r, &before);
+    assert_eq!(session["account"], "acct-d", "{session}");
+    assert_eq!(session["conversation"], CONV_NEW, "{session}");
+    assert_eq!(&argv_of(&launch_of(&dir))[..2], ["resume", CONV_NEW]);
+}
+
+/// Codex has no such conversation (its error ends the tab): the session moa made for the id
+/// is asleep and marked, the feed says so, and a second resume of the id makes no second
+/// session.
+#[test]
+fn an_id_codex_doesnt_have_is_marked_failed() {
+    let r = codex_rig();
+    let dir = folder(&r, "lantern");
+    trust(&r, &dir);
+    fs::write(dir.join(FAKE_CODEX_UNKNOWN), format!("{CONV_NEW}\n")).unwrap();
+    let before = session_ids(&r);
+
+    moactl_ok_in(&r.tb, &r.term, &dir, &["resume", CONV_NEW]);
+    let session = the_new_session(&r, &before);
+    let id = session["id"].as_str().unwrap();
+    launch_of(&dir);
+
+    let said = wait_for(SHOWS, || {
+        activity(&r.tb)
+            .contains("Codex stopped before the conversation came back:")
+            .then_some(())
+    });
+    assert!(said.is_some(), "{}", activity(&r.tb));
+    shows_state(&r, id, "asleep", Some(""));
+    assert_eq!(
+        sql(
+            &r.tb,
+            &format!("select resume_failed from sessions where id = '{id}'")
+        ),
+        ["1"]
+    );
+    assert!(
+        !listed(&r.tb, &["list-panes", "-a"], "#{@moa_session}").contains(&id.to_string()),
+        "the session still has a tab"
+    );
+
+    // The same id again finds that session, and makes no other.
+    let after = session_ids(&r);
+    forget_launch(&dir);
+    moactl_run_in(&r.tb, &dir, &["resume", CONV_NEW]);
+    assert_eq!(session_ids(&r), after);
 }

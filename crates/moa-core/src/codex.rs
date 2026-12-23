@@ -15,6 +15,18 @@ use crate::{Now, UtcMs};
 /// What a Codex tab moa launched shows until its first event.
 pub const NOT_STARTED: &str = "not started yet";
 
+/// Whether `q` is a full Codex conversation id, as Codex prints one: a UUID, 36 characters,
+/// hex (either case) in groups of 8-4-4-4-12 joined by `-`. Taken as given: nothing is
+/// trimmed. Nothing shorter is ever looked up in a Codex folder or made a session.
+pub fn full_id(q: &str) -> bool {
+    let groups: Vec<&str> = q.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The `-c` setting a resume carries: Codex runs in the folder the session has, not in one
 /// it picks from the conversation.
 pub const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
@@ -375,6 +387,31 @@ mod tests {
     use crate::hooks::event_of;
     use crate::live::tests::session;
     use crate::state::EventWhat;
+
+    #[test]
+    fn full_id_takes_only_a_whole_uuid() {
+        for yes in [
+            "01b0c000-0000-7000-8000-000000000001",
+            "01B0C000-0000-7000-8000-00000000000A",
+        ] {
+            assert!(full_id(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "01b0c000",
+            "01b0c000-0000-7000-8000-000000000001 ",
+            " 01b0c000-0000-7000-8000-000000000001",
+            "01b0c000-0000-7000-8000-000000000001\n",
+            "01b0c000-0000-7000-8000-00000000000g",
+            "01b0c000000070008000000000000001----",
+            "01b0c000-0000-7000-8000-0000000000012",
+            "01b0c000-0000-7000-8000-00000000000/",
+            "../b0c000-0000-7000-8000-000000000001",
+            "01b0c000-0000-7000-8000-0000000000..",
+        ] {
+            assert!(!full_id(no), "{no:?}");
+        }
+    }
 
     #[test]
     fn moas_rules_allow_the_peer_verbs_the_note_names() {

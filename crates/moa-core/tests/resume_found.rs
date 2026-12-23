@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use moa_agents::claude::{find_transcript, project_slot};
 use moa_core::UtcMs;
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, handle_checked};
+use moa_core::effect::{Input, handle_checked};
 use moa_core::model::{
     Activity, AgentKind, Conversation, ConversationReason, FoundConversation, Lifecycle, Location,
     Session, SessionId,
@@ -216,29 +216,6 @@ fn after<'a>(cmd: &'a Cmd, flag: &str) -> &'a str {
     &argv[at + 1]
 }
 
-/// The new session and conversation `fx` saves, the only ones it saves.
-fn imported(fx: &[Effect]) -> (Session, Conversation) {
-    let saved = changes(fx);
-    let sessions: Vec<&Session> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Session(s) => Some(s),
-            _ => None,
-        })
-        .collect();
-    let convs: Vec<&Conversation> = saved
-        .iter()
-        .filter_map(|c| match c {
-            Change::Conversation(c) => Some(c),
-            _ => None,
-        })
-        .collect();
-    let ([s], [c]) = (sessions.as_slice(), convs.as_slice()) else {
-        panic!("one session and one conversation, got {saved:?}");
-    };
-    ((*s).clone(), (*c).clone())
-}
-
 /// `op` on `r`, which imports conversation ID1 found in `<home>/work/lantern` on acct-b:
 /// checks the import, then answers the pane query with no tabs and checks the launch
 /// resumes ID1 there, on acct-b's store and launcher. The new session's id.
@@ -304,6 +281,7 @@ fn resume_by_conversation_id_imports_then_resumes() {
         Op::SessionResume {
             q: ID1.into(),
             bg: false,
+            account: None,
         },
     );
     // The index knows it as that session now.
@@ -323,6 +301,7 @@ fn an_8_char_prefix_works_too() {
         Op::SessionResume {
             q: PREFIX.into(),
             bg: false,
+            account: None,
         },
     );
 }
@@ -358,6 +337,7 @@ fn a_conversation_already_a_session_resumes_that_session() {
             Op::SessionResume {
                 q: q.into(),
                 bg: false,
+                account: None,
             },
         );
         assert!(queried(&fx), "{fx:?}");
@@ -395,6 +375,7 @@ fn an_ambiguous_prefix_is_refused_naming_both() {
             Op::SessionResume {
                 q: PREFIX.into(),
                 bg: false,
+                account: None,
             },
         ),
         (2, Op::SessionFocus { q: PREFIX.into() }),
@@ -425,6 +406,7 @@ fn a_missing_folder_or_transcript_is_refused_and_leaves_nothing() {
         Op::SessionResume {
             q: ID1.into(),
             bg: false,
+            account: None,
         },
     );
     let text = refusal(&fx);
@@ -445,6 +427,7 @@ fn a_missing_folder_or_transcript_is_refused_and_leaves_nothing() {
             Op::SessionResume {
                 q: ID1.into(),
                 bg: false,
+                account: None,
             },
         ),
         (2, Op::SessionFocus { q: ID1.into() }),
@@ -474,6 +457,7 @@ fn a_known_session_name_still_wins() {
         Op::SessionResume {
             q: PREFIX.into(),
             bg: false,
+            account: None,
         },
     );
     assert!(queried(&fx), "{fx:?}");
@@ -502,6 +486,7 @@ fn a_found_conversation_in_a_codex_accounts_store_is_not_resumable() {
     let op = Op::SessionResume {
         q: ID1.into(),
         bg: false,
+        account: None,
     };
     let fx = send(&r.b, &mut r.st, 1, op);
     assert_eq!(refusal(&fx), format!("no session matches '{ID1}'"));

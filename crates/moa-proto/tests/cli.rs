@@ -682,14 +682,24 @@ fn resume_parses_to_session_resume() {
         op(&["resume", "lantern"]),
         Op::SessionResume {
             q: "lantern".into(),
-            bg: false
+            bg: false,
+            account: None
         }
     );
     assert_eq!(
         op(&["resume", "a1b2", "--bg"]),
         Op::SessionResume {
             q: "a1b2".into(),
-            bg: true
+            bg: true,
+            account: None
+        }
+    );
+    assert_eq!(
+        op(&["resume", "a1b2", "--account", "acct-c"]),
+        Op::SessionResume {
+            q: "a1b2".into(),
+            bg: false,
+            account: Some("acct-c".into())
         }
     );
 }

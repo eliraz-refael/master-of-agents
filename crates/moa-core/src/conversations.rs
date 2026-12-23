@@ -1,5 +1,10 @@
-//! The index of the brain's Claude conversations: every one on disk this brain may list, so
-//! the picker and `moactl conversations` can find and resume one moa never saw.
+//! The index of the brain's conversations, Claude's and Codex's, so the picker and
+//! `moactl conversations` can find and resume one. Claude's are every one on disk this brain
+//! may list, so one moa never saw can be found. Codex's come from moa's own records, never
+//! from Codex's files: each conversation of the `conversations` table of a Codex session of
+//! this brain is a row, with its session's title and start folder, in the one newest-first
+//! order ([`State::conversation_index`]). Each is held by a session, so it needs no routing,
+//! and no scan or timer is added for it.
 //!
 //! The core asks for a scan of its Claude accounts' stores at start and every
 //! [`SCAN_EVERY_MS`] ([`Effect::ScanConversations`]), and at once when a config read again
@@ -20,6 +25,7 @@
 //! One id found twice (one store under two paths, or two slots) is listed once, the newest.
 //! The `conversations` topic publishes the index, keyed by id, when it changes.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -118,8 +124,8 @@ pub(crate) fn found(state: &mut State, rows: Vec<FoundConversation>) -> Vec<Effe
 
 impl State {
     /// The conversations this brain lists, newest first, a tie going to the greater id: those
-    /// of its Claude accounts, in folders they route here and that aren't hidden, each id
-    /// once (its newest).
+    /// of its Claude accounts, in folders they route here and that aren't hidden, and every
+    /// conversation of its Codex sessions ([`State::codex_rows`]), each id once (its newest).
     pub fn conversation_index(&self) -> Vec<IndexRow> {
         let config = self.config();
         let brain = self.brain();
@@ -127,11 +133,8 @@ impl State {
         // once.
         let mut accounts: BTreeMap<&Path, Option<AccountName>> = BTreeMap::new();
         let mut newest: BTreeMap<&str, (&FoundConversation, AccountName)> = BTreeMap::new();
-        // Resolved only when there is something to list: a start with nothing found
-        // resolves no path.
-        let moas = (!self.found.is_empty())
-            .then(|| moas_own(self.deps()))
-            .flatten();
+        // Resolved when a row first needs it: a start with nothing to list resolves no path.
+        let moas = OnceCell::new();
         for f in &self.found {
             let account = accounts
                 .entry(&f.store)
@@ -147,15 +150,11 @@ impl State {
             let Some(account) = account else {
                 continue;
             };
-            if is_under_any(&f.folder, &config.conversations.hide) {
+            // Canonical once, as a resume routes it: the config's folders are too. A
+            // transcript's `cwd` may be a symlink's spelling.
+            let Some(routed) = self.listed_folder(&f.folder, &moas) else {
                 continue;
-            }
-            // Routed as a resume routes it: the canonical folder, which the config's folders
-            // are too. A transcript's `cwd` may be a symlink's spelling.
-            let routed = (self.deps().canonical)(&f.folder);
-            if moas.as_ref().is_some_and(|data| is_moas_own(data, &routed)) {
-                continue;
-            }
+            };
             // A conversation this brain has a session on is its own. Any other is routed as
             // the hook routes a session started outside moa, with no opener: an account with
             // no `brain` goes to `default`, so no two brains list it.
@@ -175,36 +174,106 @@ impl State {
                 newest.insert(&f.id, (f, account));
             }
         }
-        let mut rows: Vec<IndexRow> = newest
+        let mut rows: BTreeMap<String, IndexRow> = newest
             .into_values()
-            .map(|(f, account)| IndexRow {
-                id: f.id.clone(),
-                account: account.to_string(),
-                folder: f.folder.display().to_string(),
-                title: title_of(f),
-                last_used: f.last_used,
-                transcript: f.transcript.display().to_string(),
-                store: f.store.display().to_string(),
-                session: self
-                    .conversation_of_agent(AgentKind::Claude, &f.id)
-                    .map(|c| self.handle_of(c.session_id)),
+            .map(|(f, account)| {
+                (
+                    f.id.clone(),
+                    IndexRow {
+                        id: f.id.clone(),
+                        account: account.to_string(),
+                        folder: f.folder.display().to_string(),
+                        title: title_of(&f.title, &f.folder),
+                        last_used: f.last_used,
+                        transcript: f.transcript.display().to_string(),
+                        store: f.store.display().to_string(),
+                        session: self
+                            .conversation_of_agent(AgentKind::Claude, &f.id)
+                            .map(|c| self.handle_of(c.session_id)),
+                    },
+                )
             })
             .collect();
+        for row in self.codex_rows(&moas) {
+            // An id listed twice keeps its newest; a tie goes to the greater store.
+            let wins = rows
+                .get(&row.id)
+                .is_none_or(|kept| (row.last_used, &row.store) > (kept.last_used, &kept.store));
+            if wins {
+                rows.insert(row.id.clone(), row);
+            }
+        }
+        let mut rows: Vec<IndexRow> = rows.into_values().collect();
         rows.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
+        rows
+    }
+
+    /// `folder` made canonical, unless it is one the index never lists (`None`): hidden
+    /// (`[conversations] hide`), or in moa's own agents' folders (`moas`, [`moas_own`]
+    /// resolved once).
+    fn listed_folder(&self, folder: &Path, moas: &OnceCell<Option<PathBuf>>) -> Option<PathBuf> {
+        if is_under_any(folder, &self.config().conversations.hide) {
+            return None;
+        }
+        let moas = moas.get_or_init(|| moas_own(self.deps()));
+        let routed = (self.deps().canonical)(folder);
+        match moas.as_deref() {
+            Some(data) if is_moas_own(data, &routed) => None,
+            _ => Some(routed),
+        }
+    }
+
+    /// A row for each conversation of a Codex session of this brain: on the listed Codex
+    /// account whose store holds it (else it isn't listed), in its session's start folder,
+    /// else its folder (a session with neither isn't listed), unless that folder isn't
+    /// listed ([`State::listed_folder`]).
+    fn codex_rows(&self, moas: &OnceCell<Option<PathBuf>>) -> Vec<IndexRow> {
+        let mut rows = Vec::new();
+        for c in self.conversations_by(AgentKind::Codex) {
+            let Some(store) = c.store_dir.as_deref().map(Path::new) else {
+                continue;
+            };
+            let codex = self.account_of_store(store).filter(|name| {
+                self.config()
+                    .accounts
+                    .get(name)
+                    .is_some_and(|a| a.kind == AgentKind::Codex)
+            });
+            let (Some(account), Some(session)) = (codex, self.session(c.session_id)) else {
+                continue;
+            };
+            let Some(folder) = session.start_cwd.as_ref().or(session.cwd.as_ref()) else {
+                continue;
+            };
+            let folder = Path::new(folder);
+            if self.listed_folder(folder, moas).is_none() {
+                continue;
+            }
+            rows.push(IndexRow {
+                id: c.conversation_id.clone(),
+                account: account.to_string(),
+                folder: folder.display().to_string(),
+                title: title_of(session.title.as_deref().unwrap_or_default(), folder),
+                last_used: c.last_seen_at,
+                transcript: String::new(),
+                store: store.display().to_string(),
+                session: Some(self.handle_of(session.id)),
+            });
+        }
         rows
     }
 }
 
 /// moa's data folder, canonical: it holds every brain's folder. Read off `agent_dir`, which
 /// `Paths::agent_dir` makes `<data>/<brain>/agent`; that layout changing must change this.
-fn moas_own(deps: &Deps) -> Option<PathBuf> {
+pub(crate) fn moas_own(deps: &Deps) -> Option<PathBuf> {
     let data = deps.agent_dir.parent()?.parent()?;
     Some((deps.canonical)(data))
 }
 
 /// Whether `folder` is in a brain's own agent's folder, `<data>/<brain>/agent`: moa's
 /// console, in this brain or another.
-fn is_moas_own(data: &Path, folder: &Path) -> bool {
+pub(crate) fn is_moas_own(data: &Path, folder: &Path) -> bool {
     let Ok(rel) = folder.strip_prefix(data) else {
         return false;
     };
@@ -222,14 +291,14 @@ fn newer(a: &FoundConversation, b: &FoundConversation) -> bool {
     (a.last_used, &a.store, &a.transcript) > (b.last_used, &b.store, &b.transcript)
 }
 
-/// A conversation's title, else its folder's last part (else the folder, `/`).
-fn title_of(f: &FoundConversation) -> String {
-    if !f.title.is_empty() {
-        return f.title.clone();
+/// A conversation's `title`, else its `folder`'s last part (else the folder, `/`).
+fn title_of(title: &str, folder: &Path) -> String {
+    if !title.is_empty() {
+        return title.to_string();
     }
-    match f.folder.file_name() {
+    match folder.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
-        None => f.folder.display().to_string(),
+        None => folder.display().to_string(),
     }
 }
 

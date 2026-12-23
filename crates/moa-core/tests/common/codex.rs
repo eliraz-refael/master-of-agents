@@ -284,3 +284,71 @@ pub fn activity_rows(fx: &[Effect]) -> Vec<(String, String, Option<String>)> {
         })
         .collect()
 }
+
+/// `w` loaded, linked and reconciled, tabs A to C and `more` listed: Codex's flags and a real
+/// `is_dir` in the deps, which `tweak` may change.
+pub fn ready_rig(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> Rig {
+    let mut deps = Deps {
+        inspect: inspect_pids,
+        is_dir: Path::is_dir,
+        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
+        ..Deps::default()
+    };
+    tweak(&mut deps);
+    let mut r = w.load_with(deps);
+    r.input(Input::StartDrained);
+    r.connect(G1);
+    let lines = [abc(&r.b), more].concat();
+    r.listed(&lines, &[]);
+    assert!(r.st.tmux().reconciled());
+    r
+}
+
+/// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
+pub fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
+    launched_in(r, None, op, more).1
+}
+
+/// [`launched`] for `op` sent from `folder` (what `moactl` ran in; `None`: a client that sent
+/// none): the effects of the request and then the launch's.
+pub fn launched_in(
+    r: &mut Rig,
+    folder: Option<&Path>,
+    op: Op,
+    more: &[String],
+) -> (Vec<Effect>, Vec<Effect>) {
+    let fx = send_from(&r.b, &mut r.st, 1, 1, caller_in(folder), op);
+    assert!(queried(&fx), "{fx:?}");
+    let mut lines = abc(&r.b);
+    lines.extend(more.iter().cloned());
+    let launch = r.listed(&lines, &[]);
+    (fx, launch)
+}
+
+thread_local! {
+    /// The stores (their last folder name) whose folder [`rollout_in`] finds a name in.
+    static HAS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// What [`rollout_in`] was asked: store (its last folder name) and name, in order.
+    static ASKED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A `Deps::codex_rollout` that answers what [`rollouts_in`] set, and records what it was
+/// asked.
+pub fn rollout_in(store: &Path, name: &str) -> bool {
+    let store = store.file_name().unwrap().to_string_lossy().into_owned();
+    ASKED.with(|a| a.borrow_mut().push((store.clone(), name.to_string())));
+    // Codex names its files in lowercase, and the lookup is by exact name.
+    HAS.with(|h| h.borrow().contains(&store)) && name == name.to_ascii_lowercase()
+}
+
+/// From now on the name is in the folders of the stores `has` (`.codex-c`, ...); nothing has
+/// been asked yet.
+pub fn rollouts_in(has: &[&str]) {
+    HAS.with(|h| *h.borrow_mut() = has.iter().map(|s| s.to_string()).collect());
+    ASKED.with(|a| a.borrow_mut().clear());
+}
+
+/// What [`rollout_in`] was asked since [`rollouts_in`].
+pub fn rollouts_asked() -> Vec<(String, String)> {
+    ASKED.with(|a| a.borrow().clone())
+}

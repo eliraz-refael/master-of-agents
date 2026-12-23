@@ -394,6 +394,7 @@ fn adopt_refuses_moas_own_agent_while_its_session_opens() {
         Op::SessionResume {
             q: Z.into(),
             bg: true,
+            account: None,
         },
     );
     assert!(replies(&fx).is_empty(), "{fx:?}");
@@ -648,6 +649,7 @@ fn adopt_refuses_a_session_that_is_opening() {
         Op::SessionResume {
             q: Z.into(),
             bg: true,
+            account: None,
         },
     );
     assert!(replies(&fx).is_empty(), "{fx:?}");
@@ -902,6 +904,7 @@ fn resume_and_focus_after_the_adopted_agent_left_resume_it() {
         |s| Op::SessionResume {
             q: s.to_string(),
             bg: false,
+            account: None,
         },
         |s| Op::SessionFocus { q: s.to_string() },
     ];
@@ -961,6 +964,7 @@ fn resume_refuses_a_conversation_typed_in_an_adopted_tab_and_adopt_takes_it() {
     let resume = Op::SessionResume {
         q: Z.into(),
         bg: true,
+        account: None,
     };
     let tabs = r.tabs.clone();
     let fx = r.with_tabs(2, resume, &tabs);

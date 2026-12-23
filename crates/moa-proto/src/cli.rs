@@ -312,6 +312,10 @@ pub enum Verb {
         id: String,
         #[arg(long)]
         bg: bool,
+        /// The Codex account that holds the conversation, when moa has never seen it and
+        /// the id is a full one.
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Focus a session.
     Focus { q: String },
@@ -865,9 +869,10 @@ impl Verb {
                 bg: *bg,
             },
             Verb::Focus { q } => Op::SessionFocus { q: q.clone() },
-            Verb::Resume { id, bg } => Op::SessionResume {
+            Verb::Resume { id, bg, account } => Op::SessionResume {
                 q: id.clone(),
                 bg: *bg,
+                account: account.clone(),
             },
             Verb::Close { id } => Op::SessionClose { q: id.clone() },
             Verb::Sleep { ids, dry_run, idle } => {

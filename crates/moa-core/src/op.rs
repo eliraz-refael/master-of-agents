@@ -75,6 +75,10 @@ pub enum Op {
         q: String,
         #[serde(default)]
         bg: bool,
+        /// The Codex account that holds a conversation moa has never seen: only for a full
+        /// conversation id nobody knows.
+        #[serde(default)]
+        account: Option<String>,
     },
     /// Ends a session and kills its tab, once moa can prove the tab is the session's.
     #[serde(rename = "session.close")]

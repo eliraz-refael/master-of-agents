@@ -10,17 +10,17 @@ use std::fs;
 use std::path::Path;
 
 use moa_core::change::Change;
-use moa_core::effect::{Effect, Input, handle_checked};
+use moa_core::effect::{Effect, Input, TimerKey, handle_checked};
 use moa_core::hook::{HookKind, StartSource};
 use moa_core::live::{DisplayState, display_state};
-use moa_core::model::{Activity, Lifecycle, PaneAgent, Trust};
-use moa_core::op::Op;
-use moa_core::state::Deps;
+use moa_core::model::{Activity, AskStatus, Lifecycle, PaneAgent, Trust};
+use moa_core::op::{ConnId, Op, ReqId};
+use moa_core::state::{CallerInfo, Deps};
 use moa_core::tmux::cmd::Cmd;
 
 use common::codex::{
-    FLAGS, MOA_EXE, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook,
-    inspect_pids, nothing_runs, open_with, pane_exits, read_rules, rules_hold, rules_written_first,
+    FLAGS, activity_rows, add_codex, codex_agent, codex_conversation, codex_hook, launched,
+    nothing_runs, open_with, pane_exits, read_rules, ready_rig, rules_hold, rules_written_first,
     runs,
 };
 use common::rig::*;
@@ -50,6 +50,7 @@ launcher = "/opt/codex"
 "#;
 
 const TRUST_NEED: &str = "Codex is asking whether to trust this folder";
+const TEXT: &str = "How is it going?";
 const WRONG_ACCOUNT: &str = "its conversation is in acct-d's folder, not acct-c's; moa won't resume it under the wrong account";
 const RESUME_CWD: &str = "tui.resume_cwd=\"session\"";
 
@@ -105,27 +106,17 @@ fn ready(w: World, tweak: impl FnOnce(&mut Deps)) -> Rig {
 
 /// [`ready`], with the tabs `more` listed too.
 fn ready_with(w: World, more: Vec<String>, tweak: impl FnOnce(&mut Deps)) -> Rig {
-    let mut deps = Deps {
-        inspect: inspect_pids,
-        codex_rollout: rollout,
-        is_dir: Path::is_dir,
-        codex_flags: moa_agents::codex::launch_flags(Path::new(MOA_EXE)),
-        ..Deps::default()
-    };
-    tweak(&mut deps);
-    let mut r = w.load_with(deps);
-    r.input(Input::StartDrained);
-    r.connect(G1);
-    let lines = [abc(&r.b), more].concat();
-    r.listed(&lines, &[]);
-    assert!(r.st.tmux().reconciled());
-    r
+    ready_rig(w, more, |d| {
+        d.codex_rollout = rollout;
+        tweak(d);
+    })
 }
 
 fn resume_d() -> Op {
     Op::SessionResume {
         q: tag(D),
         bg: false,
+        account: None,
     }
 }
 
@@ -135,15 +126,6 @@ fn send_to_d(text: &str) -> Op {
         text: text.into(),
         task: None,
     }
-}
-
-/// `op`, then tmux answers its pane query with tabs A to C and `more`: the launch's effects.
-fn launched(r: &mut Rig, op: Op, more: &[String]) -> Vec<Effect> {
-    let fx = send(&r.b, &mut r.st, 1, op);
-    assert!(queried(&fx), "{fx:?}");
-    let mut lines = abc(&r.b);
-    lines.extend(more.iter().cloned());
-    r.listed(&lines, &[])
 }
 
 /// The one `new-window` in `fx`.
@@ -406,14 +388,17 @@ fn a_claude_naming_the_same_id_does_not_refuse() {
     assert_eq!(window(&fx).line(), resume_line(&r.b, ""));
 }
 
-#[test]
-fn a_restart_resumes_codex_under_moa() {
+/// Session D live in tab %4 (a Codex moa doesn't track, its row saying a turn ended), and
+/// `moactl restart` of it up to the listing that sends the kill and the launch.
+fn restarting_d(tweak: impl FnOnce(&mut Deps)) -> (Rig, Vec<Effect>) {
     let mut w = world(false);
     let at = earlier(&w.b);
     let s = w.snap.sessions.last_mut().unwrap();
     s.lifecycle = Lifecycle::Live;
     s.asleep_at = None;
     s.last_seen_at = Some(at);
+    s.activity = Activity::Idle;
+    s.activity_why = Some("All done".into());
     w.snap.pane_bindings.push(binding(D, G1, 4, false));
     let home = w.b.home.clone();
     runs(
@@ -421,11 +406,17 @@ fn a_restart_resumes_codex_under_moa() {
         codex_agent(Some(&home.join(".codex-c")), Some(&conv(D)), None, None),
     );
     let tab = adopted(4, &tag(D), &cwd(&w.b, D));
-    let mut r = ready_with(w, vec![tab], |_| {});
+    let mut r = ready_with(w, vec![tab], tweak);
     let fx = send(&r.b, &mut r.st, 1, Op::SessionRestart { q: tag(D) });
     assert!(queried(&fx), "{fx:?}");
     let lines = [abc(&r.b), vec![adopted(4, &tag(D), &cwd(&r.b, D))]].concat();
     let fx = r.listed(&lines, &[]);
+    (r, fx)
+}
+
+#[test]
+fn a_restart_resumes_codex_under_moa() {
+    let (mut r, fx) = restarting_d(|_| {});
     // The old tab is killed, then the resume launches.
     let sent = sent(&fx);
     let kill = sent
@@ -441,6 +432,62 @@ fn a_restart_resumes_codex_under_moa() {
         panic!("{answers:?}")
     };
     assert_eq!(done.text, "restarted s4 under moa");
+}
+
+#[test]
+fn a_restarted_codex_session_says_not_started_yet() {
+    let (r, _) = restarting_d(|_| {});
+    let s = r.session(D);
+    assert_eq!(s.activity, Activity::Idle);
+    assert_eq!(s.activity_why.as_deref(), Some("not started yet"));
+    assert_eq!(s.activity_at, Some(r.b.now().wall));
+    assert_eq!(s.last_seen_at, Some(r.b.now().wall));
+}
+
+#[test]
+fn a_restarted_codex_tab_in_an_untrusted_folder_shows_the_need() {
+    let (mut r, _) = restarting_d(|d| d.codex_trust = |_, _| Trust::NoEntry);
+    bound(&r.b, &mut r.st, id(D), "%9");
+    assert_eq!(
+        display_state(r.session(D), r.b.now().wall),
+        (DisplayState::Waiting, TRUST_NEED.to_string())
+    );
+}
+
+#[test]
+fn a_restarted_codex_tab_takes_no_ask_until_a_turn_ends() {
+    let (mut r, _) = restarting_d(|_| {});
+    bound(&r.b, &mut r.st, id(D), "%9");
+    let ask = Op::Ask {
+        to: tag(D),
+        text: TEXT.into(),
+        timeout_s: 540,
+    };
+    let caller = CallerInfo {
+        moa_session: Some(id(A).to_string()),
+        ..CallerInfo::default()
+    };
+    let input = Input::Client {
+        conn: ConnId(2),
+        req: ReqId(1),
+        caller,
+        op: ask,
+    };
+    let now = r.b.now();
+    let fx = handle_checked(&mut r.st, input, now);
+    assert!(
+        !fx.iter().any(|e| format!("{e:?}").contains("paste-buffer")),
+        "{fx:?}"
+    );
+    let now = r.later(1_000);
+    let fx = handle_checked(&mut r.st, Input::Timer(TimerKey::Asks), now);
+    assert!(
+        !fx.iter().any(|e| format!("{e:?}").contains("paste-buffer")),
+        "{fx:?}"
+    );
+    let asks: Vec<_> = r.st.asks().filter(|a| a.text == TEXT).collect();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0].status, AskStatus::Pending);
 }
 
 const FAILED_RESUME: &str = "Codex stopped before the conversation came back: it may have no such conversation in acct-c's folder; start it fresh with moactl open";

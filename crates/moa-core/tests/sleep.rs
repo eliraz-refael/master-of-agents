@@ -612,6 +612,7 @@ fn waiting_launch() -> Rig {
         Op::SessionResume {
             q: S.into(),
             bg: true,
+            account: None,
         },
     );
     assert!(replies(&fx).is_empty(), "{fx:?}");
