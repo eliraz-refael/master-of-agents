@@ -985,6 +985,17 @@ fn resume_brings_back_a_conversation_moa_never_saw() {
     assert_eq!(session["account"], "acct-d", "{session}");
     assert_eq!(session["conversation"], CONV_NEW, "{session}");
     assert_eq!(session_ids(&r).len(), before.len() + 1);
+    let folders = sql(
+        &r.tb,
+        &format!("select cwd || '|' || start_cwd from sessions where id = '{id}'"),
+    );
+    let here = dir.display().to_string();
+    assert_eq!(folders, [format!("{here}|{here}")]);
+    let feed = activity(&r.tb);
+    assert!(
+        feed.contains("imported lantern from acct-d's conversations"),
+        "{feed}"
+    );
 
     let launch = launch_of(&dir);
     assert_eq!(&argv_of(&launch)[..2], ["resume", CONV_NEW], "{launch}");
@@ -999,7 +1010,7 @@ fn resume_brings_back_a_conversation_moa_never_saw() {
 fn resume_with_an_account_when_no_folder_holds_it() {
     let r = codex_rig_with(true);
     let dir = folder(&r, "lantern");
-    trust(&r, &dir);
+    trust_in(&r, ".codex-d", &dir);
     write_codex_script(&dir, &[FakeStep::Hang]);
     let before = session_ids(&r);
 
@@ -1016,10 +1027,10 @@ fn resume_with_an_account_when_no_folder_holds_it() {
         &r.tb,
         &r.term,
         &dir,
-        &["resume", CONV_NEW, "--account", "acct-c"],
+        &["resume", CONV_NEW, "--account", "acct-d"],
     );
     let session = the_new_session(&r, &before);
-    assert_eq!(session["account"], "acct-c", "{session}");
+    assert_eq!(session["account"], "acct-d", "{session}");
     assert_eq!(session["conversation"], CONV_NEW, "{session}");
     assert_eq!(&argv_of(&launch_of(&dir))[..2], ["resume", CONV_NEW]);
 }

@@ -100,7 +100,9 @@ fn resume(q: &str, account: Option<&str>) -> Op {
 
 /// `op` from `folder` is refused with nothing saved and no tab asked for: its sentence.
 fn refused_in(r: &mut Rig, folder: Option<&Path>, op: Op) -> String {
-    refused_from(&r.b, &mut r.st, folder, op)
+    let fx = refused_effects(&r.b, &mut r.st, folder, op);
+    assert!(!any_tmux(&fx), "{fx:?}");
+    refusal(&fx)
 }
 
 /// `resume` of `ask` ([`ID`], in some case) from Lantern (with `account`) makes a Codex session on `store` (a
@@ -237,6 +239,22 @@ fn account_must_be_a_listed_codex_account() {
     assert_eq!(
         refused_in(&mut r, Some(&folder), resume(ID, Some("nope"))),
         "there's no account called nope"
+    );
+    none_made(&r);
+    assert_eq!(rollouts_asked(), []);
+}
+
+#[test]
+fn a_named_account_with_no_launcher_is_refused_before_any_listing() {
+    let mut r = rig(
+        false,
+        "\n[accounts.acct-n]\nkind = \"codex\"\nstore = \"~/.codex-n\"",
+    );
+    let folder = lantern(&r);
+    let said = refused_in(&mut r, Some(&folder), resume(ID, Some("acct-n")));
+    assert_eq!(
+        said,
+        "can't find codex for acct-n: set its launcher in moa.toml"
     );
     none_made(&r);
     assert_eq!(rollouts_asked(), []);

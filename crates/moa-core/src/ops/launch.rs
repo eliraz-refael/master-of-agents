@@ -621,18 +621,7 @@ pub(crate) fn resume(
         Some(name) => Some(codex_account(state, name)?),
         None => None,
     };
-    // Codex names its conversations in lowercase: an uppercase full id, once made a session,
-    // is found by the lowercase one.
-    let found = match target(state, q)? {
-        Target::Nobody(none) if unseen.is_some() && codex::full_id(q) => {
-            match target(state, &q.to_ascii_lowercase())? {
-                Target::Nobody(_) => Target::Nobody(none),
-                other => other,
-            }
-        }
-        other => other,
-    };
-    let id = match found {
+    let id = match target(state, q)? {
         Target::Nobody(none) => match unseen {
             Some(unseen) => unseen_session(state, tx, q, unseen, named, none)?,
             None => return Err(none),
@@ -902,10 +891,13 @@ fn unseen_session(
             routed_here(state, &name, &routed)?;
             (name, acct)
         }
-        None => pick_account(state, q, &codex, &routed, &none)?,
+        None => {
+            let picked = pick_account(state, q, &codex, &routed, &none)?;
+            launcher_of(&picked.0.to_string(), &picked.1)?;
+            picked
+        }
     };
     let account = name.to_string();
-    launcher_of(&account, &acct)?;
     if let Some(other) = held_elsewhere(state, &acct, q) {
         return Err(OpError(in_other_folder(&other, &account)));
     }

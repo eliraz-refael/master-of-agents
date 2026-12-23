@@ -233,6 +233,16 @@ pub fn refused(b: &TypicalBrain, st: &mut State, op: Op) -> String {
 
 /// [`refused`] for `op` sent from `folder`.
 pub fn refused_from(b: &TypicalBrain, st: &mut State, folder: Option<&Path>, op: Op) -> String {
+    refusal(&refused_effects(b, st, folder, op))
+}
+
+/// The effects of `op` sent from `folder`, which is refused: nothing saved, no tab opened.
+pub fn refused_effects(
+    b: &TypicalBrain,
+    st: &mut State,
+    folder: Option<&Path>,
+    op: Op,
+) -> Vec<Effect> {
     let fx = send_from(b, st, 1, 1, caller_in(folder), op);
     assert!(changes(&fx).is_empty(), "{fx:?}");
     assert!(
@@ -240,7 +250,7 @@ pub fn refused_from(b: &TypicalBrain, st: &mut State, folder: Option<&Path>, op:
             .any(|e| matches!(e, Effect::Tmux { token: Some(_), .. })),
         "{fx:?}"
     );
-    refusal(&fx)
+    fx
 }
 
 /// The new session and conversation `fx` saves, the only ones it saves.

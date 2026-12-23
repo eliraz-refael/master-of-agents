@@ -224,8 +224,9 @@ impl State {
     }
 
     /// A row for each conversation of a Codex session of this brain: on the listed Codex
-    /// account whose store holds it (else it isn't listed), in its session's start folder, else
-    /// its folder (a session with neither isn't listed), unless that folder isn't listed ([`State::listed_folder`]).
+    /// account whose store holds it (else it isn't listed), in its session's start folder,
+    /// else its folder (a session with neither isn't listed), unless that folder isn't
+    /// listed ([`State::listed_folder`]).
     fn codex_rows(&self, moas: &OnceCell<Option<PathBuf>>) -> Vec<IndexRow> {
         let mut rows = Vec::new();
         for c in self.conversations_by(AgentKind::Codex) {

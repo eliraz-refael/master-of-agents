@@ -185,7 +185,20 @@ fn command(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]) ->
 
 /// `exe args…` to the end, with the root's environment plus `extra`.
 pub fn run_exe(tb: &TempBrain, exe: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
-    Command::from_std(command(tb, exe, args, extra))
+    run_exe_in(tb, tb.root(), exe, args, extra)
+}
+
+/// [`run_exe`], with `dir` as its current folder.
+pub fn run_exe_in(
+    tb: &TempBrain,
+    dir: &Path,
+    exe: &Path,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> Output {
+    let mut cmd = command(tb, exe, args, extra);
+    cmd.current_dir(dir);
+    Command::from_std(cmd)
         .timeout(Duration::from_secs(30))
         .output()
         .unwrap()
@@ -896,12 +909,7 @@ pub fn moactl_run(tb: &TempBrain, args: &[&str]) -> Output {
 /// [`moactl_run`], with `dir` as its current folder (`moactl resume ID` makes its session
 /// in the folder it is run in).
 pub fn moactl_run_in(tb: &TempBrain, dir: &Path, args: &[&str]) -> Output {
-    let mut cmd = command(tb, &moactl(tb), args, &[("MOA_BRAIN", B)]);
-    cmd.current_dir(dir);
-    Command::from_std(cmd)
-        .timeout(Duration::from_secs(30))
-        .output()
-        .unwrap()
+    run_exe_in(tb, dir, &moactl(tb), args, &[("MOA_BRAIN", B)])
 }
 
 /// `moactl args…` for brain `default`, which must succeed; its stdout. A failure shows what
