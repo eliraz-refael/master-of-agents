@@ -890,14 +890,31 @@ pub fn select_row(tb: &TempBrain, pane: &str, text: &str) {
 
 /// `moactl args…` for brain `default`, to the end whatever its status.
 pub fn moactl_run(tb: &TempBrain, args: &[&str]) -> Output {
-    run_exe(tb, &moactl(tb), args, &[("MOA_BRAIN", B)])
+    moactl_run_in(tb, tb.root(), args)
+}
+
+/// [`moactl_run`], with `dir` as its current folder (`moactl resume ID` makes its session
+/// in the folder it is run in).
+pub fn moactl_run_in(tb: &TempBrain, dir: &Path, args: &[&str]) -> Output {
+    let mut cmd = command(tb, &moactl(tb), args, &[("MOA_BRAIN", B)]);
+    cmd.current_dir(dir);
+    Command::from_std(cmd)
+        .timeout(Duration::from_secs(30))
+        .output()
+        .unwrap()
 }
 
 /// `moactl args…` for brain `default`, which must succeed; its stdout. A failure shows what
 /// `term` and the daemon say.
 #[track_caller]
 pub fn moactl_ok(tb: &TempBrain, term: &Terminal, args: &[&str]) -> String {
-    let o = moactl_run(tb, args);
+    moactl_ok_in(tb, term, tb.root(), args)
+}
+
+/// [`moactl_ok`], run in `dir`.
+#[track_caller]
+pub fn moactl_ok_in(tb: &TempBrain, term: &Terminal, dir: &Path, args: &[&str]) -> String {
+    let o = moactl_run_in(tb, dir, args);
     assert!(
         o.status.success(),
         "moactl {args:?}: {}{}\n{}",
