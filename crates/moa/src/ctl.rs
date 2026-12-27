@@ -311,7 +311,8 @@ pub fn shutdown(args: &BrainArgs) -> ExitCode {
 
 /// `moa upgrade`: the daemon upgrades in place into the build its program now has, once moa
 /// is between turns, keeping its pid. A daemon from before live updates stops instead, and
-/// the next command starts the new build.
+/// the next command starts the new build. When the installed build is the one already running,
+/// it says the daemon restarted on the same build and that no newer build is installed.
 pub fn upgrade(args: &BrainArgs) -> ExitCode {
     finish(running(args, false, false, |brain, client| async move {
         let mut client = client;
@@ -335,15 +336,33 @@ pub fn upgrade(args: &BrainArgs) -> ExitCode {
                 }
                 e => e.to_string(),
             })?;
-        match back {
-            Upgraded::InPlace(new) => println!("moa upgraded ({old} → {})", new.hello().build),
-            Upgraded::Restarted(new) => println!(
-                "moa {brain} restarted instead of upgrading in place ({old} → {})",
-                new.hello().build
-            ),
-        }
+        let (new, in_place) = match back {
+            Upgraded::InPlace(new) => (new, true),
+            Upgraded::Restarted(new) => (new, false),
+        };
+        println!(
+            "{}",
+            upgraded_line(&brain, &old, &new.hello().build, in_place)
+        );
         Ok(())
     }))
+}
+
+/// What `moa upgrade` prints once the daemon is back, `old` and `new` being the builds before
+/// and after.
+fn upgraded_line(brain: &impl std::fmt::Display, old: &str, new: &str, in_place: bool) -> String {
+    match (old == new, in_place) {
+        (false, true) => format!("moa upgraded ({old} → {new})"),
+        (false, false) => {
+            format!("moa {brain} restarted instead of upgrading in place ({old} → {new})")
+        }
+        (true, true) => {
+            format!("moa restarted on the same build ({old}); no newer build is installed")
+        }
+        (true, false) => {
+            format!("moa {brain} restarted on the same build ({old}); no newer build is installed")
+        }
+    }
 }
 
 /// Prints this program's build, as a daemon asks a new program before it upgrades into it.
@@ -410,5 +429,37 @@ mod tests {
             &format!("upgrade: {asked}")
         );
         assert_eq!(lines(Some(asked)).len(), lines(None).len() + 1);
+    }
+
+    #[test]
+    fn a_new_build_in_place_names_both() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "b", true),
+            "moa upgraded (a → b)"
+        );
+    }
+
+    #[test]
+    fn a_new_build_by_restart_says_so() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "b", false),
+            "moa default restarted instead of upgrading in place (a → b)"
+        );
+    }
+
+    #[test]
+    fn the_same_build_in_place_says_none_is_newer() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", true),
+            "moa restarted on the same build (a); no newer build is installed"
+        );
+    }
+
+    #[test]
+    fn the_same_build_by_restart_names_the_brain() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", false),
+            "moa default restarted on the same build (a); no newer build is installed"
+        );
     }
 }

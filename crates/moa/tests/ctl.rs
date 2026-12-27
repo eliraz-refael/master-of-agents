@@ -276,7 +276,7 @@ fn json_prints_data() {
 }
 
 /// `moa upgrade` upgrades the daemon in place: the same process runs on, its program read
-/// again (here the same build), and `moa build-id` names that build.
+/// again (here the same build, which it says), and `moa build-id` names that build.
 #[test]
 fn moa_upgrade_keeps_the_pid() {
     let r = typical();
@@ -287,7 +287,10 @@ fn moa_upgrade_keeps_the_pid() {
 
     let o = r.moa(&["upgrade"]);
     ok(&o);
-    assert_eq!(out(&o), format!("moa upgraded ({build} → {build})\n"));
+    assert_eq!(
+        out(&o),
+        format!("moa restarted on the same build ({build}); no newer build is installed\n")
+    );
     let after = r.moa(&["status"]);
     ok(&after);
     assert_eq!(pid_of(&after), pid_of(&before));
