@@ -311,7 +311,8 @@ pub fn shutdown(args: &BrainArgs) -> ExitCode {
 
 /// `moa upgrade`: the daemon upgrades in place into the build its program now has, once moa
 /// is between turns, keeping its pid. A daemon from before live updates stops instead, and
-/// the next command starts the new build.
+/// the next command starts the new build. When the installed build is the one already running,
+/// it says the daemon restarted on the same build and that no newer build is installed.
 pub fn upgrade(args: &BrainArgs) -> ExitCode {
     finish(running(args, false, false, |brain, client| async move {
         let mut client = client;
@@ -335,15 +336,43 @@ pub fn upgrade(args: &BrainArgs) -> ExitCode {
                 }
                 e => e.to_string(),
             })?;
-        match back {
-            Upgraded::InPlace(new) => println!("moa upgraded ({old} → {})", new.hello().build),
-            Upgraded::Restarted(new) => println!(
-                "moa {brain} restarted instead of upgrading in place ({old} → {})",
-                new.hello().build
-            ),
-        }
+        let (new, in_place) = match back {
+            Upgraded::InPlace(new) => (new, true),
+            Upgraded::Restarted(new) => (new, false),
+        };
+        println!(
+            "{}",
+            upgraded_line(&brain, &old, &new.hello().build, build_id(), in_place)
+        );
         Ok(())
     }))
+}
+
+/// What `moa upgrade` prints once the daemon is back, `old` and `new` being the builds before
+/// and after and `mine` this moa's. A daemon back on the build it had found nothing newer in
+/// its program; when that isn't this moa's build, its program is another install's, and the
+/// line says so rather than that no newer build is installed.
+fn upgraded_line(
+    brain: &impl std::fmt::Display,
+    old: &str,
+    new: &str,
+    mine: &str,
+    in_place: bool,
+) -> String {
+    let same = || match new == mine {
+        true => format!("restarted on the same build ({old}); no newer build is installed"),
+        false => format!(
+            "restarted on the same build ({old}); the daemon runs a different install than this moa ({mine})"
+        ),
+    };
+    match (old == new, in_place) {
+        (false, true) => format!("moa upgraded ({old} → {new})"),
+        (false, false) => {
+            format!("moa {brain} restarted instead of upgrading in place ({old} → {new})")
+        }
+        (true, true) => format!("moa {}", same()),
+        (true, false) => format!("moa {brain} {}", same()),
+    }
 }
 
 /// Prints this program's build, as a daemon asks a new program before it upgrades into it.
@@ -410,5 +439,49 @@ mod tests {
             &format!("upgrade: {asked}")
         );
         assert_eq!(lines(Some(asked)).len(), lines(None).len() + 1);
+    }
+
+    #[test]
+    fn a_new_build_in_place_names_both() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "b", "b", true),
+            "moa upgraded (a → b)"
+        );
+    }
+
+    #[test]
+    fn a_new_build_by_restart_says_so() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "b", "b", false),
+            "moa default restarted instead of upgrading in place (a → b)"
+        );
+    }
+
+    #[test]
+    fn the_same_build_in_place_says_none_is_newer() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", "a", true),
+            "moa restarted on the same build (a); no newer build is installed"
+        );
+    }
+
+    #[test]
+    fn the_same_build_by_restart_names_the_brain() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", "a", false),
+            "moa default restarted on the same build (a); no newer build is installed"
+        );
+    }
+
+    #[test]
+    fn the_same_build_of_another_install_is_not_called_the_newest() {
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", "m", true),
+            "moa restarted on the same build (a); the daemon runs a different install than this moa (m)"
+        );
+        assert_eq!(
+            upgraded_line(&"default", "a", "a", "m", false),
+            "moa default restarted on the same build (a); the daemon runs a different install than this moa (m)"
+        );
     }
 }
